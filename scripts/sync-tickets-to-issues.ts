@@ -57,7 +57,8 @@ function parseTickets(): TicketIssue[] {
 
 async function createGitHubIssue(
   token: string,
-  ticket: TicketIssue
+  ticket: TicketIssue,
+  closeCompleted: boolean = false
 ): Promise<{ number: number; html_url: string }> {
   const url = `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/issues`
 
@@ -83,8 +84,8 @@ async function createGitHubIssue(
 
   const data = await res.json()
 
-  // If ticket is completed, close the issue to reflect historical status
-  if (ticket.isCompleted) {
+  // Only close if explicitly requested with --close-completed
+  if (closeCompleted && ticket.isCompleted) {
     await fetch(`https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/issues/${data.number}`, {
       method: 'PATCH',
       headers: {
@@ -106,6 +107,7 @@ async function createGitHubIssue(
 async function main() {
   const args = process.argv.slice(2)
   const tokenArg = args.find(a => a.startsWith('--token='))?.split('=')[1]
+  const closeCompleted = args.includes('--close-completed')
   const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || tokenArg
 
   console.log(`\n========================================`)
@@ -140,7 +142,7 @@ async function main() {
   for (const t of tickets) {
     process.stdout.write(`Creating Issue for ${t.numberStr}: ${t.title} ... `)
     try {
-      const result = await createGitHubIssue(token, t)
+      const result = await createGitHubIssue(token, t, closeCompleted)
       console.log(`DONE (#${result.number} -> ${result.html_url})`)
       // Delay slightly to prevent rate limit triggers
       await new Promise(r => setTimeout(r, 600))
