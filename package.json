@@ -9,6 +9,7 @@
     "lint": "next lint",
     "discover": "tsx scripts/fetch-jobs.ts",
     "sync": "tsx scripts/sync-jobs.ts",
+    "sync:issues": "tsx scripts/sync-tickets-to-issues.ts",
     "db:setup": "tsx scripts/setup-supabase-db.ts",
     "db:verify": "tsx scripts/verify-db-connection.ts"
   },
