@@ -1,0 +1,37 @@
+# Dependencies
+node_modules/
+
+# Next.js build output
+.next/
+out/
+
+# Environment variables — never commit real secrets
+.env
+.env.local
+.env*.local
+
+# Discovered job data — regenerate anytime with `npm run discover`
+data/jobs.json
+
+# Prisma
+prisma/*.db
+
+# OS/editor cruft
+.DS_Store
+*.log
+*.stackdump
+.scratch/
+tsconfig.tsbuildinfo
+
+# AI Job Search Repositories and reference folders
+AI-Job-Search-Repos/
+reference-*/
+
+# Backend ignores
+backend/node_modules/
+backend/dist/
+backend/.env
+
+# Local settings / editor
+.claude/settings.local.json
+

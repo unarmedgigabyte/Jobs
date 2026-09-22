@@ -1,0 +1,148 @@
+{
+  "sectors": [
+    {
+      "id": "aerospace",
+      "name": "Aerospace & Defense",
+      "description": "Aerostructures, propulsion, MRO, avionics, and precision machining in Mexico.",
+      "defaultCountry": "Mexico",
+      "clusters": [
+        {
+          "id": "all",
+          "name": "All Hubs"
+        },
+        {
+          "id": "queretaro",
+          "name": "Querétaro",
+          "keywords": ["queretaro", "querétaro", "qro", "el marques", "colon"]
+        },
+        {
+          "id": "chihuahua",
+          "name": "Chihuahua",
+          "keywords": ["chihuahua", "cuauhtemoc", "delicias", "juarez", "juárez"]
+        },
+        {
+          "id": "baja_california",
+          "name": "Baja California",
+          "keywords": ["mexicali", "tijuana", "ensenada", "tecate", "baja california"]
+        },
+        {
+          "id": "sonora",
+          "name": "Sonora",
+          "keywords": ["hermosillo", "guaymas", "nogales", "empalme", "sonora"]
+        },
+        {
+          "id": "nuevo_leon",
+          "name": "Nuevo León",
+          "keywords": ["monterrey", "apodaca", "san nicolas", "guadalupe", "nuevo leon", "nuevo león"]
+        },
+        {
+          "id": "cdmx_central",
+          "name": "CDMX & Central",
+          "keywords": ["cdmx", "ciudad de mexico", "ciudad de méxico", "mexico city", "toluca", "estado de mexico", "edomex"]
+        },
+        {
+          "id": "guanajuato",
+          "name": "Guanajuato",
+          "keywords": ["guanajuato", "silao", "leon", "león", "irapuato", "celaya", "puerto interior"]
+        }
+      ],
+      "defaultKeywords": [
+        "aerospace",
+        "manufacturing",
+        "as9100",
+        "gd&t",
+        "nadcap",
+        "catia",
+        "solidworks",
+        "quality",
+        "propulsion",
+        "aerostructures"
+      ]
+    },
+    {
+      "id": "automotive",
+      "name": "Automotive & EV",
+      "description": "OEM assembly, powertrain, tier-1 stamping, and automotive electronics in Mexico.",
+      "defaultCountry": "Mexico",
+      "clusters": [
+        {
+          "id": "all",
+          "name": "All Hubs"
+        },
+        {
+          "id": "nuevo_leon",
+          "name": "Nuevo León / Saltillo",
+          "keywords": ["monterrey", "saltillo", "ramos arizpe", "apodaca", "santa catarina"]
+        },
+        {
+          "id": "bajio",
+          "name": "El Bajío",
+          "keywords": ["guanajuato", "silao", "aguascalientes", "san luis potosi", "san luis potosí", "queretaro"]
+        },
+        {
+          "id": "puebla",
+          "name": "Puebla & Tlaxcala",
+          "keywords": ["puebla", "tlaxcala", "san jose chiapa"]
+        },
+        {
+          "id": "central",
+          "name": "Edomex & Central",
+          "keywords": ["toluca", "cuautitlan", "cuautitlán", "cdmx"]
+        }
+      ],
+      "defaultKeywords": [
+        "automotive",
+        "iatf 16949",
+        "apqp",
+        "ppap",
+        "fmea",
+        "stamping",
+        "powertrain",
+        "ev",
+        "tier-1"
+      ]
+    },
+    {
+      "id": "software",
+      "name": "Software & Tech",
+      "description": "Cloud, full-stack engineering, AI/ML, and tech hubs in Mexico and LatAm.",
+      "defaultCountry": "Mexico",
+      "clusters": [
+        {
+          "id": "all",
+          "name": "All Locations"
+        },
+        {
+          "id": "remote",
+          "name": "Remote (Mexico/LatAm)",
+          "keywords": ["remote", "remoto", "teletrabajo"]
+        },
+        {
+          "id": "cdmx",
+          "name": "CDMX",
+          "keywords": ["cdmx", "ciudad de mexico", "ciudad de méxico", "mexico city"]
+        },
+        {
+          "id": "guadalajara",
+          "name": "Guadalajara",
+          "keywords": ["guadalajara", "zapopan", "jalisco"]
+        },
+        {
+          "id": "monterrey",
+          "name": "Monterrey",
+          "keywords": ["monterrey", "san pedro", "nuevo leon"]
+        }
+      ],
+      "defaultKeywords": [
+        "typescript",
+        "react",
+        "next.js",
+        "python",
+        "node.js",
+        "aws",
+        "sql",
+        "system design"
+      ]
+    }
+  ]
+}

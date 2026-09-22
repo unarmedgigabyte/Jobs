@@ -1,0 +1,56 @@
+import { CompanyBadge } from "./CompanyBadge";
+import { MatchDial } from "@/components/jobs/MatchDial";
+import type { JobPosting } from "@/lib/types";
+
+export function JobBoardCard({ job, onSelect }: { job: JobPosting; onSelect: () => void }) {
+  const isClosed = job.status === "closed";
+
+  return (
+    <button
+      onClick={onSelect}
+      className={`flex w-full items-start gap-4 rounded-2xl bg-white p-5 text-left shadow-md shadow-ink/5 transition-all hover:shadow-lg hover:shadow-ink/10 border ${
+        isClosed ? "border-slate/30 opacity-75 bg-surface/50" : "border-line"
+      }`}
+    >
+      <CompanyBadge company={job.company} />
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className={`truncate font-display text-lg ${isClosed ? "text-slate line-through" : "text-ink"}`}>
+            {job.title}
+          </h3>
+          {isClosed && (
+            <span className="rounded-full bg-slate/15 px-2.5 py-0.5 text-xs font-semibold text-slate">
+              [Closed / Expired]
+            </span>
+          )}
+          {job.itarRestricted && (
+            <span className="rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-2xs font-semibold uppercase tracking-wider text-amber-900" title="Restricted Citizenship / ITAR Export Control">
+              ITAR / US Person
+            </span>
+          )}
+        </div>
+
+        <p className="mt-1 text-sm text-slate">
+          {job.company} · {job.location}
+          {job.cluster && job.cluster !== "Mexico / Other Hub" && (
+            <span className="ml-1.5 font-medium text-sky-deep">({job.cluster} Hub)</span>
+          )}
+        </p>
+
+        <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs text-slate">
+          <span className="rounded-md bg-surface px-2 py-0.5 text-2xs text-slate font-medium">
+            via {job.source}
+          </span>
+          {job.experienceYears && (
+            <span className="rounded-md bg-sky-soft/60 px-2 py-0.5 text-2xs text-sky-deep font-medium">
+              {job.experienceYears}+ yrs exp
+            </span>
+          )}
+          <span>posted {job.postedAt}</span>
+        </div>
+      </div>
+      <MatchDial score={job.matchScore} />
+    </button>
+  );
+}
+

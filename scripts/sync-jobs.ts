@@ -1,0 +1,120 @@
+#!/usr/bin/env tsx
+// Standalone CLI script for running ATS scrapers & sync pipeline directly.
+//
+// Usage:
+//   npx tsx scripts/sync-jobs.ts [options]
+//
+// Options:
+//   --sector <name>       Filter adapters by sector (e.g. Aerospace, Automotive, Software, all)
+//   --location <text>     Filter jobs by location/URL substring (e.g. mexico)
+//   --country <name>      Filter adapters by country (e.g. Mexico)
+//   --limit <number>      Maximum jobs to fetch per adapter
+//   --entry-level         Filter jobs for entry-level / recent-graduate signals
+//   --no-persist          Do not write survivors to data/jobs.json
+//   --help, -h            Show this help message
+
+import { defaultRegistry } from "../src/lib/discovery/registry";
+import { runJobSync, SyncOptions } from "../src/lib/discovery/pipeline";
+
+function parseArgs(args: string[]): SyncOptions & { help?: boolean } {
+  const options: SyncOptions & { help?: boolean } = {};
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--help" || arg === "-h") {
+      options.help = true;
+    } else if (arg === "--sector" && i + 1 < args.length) {
+      options.sector = args[++i];
+    } else if (arg === "--location" && i + 1 < args.length) {
+      options.location = args[++i];
+    } else if (arg === "--country" && i + 1 < args.length) {
+      options.country = args[++i];
+    } else if (arg === "--limit" && i + 1 < args.length) {
+      options.limit = parseInt(args[++i], 10);
+    } else if (arg === "--entry-level" || arg === "--entryLevel") {
+      options.requireEntryLevel = true;
+    } else if (arg === "--no-persist") {
+      options.persist = false;
+    }
+  }
+
+  return options;
+}
+
+function printHelp() {
+  console.log(`
+Job Pipeline Sync CLI
+
+Usage:
+  npx tsx scripts/sync-jobs.ts [options]
+
+Options:
+  --sector <name>      Filter adapters by sector (e.g. Aerospace, Automotive, Software, all)
+  --location <text>    Filter jobs by location/URL substring (e.g. mexico)
+  --country <name>     Filter adapters by country (e.g. Mexico)
+  --limit <number>     Maximum postings to fetch per adapter
+  --entry-level        Filter for entry-level / recent-graduate signals
+  --no-persist         Skip saving results to data/jobs.json
+  --help, -h           Show this help message
+
+Available registered adapters in registry:
+${defaultRegistry.getAll().map((a) => `  - [${a.sector}] ${a.name} (${a.id}, country: ${a.country})`).join("\n")}
+`);
+}
+
+async function main() {
+  const args = process.argv.slice(2);
+  const options = parseArgs(args);
+
+  if (options.help) {
+    printHelp();
+    process.exit(0);
+  }
+
+  console.log("==================================================");
+  console.log("  FLOWFRU ATS INGESTION PIPELINE SYNC");
+  console.log("==================================================");
+  console.log(`Sector filter   : ${options.sector ?? "all"}`);
+  console.log(`Location filter : ${options.location ?? "none"}`);
+  console.log(`Country filter  : ${options.country ?? "none"}`);
+  console.log(`Entry-level only: ${options.requireEntryLevel ? "yes" : "no"}`);
+  console.log(`Persist to disk : ${options.persist !== false ? "yes (data/jobs.json)" : "no"}`);
+  console.log("--------------------------------------------------\n");
+
+  const startTime = Date.now();
+  const result = await runJobSync(options);
+  const duration = ((Date.now() - startTime) / 1000).toFixed(2);
+
+  console.log(`\nAdapters executed: ${result.adaptersRun.join(", ")}`);
+  console.log(`Fetch duration   : ${duration}s`);
+  console.log(`Raw postings     : ${result.coverage.total}`);
+  console.log(`After filter     : ${result.coverage.covered}`);
+  console.log(`Deduplicated     : ${result.total} unique newest jobs`);
+
+  if (result.errors.length > 0) {
+    console.log("\nErrors encountered during scrape:");
+    for (const err of result.errors) {
+      console.log(`  - [${err.adapterId}]: ${err.message}`);
+    }
+  }
+
+  if (result.jobs.length > 0) {
+    console.log("\nSample newest jobs synced:");
+    for (const job of result.jobs.slice(0, 5)) {
+      console.log(`  * ${job.title} @ ${job.company} (${job.location})`);
+      console.log(`    URL: ${job.url}`);
+    }
+    if (result.jobs.length > 5) {
+      console.log(`  ... and ${result.jobs.length - 5} more jobs.`);
+    }
+  }
+
+  console.log("\n==================================================");
+  console.log(result.success ? "Sync completed successfully." : "Sync completed with warnings/errors.");
+  console.log("==================================================\n");
+}
+
+main().catch((err) => {
+  console.error("Fatal sync error:", err);
+  process.exit(1);
+});
