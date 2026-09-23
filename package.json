@@ -7,6 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
+    "test": "node --import tsx --test tests/**/*.test.ts",
     "discover": "tsx scripts/fetch-jobs.ts",
     "sync": "tsx scripts/sync-jobs.ts",
     "sync:issues": "tsx scripts/sync-tickets-to-issues.ts",
@@ -14,14 +15,18 @@
     "db:verify": "tsx scripts/verify-db-connection.ts"
   },
   "dependencies": {
+    "@supabase/ssr": "^0.12.7",
+    "@supabase/supabase-js": "^2.117.1",
     "clsx": "^2.1.1",
     "framer-motion": "^11.11.0",
+    "jspdf": "^4.2.1",
     "next": "^15.0.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
     "@prisma/client": "^6.19.3",
+    "@types/jspdf": "^1.3.3",
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
     "autoprefixer": "^10.4.20",

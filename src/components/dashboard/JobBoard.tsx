@@ -11,7 +11,7 @@ import { computeMultidimensionalMatchScore } from "@/lib/scoring";
 
 export function JobBoard({ jobs }: { jobs: JobPosting[] }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [activeSector, setActiveSector] = useState<string>("aerospace");
+  const [activeSector, setActiveSector] = useState<string>("all");
   const [activeCluster, setActiveCluster] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [filterItarOnly, setFilterItarOnly] = useState<boolean>(false);
@@ -22,7 +22,7 @@ export function JobBoard({ jobs }: { jobs: JobPosting[] }) {
   const [sortByMatch, setSortByMatch] = useState<boolean>(false);
 
   const sectors = getSectors();
-  const currentSectorDef = getSectorById(activeSector) || sectors[0];
+  const currentSectorDef = getSectorById(activeSector) || { ...sectors[0], clusters: sectors.flatMap((sector) => sector.clusters.filter((cluster) => cluster.id !== "all")) };
 
   useEffect(() => {
     const profiles = getResumeProfiles();
@@ -51,22 +51,23 @@ export function JobBoard({ jobs }: { jobs: JobPosting[] }) {
   // Filter jobs by sector, cluster, search query, itar, and active status
   const filteredJobs = useMemo(() => {
     return scoredJobs.filter((job) => {
-      // Sector filter
-      if (job.sector && job.sector.toLowerCase() !== activeSector.toLowerCase()) {
+      // Sector filter: active sector must match explicitly; untagged jobs stay hidden.
+      if (activeSector !== "all" && job.sector?.toLowerCase() !== activeSector.toLowerCase()) {
         return false;
       }
 
-      // Cluster filter
+      // Cluster filter: active cluster must have a matching tag or known location keyword.
       if (activeCluster !== "all") {
         const clusterDef = currentSectorDef.clusters.find((c) => c.id === activeCluster);
         if (clusterDef) {
-          const jobCluster = (job.cluster || "").toLowerCase();
+          const jobCluster = job.cluster?.toLowerCase().trim();
           const targetCluster = clusterDef.name.toLowerCase();
-          if (!jobCluster.includes(targetCluster) && !targetCluster.includes(jobCluster)) {
-            const textToScan = `${job.location} ${job.title} ${job.description || ""}`.toLowerCase();
-            const hasKeyword = clusterDef.keywords?.some((kw) => textToScan.includes(kw.toLowerCase()));
-            if (!hasKeyword) return false;
-          }
+          const tagMatches = Boolean(jobCluster) &&
+            (jobCluster === targetCluster || jobCluster.includes(targetCluster) || targetCluster.includes(jobCluster));
+          const textToScan = `${job.location} ${job.title} ${job.description || ""}`.toLowerCase();
+          const keywordMatches = Boolean(jobCluster) &&
+            (clusterDef.keywords || []).some((kw) => textToScan.includes(kw.toLowerCase()));
+          if (!tagMatches && !keywordMatches) return false;
         }
       }
 
@@ -142,7 +143,6 @@ export function JobBoard({ jobs }: { jobs: JobPosting[] }) {
             className="rounded-full border border-line bg-white px-3.5 py-1.5 text-xs font-semibold text-slate shadow-2xs transition-colors hover:bg-surface hover:text-ink flex items-center gap-1.5"
             title="1-Click JSON Backup & Restore for complete data portability"
           >
-            <span>📦</span>
             <span>Backup / Restore</span>
           </button>
 
@@ -167,48 +167,36 @@ export function JobBoard({ jobs }: { jobs: JobPosting[] }) {
         </div>
       </div>
 
-      {/* Sector Tabs */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-line pb-3">
-        <span className="text-xs font-semibold uppercase tracking-wider text-slate mr-2">
-          Sector:
-        </span>
-        {sectors.map((sec) => (
-          <button
-            key={sec.id}
-            onClick={() => {
-              setActiveSector(sec.id);
-              setActiveCluster("all");
-            }}
-            className={`rounded-full px-4 py-1.5 text-xs font-semibold transition-all ${
-              activeSector === sec.id
-                ? "bg-ink text-white shadow-sm"
-                : "bg-surface text-slate border border-line hover:border-slate/40"
-            }`}
-          >
-            {sec.name}
-          </button>
-        ))}
-      </div>
-
-      {/* Regional Cluster Pills & Filters */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-surface p-4 rounded-2xl border border-line">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-xs font-semibold uppercase tracking-wider text-slate mr-1.5">
-            Regional Hubs:
-          </span>
-          {currentSectorDef.clusters.map((cluster) => (
-            <button
-              key={cluster.id}
-              onClick={() => setActiveCluster(cluster.id)}
-              className={`rounded-full px-3 py-1 text-xs font-medium transition-all ${
-                activeCluster === cluster.id
-                  ? "bg-sky-deep text-white shadow-2xs font-semibold"
-                  : "bg-white text-slate border border-line hover:border-sky-soft"
-              }`}
+      {/* Strict filter selectors */}
+      <div className="flex flex-col gap-4 rounded-2xl border border-line bg-surface p-4 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate">
+            Sector
+            <select
+              aria-label="Sector"
+              value={activeSector}
+              onChange={(e) => {
+                setActiveSector(e.target.value);
+                setActiveCluster("all");
+              }}
+              className="rounded-xl border border-line bg-white px-3 py-2 text-xs font-medium normal-case tracking-normal text-ink focus:border-sky-deep focus:outline-none"
             >
-              {cluster.name}
-            </button>
-          ))}
+              <option value="all">All Sectors</option>
+              {sectors.map((sec) => <option key={sec.id} value={sec.id}>{sec.name}</option>)}
+            </select>
+          </label>
+          <label className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate">
+            Regional Hub
+            <select
+              aria-label="Regional Hub"
+              value={activeCluster}
+              onChange={(e) => setActiveCluster(e.target.value)}
+              className="rounded-xl border border-line bg-white px-3 py-2 text-xs font-medium normal-case tracking-normal text-ink focus:border-sky-deep focus:outline-none"
+            >
+              <option value="all">All Hubs</option>
+              {currentSectorDef.clusters.map((cluster) => <option key={cluster.id} value={cluster.id}>{cluster.name}</option>)}
+            </select>
+          </label>
         </div>
 
         {/* Search and Boolean Filters */}
@@ -271,8 +259,7 @@ export function JobBoard({ jobs }: { jobs: JobPosting[] }) {
           <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl border border-line space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="font-display text-lg text-ink flex items-center gap-2">
-                <span>📦</span>
-                <span>1-Click Backup &amp; Restore</span>
+                    <span>1-Click Backup &amp; Restore</span>
               </h3>
               <button
                 onClick={() => {

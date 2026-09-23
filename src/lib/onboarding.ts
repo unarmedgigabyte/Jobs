@@ -12,6 +12,10 @@ export type OnboardingDraft = {
   email?: string;
   phone?: string;
   location?: string;
+  summary?: string;
+  skills?: string[];
+  workHistory?: string[];
+  education?: string[];
 
   // Step 2 — name & address
   address?: string;
@@ -25,6 +29,8 @@ export type OnboardingDraft = {
 
   // Step 4 — preferences
   employmentTypes?: string[];
+  primaryCitizenship?: string;
+  secondaryCitizenship?: string;
   citizenshipStatus?: string;
   hideRestrictedCitizenshipJobs?: boolean;
   applyScope?: "worldwide" | "specific";

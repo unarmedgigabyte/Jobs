@@ -6,7 +6,16 @@ import { saveResumeStep } from "@/lib/onboarding-actions";
 import { FIELD, LABEL } from "@/lib/field-styles";
 import { CTA_FULL } from "@/lib/cta-styles";
 
-type ParsedFields = { fullName: string; email: string; phone: string; location: string };
+type ParsedFields = {
+  fullName: string;
+  email: string;
+  phone: string;
+  location: string;
+  summary: string;
+  skills: string[];
+  workHistory: string[];
+  education: string[];
+};
 
 // Client component (not the usual pattern elsewhere in onboarding)
 // because the resume upload needs to trigger a parse and populate the
@@ -22,6 +31,10 @@ export default function ResumeStepPage() {
     email: "",
     phone: "",
     location: "",
+    summary: "",
+    skills: [],
+    workHistory: [],
+    education: [],
   });
 
   async function handleFile(e: ChangeEvent<HTMLInputElement>) {
@@ -39,6 +52,10 @@ export default function ResumeStepPage() {
         email: data.email ?? "",
         phone: data.phone ?? "",
         location: data.location ?? "",
+        summary: data.summary ?? "",
+        skills: Array.isArray(data.skills) ? data.skills : [],
+        workHistory: Array.isArray(data.workHistory) ? data.workHistory : [],
+        education: Array.isArray(data.education) ? data.education : [],
       });
     } finally {
       setParsing(false);
@@ -108,6 +125,16 @@ export default function ResumeStepPage() {
             className={FIELD}
           />
         </div>
+
+        {(Boolean(fields.summary) || fields.skills.length > 0 || fields.workHistory.length > 0 || fields.education.length > 0) && (
+          <div className="space-y-3 rounded-xl border border-line bg-surface p-4 text-sm text-ink">
+            <h3 className="font-semibold">Parsed resume preview</h3>
+            <label className={LABEL}>Professional summary<textarea name="summary" value={fields.summary} onChange={(e) => setFields({ ...fields, summary: e.target.value })} className={`${FIELD} min-h-20`} /></label>
+            <label className={LABEL}>Skills<textarea name="skills" value={fields.skills.join(", ")} onChange={(e) => setFields({ ...fields, skills: e.target.value.split(",").map((s) => s.trim()).filter(Boolean) })} className={`${FIELD} min-h-16`} /></label>
+            <label className={LABEL}>Work history<textarea name="workHistory" value={fields.workHistory.join("\\n")} onChange={(e) => setFields({ ...fields, workHistory: e.target.value.split("\\n") })} className={`${FIELD} min-h-24`} /></label>
+            <label className={LABEL}>Education<textarea name="education" value={fields.education.join("\\n")} onChange={(e) => setFields({ ...fields, education: e.target.value.split("\\n") })} className={`${FIELD} min-h-16`} /></label>
+          </div>
+        )}
 
         <button type="submit" className={CTA_FULL}>
           Continue

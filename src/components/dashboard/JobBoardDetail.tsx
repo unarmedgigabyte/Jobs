@@ -1,10 +1,10 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import { motion } from "framer-motion";
 import Link from "next/link";
 import { CompanyBadge } from "./CompanyBadge";
 import { MatchDial } from "@/components/jobs/MatchDial";
-import { OneClickPromptCopier } from "@/components/llm/OneClickPromptCopier";
 import { TailoringDiffModal } from "@/components/cv/TailoringDiffModal";
 import type { JobPosting, ResumeProfile, ApplicationStage, MultidimensionalScoreBreakdown } from "@/lib/types";
 import {
@@ -22,7 +22,6 @@ export function JobBoardDetail({ job, onBack }: { job: JobPosting; onBack: () =>
   const [selectedProfileId, setSelectedProfileId] = useState<string>("");
   const [tailorSuccess, setTailorSuccess] = useState<string | null>(null);
   const [currentStage, setCurrentStage] = useState<ApplicationStage>("prospect");
-  const [copiedOutreach, setCopiedOutreach] = useState(false);
 
   useEffect(() => {
     const allProfiles = getResumeProfiles();
@@ -75,59 +74,56 @@ export function JobBoardDetail({ job, onBack }: { job: JobPosting; onBack: () =>
     });
   };
 
-  // Generate ultra-concise LinkedIn recruiter outreach (≤200 chars)
-  const generateLinkedInOutreach = (): string => {
-    const role = job.title.slice(0, 30);
-    const company = job.company.slice(0, 20);
-    const msg = `Hi! I noticed the ${role} opening at ${company}. With my engineering background in ${selectedProfile?.targetRole || "aerospace"}, I'd love to connect!`;
-    return msg.slice(0, 200);
-  };
-
-  const copyOutreach = () => {
-    const msg = generateLinkedInOutreach();
-    navigator.clipboard.writeText(msg);
-    setCopiedOutreach(true);
-    setTimeout(() => setCopiedOutreach(false), 2500);
-  };
-
   const isClosed = job.status === "closed";
 
   return (
     <>
-      <div className="rounded-2xl bg-white p-6 shadow-md shadow-ink/5 md:p-8 space-y-6">
-        <div className="flex items-center justify-between">
+      <motion.div
+      layout
+      initial={{ opacity: 0, x: 24 }}
+      animate={{ opacity: 1, x: 0 }}
+      exit={{ opacity: 0, x: 24 }}
+      transition={{ duration: 0.2 }}
+      className="grid min-h-[calc(100vh-8rem)] grid-cols-1 overflow-hidden rounded-2xl border border-line bg-white shadow-md shadow-ink/5 lg:grid-cols-[minmax(0,1.1fr)_minmax(320px,0.9fr)]"
+    >
+      <section className="min-w-0 border-b border-line p-6 md:p-8 lg:border-b-0 lg:border-r">
+        <div className="flex items-center justify-between gap-4 border-b border-line pb-5">
           <button
             onClick={onBack}
-            className="text-sm text-slate hover:text-ink transition-colors font-medium"
+            className="text-sm font-medium text-slate transition-colors hover:text-ink"
           >
-            ← Back to the board
+            ← Back to jobs
           </button>
-
-          <div className="flex items-center gap-2">
-            <button
-              onClick={copyOutreach}
-              className="inline-flex items-center gap-1.5 rounded-full border border-sky-soft bg-sky-soft/40 px-3 py-1.5 text-xs font-semibold text-sky-deep transition-colors hover:bg-sky-soft"
-              title="Copy concise LinkedIn outreach message (≤200 chars)"
+          {job.url && (
+            <a
+              href={job.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="rounded-full border border-line px-3 py-1.5 text-xs font-semibold text-slate hover:bg-surface hover:text-ink"
             >
-              <span>💬</span>
-              <span>{copiedOutreach ? "Copied Outreach!" : "LinkedIn Outreach (≤200c)"}</span>
-            </button>
-
-            <OneClickPromptCopier
-              params={{
-                resumeText: selectedProfile?.content || "# Base Resume",
-                jobTitle: job.title,
-                company: job.company,
-                jobDescription: job.description,
-                location: job.location,
-                keySkillsMatched: job.keySkillsMatched,
-                keySkillsMissing: job.keySkillsMissing,
-              }}
-              variant="secondary"
-              buttonLabel="1-Click Prompt"
-            />
+              View original listing ↗
+            </a>
+          )}
+        </div>
+        <div className="mt-6 flex items-start gap-4">
+          <CompanyBadge company={job.company} />
+          <div className="min-w-0 flex-1">
+            <h2 className={`font-display text-2xl ${isClosed ? "text-slate line-through" : "text-ink"}`}>
+              {job.title}
+            </h2>
+            <p className="mt-1 text-sm text-slate">{job.company} · {job.location}</p>
+            <p className="mt-1 text-xs text-slate">Posted {job.postedAt}</p>
+          </div>
+          <MatchDial score={displayScore} />
+        </div>
+        <div className="mt-8 border-t border-line pt-6">
+          <h3 className="text-xs font-medium uppercase tracking-wide text-slate">Full description</h3>
+          <div className="prose prose-sm mt-3 max-w-none whitespace-pre-line leading-relaxed text-ink">
+            {job.description || "No description was captured for this listing."}
           </div>
         </div>
+      </section>
+      <section className="min-w-0 space-y-6 overflow-y-auto p-6 md:p-8">
 
         {tailorSuccess && (
           <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-xs font-medium text-emerald-800 flex items-center justify-between gap-2">
@@ -346,51 +342,23 @@ export function JobBoardDetail({ job, onBack }: { job: JobPosting; onBack: () =>
           </div>
         )}
 
-        <div className="border-t border-line pt-6">
-          <h3 className="text-xs font-medium uppercase tracking-wide text-slate">
-            Full description
-          </h3>
-          {job.description ? (
-            <p className="mt-3 whitespace-pre-line text-sm leading-relaxed text-ink">
-              {job.description}
-            </p>
-          ) : (
-            <p className="mt-3 text-sm text-slate">
-              No description was captured for this listing — check the real posting below.
-            </p>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-line">
-          {/* Open Interactive Tailoring Modal */}
+        <div className="flex flex-wrap items-center gap-3 border-t border-line pt-6">
           <button
             type="button"
             onClick={() => setIsModalOpen(true)}
-            className="inline-flex items-center gap-2 rounded-full bg-sky-deep px-6 py-3 text-sm font-semibold text-white shadow-sm transition-opacity hover:opacity-90"
+            className="rounded-full bg-sky-deep px-6 py-3 text-sm font-semibold text-white shadow-sm transition-opacity hover:opacity-90"
           >
-            <span>✨</span>
-            <span>Tailor Resume for this Job</span>
+            Tailor Resume for this Job
           </button>
-
           <Link
             href={`/cv-customizer?jobId=${job.id}`}
-            className="inline-block rounded-full border border-line bg-white px-5 py-3 text-sm font-medium text-slate transition-colors hover:bg-surface-raised hover:text-ink"
+            className="rounded-full border border-line bg-white px-5 py-3 text-sm font-medium text-slate transition-colors hover:bg-surface-raised hover:text-ink"
           >
-            Full CV Customizer &rarr;
+            Full CV Customizer →
           </Link>
-
-          {job.url && (
-            <a
-              href={job.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-block rounded-full border border-line bg-white px-5 py-3 text-sm font-medium text-slate transition-colors hover:bg-surface-raised hover:text-ink"
-            >
-              View original listing ↗
-            </a>
-          )}
         </div>
-      </div>
+      </section>
+      </motion.div>
 
       <TailoringDiffModal
         isOpen={isModalOpen}

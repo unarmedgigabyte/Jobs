@@ -38,11 +38,13 @@ export function JobBoardCard({ job, onSelect }: { job: JobPosting; onSelect: () 
         </p>
 
         <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs text-slate">
-          <span className="rounded-md bg-surface px-2 py-0.5 text-2xs text-slate font-medium">
-            via {job.source}
-          </span>
+          {job.sector && (
+            <span className="rounded-md bg-sky-soft/60 px-2 py-0.5 text-2xs font-medium text-sky-deep">
+              {job.sector}
+            </span>
+          )}
           {job.experienceYears && (
-            <span className="rounded-md bg-sky-soft/60 px-2 py-0.5 text-2xs text-sky-deep font-medium">
+            <span className="rounded-md bg-surface px-2 py-0.5 text-2xs font-medium text-slate">
               {job.experienceYears}+ yrs exp
             </span>
           )}

@@ -170,7 +170,13 @@ const DEGREE_FIELDS = [
 
 export function extractSeniorityLevel(text: string): { level: number; label: string } {
   const lower = text.toLowerCase();
-  for (const [key, level] of Object.entries(SENIORITY_LEVELS)) {
+  // Sort keys descending by level priority so higher seniority words (like "senior", "director") match first before generic "engineer"
+  const sortedEntries = Object.entries(SENIORITY_LEVELS).sort((a, b) => {
+    if (b[1] !== a[1]) return b[1] - a[1];
+    return b[0].length - a[0].length;
+  });
+
+  for (const [key, level] of sortedEntries) {
     const regex = new RegExp(`\\b${key}\\b`, "i");
     if (regex.test(lower)) {
       return { level, label: key.charAt(0).toUpperCase() + key.slice(1) };
@@ -208,12 +214,18 @@ export function extractRequiredYearsFromJob(job: Partial<JobPosting>): number {
   return 3;
 }
 
+export interface ScoringOptions {
+  candidateCitizenship?: string;
+  secondaryCitizenship?: string;
+}
+
 /**
  * Computes multidimensional match score aligning with Jobright.ai's composite breakdown.
  */
 export function computeMultidimensionalMatchScore(
   profile: ResumeProfile,
-  job: Partial<JobPosting>
+  job: Partial<JobPosting>,
+  options?: ScoringOptions
 ): MultidimensionalScoreBreakdown {
   const resumeText = profile.content.toLowerCase();
   const jobTitle = (job.title || "").toLowerCase();
@@ -303,13 +315,36 @@ export function computeMultidimensionalMatchScore(
   const eduScore = Math.min(100, degreeScore + certScore);
   const eduDetails = `${hasDegreeField ? "Aligned engineering degree" : "General engineering background"}${matchedCerts.length > 0 ? ` + ${matchedCerts.join(", ")}` : ""}`;
 
+  // ITAR Clearance Calculation
+  let itarCleared = true;
+  let itarDetails: string | undefined;
+
+  if (job.itarRestricted) {
+    const isUSCitizen =
+      options?.candidateCitizenship?.toUpperCase() === "US" ||
+      options?.secondaryCitizenship?.toUpperCase() === "US" ||
+      resumeText.includes("us citizen") ||
+      resumeText.includes("u.s. citizen") ||
+      resumeText.includes("permanent resident") ||
+      resumeText.includes("green card");
+
+    if (!isUSCitizen) {
+      itarCleared = false;
+      itarDetails = "Requires US Person / ITAR Clearance (US Citizen or Green Card)";
+    } else {
+      itarCleared = true;
+      itarDetails = "Candidate meets US Person requirement";
+    }
+  }
+
   // COMPOSITE WEIGHTED SCORE
-  const compositeScore = Math.round(
+  const weightedScore =
     titleScore * 0.25 +
     skillsScore * 0.35 +
     expScore * 0.25 +
-    eduScore * 0.15
-  );
+    eduScore * 0.15;
+  const itarPenalty = job.itarRestricted && !itarCleared ? 20 : 0;
+  const compositeScore = Math.round(weightedScore - itarPenalty);
 
   return {
     overall: Math.max(10, Math.min(99, compositeScore)),
@@ -334,6 +369,8 @@ export function computeMultidimensionalMatchScore(
       matchedCredentials: matchedCerts,
       details: eduDetails,
     },
+    itarCleared,
+    itarDetails,
   };
 }
 

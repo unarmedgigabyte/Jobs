@@ -16,6 +16,8 @@ import {
 import { MarkdownEditor } from "./MarkdownEditor";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { CvOptimizerPreview } from "./CvOptimizerPreview";
+import { PaperResumeCanvas } from "./PaperResumeCanvas";
+import { PdfExportBar } from "./PdfExportBar";
 
 interface ResumeProfileManagerProps {
   initialJobId?: string;
@@ -128,13 +130,25 @@ export function ResumeProfileManager({
     setIsEditModalOpen(false);
   };
 
-  // Duplicate active profile
+  // Duplicate active profile, capped at five saved profiles.
   const handleDuplicate = () => {
+    if (profiles.length >= 5) return;
     const duplicated = duplicateResumeProfile(activeProfile.id);
     if (duplicated) {
-      setProfiles(getResumeProfiles());
+      setProfiles(getResumeProfiles().slice(0, 5));
       setActiveIdState(duplicated.id);
     }
+  };
+
+  const handleSaveAsMaster = () => {
+    if (profiles.length >= 5) return;
+    const master = createResumeProfile({
+      name: `${activeProfile.name} (Master)`,
+      targetRole: activeProfile.targetRole,
+      content: activeProfile.content,
+    });
+    setProfiles(getResumeProfiles().slice(0, 5));
+    setActiveIdState(master.id);
   };
 
   // Delete active profile
@@ -225,27 +239,21 @@ export function ResumeProfileManager({
             <span className="mr-1 text-xs font-semibold uppercase tracking-wider text-slate">
               Profile:
             </span>
-            {profiles.map((profile) => {
-              const isActive = profile.id === activeProfileId;
-              return (
-                <button
-                  key={profile.id}
-                  type="button"
-                  onClick={() => handleSelectProfile(profile.id)}
-                  className={`rounded-full px-4 py-1.5 text-xs font-medium transition-all ${
-                    isActive
-                      ? "bg-sky-deep text-white shadow-sm"
-                      : "border border-line bg-surface text-slate hover:bg-surface-raised hover:text-ink"
-                  }`}
-                >
-                  {profile.name}
-                </button>
-              );
-            })}
+            <select
+              aria-label="Resume profile"
+              value={activeProfileId}
+              onChange={(event) => handleSelectProfile(event.target.value)}
+              className="rounded-lg border border-line bg-white px-3 py-1.5 text-xs font-medium text-ink"
+            >
+              {profiles.slice(0, 5).map((profile) => (
+                <option key={profile.id} value={profile.id}>{profile.name}</option>
+              ))}
+            </select>
 
             <button
               type="button"
               onClick={() => setIsCreateOpen(true)}
+              disabled={profiles.length >= 5}
               className="flex items-center gap-1 rounded-full border border-dashed border-sky-deep/40 px-3 py-1.5 text-xs font-medium text-sky-deep transition-colors hover:border-sky-deep hover:bg-sky-soft/50"
             >
               + New Profile
@@ -265,10 +273,19 @@ export function ResumeProfileManager({
             <button
               type="button"
               onClick={handleDuplicate}
-              className="rounded-lg border border-line bg-white px-3 py-1.5 text-xs font-medium text-slate transition-colors hover:bg-surface-raised hover:text-ink"
+              disabled={profiles.length >= 5}
+              className="rounded-lg border border-line bg-white px-3 py-1.5 text-xs font-medium text-slate transition-colors hover:bg-surface-raised hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
               title="Duplicate this profile"
             >
               Duplicate
+            </button>
+            <button
+              type="button"
+              onClick={handleSaveAsMaster}
+              disabled={profiles.length >= 5}
+              className="rounded-lg bg-sky-deep px-3 py-1.5 text-xs font-medium text-white disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Save as Master Profile
             </button>
             {profiles.length > 1 && (
               <button
@@ -389,7 +406,9 @@ export function ResumeProfileManager({
           />
         </div>
       ) : (
-        <div
+        <>
+          <PdfExportBar profile={activeProfile} jobTitle={jobTitle || activeProfile.targetRole} />
+          <div
           className={`grid gap-6 ${
             viewMode === "split"
               ? "grid-cols-1 lg:grid-cols-2"
@@ -420,11 +439,16 @@ export function ResumeProfileManager({
                 </span>
               </div>
               <div className="min-h-[500px] flex-1 rounded-2xl border border-line bg-white p-6 shadow-sm md:p-8">
-                <MarkdownRenderer content={activeProfile.content} />
+                <PaperResumeCanvas
+                  content={activeProfile.content}
+                  diffEntries={diffEntries}
+                  onChange={handleContentChange}
+                />
               </div>
             </div>
           )}
-        </div>
+          </div>
+        </>
       )}
 
       {/* Modal: Create New Profile */}

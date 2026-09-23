@@ -3,15 +3,17 @@ import { createSafranAdapter, type SafranAdapterConfig } from "./adapters/safran
 import { createWorkdayAdapter, type WorkdayAdapterConfig } from "./adapters/workday";
 import { createGreenhouseAdapter, type GreenhouseAdapterConfig } from "./adapters/greenhouse";
 import { createLeverAdapter, type LeverAdapterConfig } from "./adapters/lever";
+import { createSuccessFactorsAdapter, type SuccessFactorsAdapterConfig } from "./adapters/successfactors";
 
-export { createSafranAdapter, createWorkdayAdapter, createGreenhouseAdapter, createLeverAdapter };
-export type { SafranAdapterConfig, WorkdayAdapterConfig, GreenhouseAdapterConfig, LeverAdapterConfig };
+export { createSafranAdapter, createWorkdayAdapter, createGreenhouseAdapter, createLeverAdapter, createSuccessFactorsAdapter };
+export type { SafranAdapterConfig, WorkdayAdapterConfig, GreenhouseAdapterConfig, LeverAdapterConfig, SuccessFactorsAdapterConfig };
 
 export type CompanyRegistrationOptions =
   | ({ type: "workday" } & WorkdayAdapterConfig)
   | ({ type: "safran-drupal" } & SafranAdapterConfig & { id: string; name: string; sector: string })
   | ({ type: "greenhouse" } & GreenhouseAdapterConfig)
-  | ({ type: "lever" } & LeverAdapterConfig);
+  | ({ type: "lever" } & LeverAdapterConfig)
+  | ({ type: "successfactors" } & SuccessFactorsAdapterConfig);
 
 export class AdapterRegistry {
   private adapters = new Map<string, JobAdapter>();
@@ -73,6 +75,10 @@ export class AdapterRegistry {
     return this.register(createLeverAdapter(config));
   }
 
+  registerSuccessFactors(config: SuccessFactorsAdapterConfig): this {
+    return this.register(createSuccessFactorsAdapter(config));
+  }
+
   registerCompany(options: CompanyRegistrationOptions): JobAdapter {
     let adapter: JobAdapter;
     switch (options.type) {
@@ -87,6 +93,9 @@ export class AdapterRegistry {
         break;
       case "lever":
         adapter = createLeverAdapter(options);
+        break;
+      case "successfactors":
+        adapter = createSuccessFactorsAdapter(options);
         break;
       default: {
         const _exhaustiveCheck: never = options;

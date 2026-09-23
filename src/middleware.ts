@@ -1,39 +1,49 @@
+import { createServerClient } from "@supabase/ssr";
 import { NextRequest, NextResponse } from "next/server";
-import { SESSION_COOKIE } from "@/lib/auth";
+import type { Database } from "@/lib/db-types";
 
-// Gates the authenticated workspace (job feed, CV customizer,
-// applications) and the onboarding wizard — the latter added so a
-// signed-out visitor can't jump straight to e.g. /onboarding/eeo by
-// typing the URL. Everything else — the marketing page, /jobs search
-// and job detail, /login, /signup — stays public. Signed-out visitors
-// hitting a protected route are bounced to /login instead of seeing a
-// broken/empty page.
 const PROTECTED_PREFIXES = ["/dashboard", "/cv-customizer", "/applications", "/onboarding"];
+const AUTH_PAGES = ["/", "/login", "/signup"];
 
-export function middleware(request: NextRequest) {
-  const isProtected = PROTECTED_PREFIXES.some((prefix) =>
-    request.nextUrl.pathname.startsWith(prefix)
+export async function middleware(request: NextRequest) {
+  let response = NextResponse.next({ request });
+  const supabase = createServerClient<Database>(
+    process.env.NEXT_PUBLIC_SUPABASE_URL || "https://placeholder.supabase.co",
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "placeholder-anon-key",
+    {
+      cookies: {
+        getAll: () => request.cookies.getAll(),
+        setAll: (cookiesToSet) => {
+          cookiesToSet.forEach(({ name, value, options }) => {
+            request.cookies.set(name, value);
+            response.cookies.set(name, value, options);
+          });
+        },
+      },
+    }
   );
 
-  if (!isProtected) {
-    return NextResponse.next();
-  }
+  const { data: { user } } = await supabase.auth.getUser();
+  const pathname = request.nextUrl.pathname;
+  const isProtected = PROTECTED_PREFIXES.some((prefix) => pathname.startsWith(prefix));
 
-  const hasSession = request.cookies.has(SESSION_COOKIE);
-  if (!hasSession) {
+  if (isProtected && !user) {
     const loginUrl = request.nextUrl.clone();
     loginUrl.pathname = "/login";
+    loginUrl.searchParams.set("next", `${pathname}${request.nextUrl.search}`);
     return NextResponse.redirect(loginUrl);
   }
 
-  return NextResponse.next();
+  if (user && AUTH_PAGES.includes(pathname)) {
+    const dashboardUrl = request.nextUrl.clone();
+    dashboardUrl.pathname = "/dashboard";
+    dashboardUrl.search = "";
+    return NextResponse.redirect(dashboardUrl);
+  }
+
+  return response;
 }
 
 export const config = {
-  matcher: [
-    "/dashboard/:path*",
-    "/cv-customizer/:path*",
-    "/applications/:path*",
-    "/onboarding/:path*",
-  ],
+  matcher: ["/", "/login", "/signup", "/dashboard/:path*", "/cv-customizer/:path*", "/applications/:path*", "/onboarding/:path*"],
 };

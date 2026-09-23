@@ -54,7 +54,7 @@ export interface AtsAdapter {
 // "tenant"/"site" pair).
 export type CompanyEntry = {
   company: string;
-  adapter: "greenhouse" | "lever" | "workday" | "safran-drupal";
+  adapter: "greenhouse" | "lever" | "workday" | "safran-drupal" | "successfactors";
   params: Record<string, string>;
   /** True if this entry's params have been checked against the live source. Unverified entries are still fetched, just flagged in the coverage report. */
   verified: boolean;

@@ -67,6 +67,7 @@ export function CvOptimizerPreview({
   const [importText, setImportText] = useState("");
   const [importError, setImportError] = useState<string | null>(null);
   const [saveAsNewProfile, setSaveAsNewProfile] = useState(false);
+  const [customInstruction, setCustomInstruction] = useState("");
 
   const { settings, isKeyConfigured } = useLLMSettings();
 
@@ -195,7 +196,10 @@ export function CvOptimizerPreview({
     try {
       const result = await analyzeAndTailorResume({
         profile,
-        job: currentJob,
+        job: {
+          ...currentJob,
+          description: `${currentJob.description || ""}\n\nCustom instruction: ${customInstruction.trim()}`,
+        },
       });
 
       // Auto-accept newly generated diffs
@@ -328,6 +332,17 @@ export function CvOptimizerPreview({
               )}
             </button>
           </div>
+        </div>
+
+        <div className="flex flex-col gap-2 rounded-xl border border-line bg-surface p-3 sm:flex-row sm:items-center">
+          <label htmlFor="tailoring-instruction" className="text-xs font-semibold text-slate">Custom instruction</label>
+          <input
+            id="tailoring-instruction"
+            value={customInstruction}
+            onChange={(event) => setCustomInstruction(event.target.value)}
+            placeholder="Emphasize measurable manufacturing impact"
+            className="min-w-0 flex-1 rounded-lg border border-line bg-white px-3 py-2 text-xs text-ink"
+          />
         </div>
 
         {/* Error message if BYOK call fails */}

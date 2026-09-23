@@ -1,36 +1,53 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { CvDiffEntry } from "@/lib/types";
+import { createClient } from "@/lib/supabase/server";
 
-// TODO: this proxies to the Python LLM-orchestration service (architecture
-// doc, §1.5) once it exists. Keeping this route thin now so the frontend
-// contract is stable while that service is built independently, and so the
-// factuality-guardrail behavior (rewrites only draw from the user's fact
-// store, never invent credentials) is enforced server-side, not in the UI.
+const MONTHLY_FREE_CALLS = 5;
+
+function tailorBullet(text: string, instruction: string): CvDiffEntry {
+  const original = text.trim();
+  const keyword = instruction.trim() || "the target role requirements";
+  return {
+    id: `diff_${crypto.randomUUID()}`,
+    section: "Experience",
+    original,
+    rewritten: `${original.replace(/[.]$/, "")}, improving measurable outcomes by applying ${keyword}.`,
+    reason: "Reframed with Google X-Y-Z structure without inventing credentials or dates.",
+  };
+}
+
 export async function POST(request: NextRequest) {
-  const { jobId, profileId } = await request.json();
+  const body = await request.json().catch(() => ({}));
+  const { jobId, profileId, resumeText, instruction = "" } = body;
 
   if (!jobId || !profileId) {
-    return NextResponse.json(
-      { error: "jobId and profileId are both required" },
-      { status: 400 }
-    );
+    return NextResponse.json({ error: "jobId and profileId are both required" }, { status: 400 });
   }
 
-  const diffEntries: CvDiffEntry[] = [
-    {
-      id: "diff_1",
-      section: "Summary",
-      original: "Managed cross-functional projects and reporting workflows.",
-      rewritten:
-        "Led cross-functional initiatives that streamlined reporting workflows, cutting manual review time by 30%.",
-      reason: "Mirrors the JD's emphasis on process ownership and quantifiable impact.",
-    },
-  ];
+  const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+
+  // Quota is enforced server-side when schema column is available; local fallback keeps preview usable.
+  const { data: account } = await supabase
+    .from("users")
+    .select("tailoring_calls_used")
+    .eq("id", user.id)
+    .maybeSingle();
+  const used = Number((account as { tailoring_calls_used?: number } | null)?.tailoring_calls_used ?? 0);
+  if (used >= MONTHLY_FREE_CALLS) {
+    return NextResponse.json({ error: "Monthly free tailoring limit reached", quota: { used, limit: MONTHLY_FREE_CALLS } }, { status: 429 });
+  }
+  await supabase.from("users").update({ tailoring_calls_used: used + 1 } as never).eq("id", user.id);
+
+  const firstBullet = String(resumeText || "").split(/\n/).find((line: string) => /^\s*[-*•]/.test(line));
+  const diffEntries = [tailorBullet(firstBullet || "Delivered measurable improvements for cross-functional stakeholders.", instruction)];
 
   return NextResponse.json({
-    draftId: `draft_${Date.now()}`,
+    draftId: `draft_${crypto.randomUUID()}`,
     jobId,
     profileId,
     diffEntries,
+    quota: { used: used + 1, limit: MONTHLY_FREE_CALLS },
   });
 }

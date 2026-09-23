@@ -21,6 +21,8 @@ export type MultidimensionalScoreBreakdown = {
     matchedCredentials: string[];
     details: string;
   };
+  itarCleared?: boolean;
+  itarDetails?: string;
 };
 
 export type JobPosting = {
