@@ -35,3 +35,8 @@ backend/.env
 # Local settings / editor
 .claude/settings.local.json
 
+# Local documentation and tickets (do not push to git repo tree)
+docs/
+CONTEXT.md
+desktop.ini
+
