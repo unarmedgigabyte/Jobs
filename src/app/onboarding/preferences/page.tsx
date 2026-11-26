@@ -77,7 +77,7 @@ export default async function PreferencesStepPage({
 
         <CountryMultiSelect
           name="applyCountries"
-          label="Apply Scope (target countries)"
+          label="Apply Scope"
           initialCountries={initialCountries}
         />
 

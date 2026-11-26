@@ -1,5 +1,6 @@
 import { CompanyBadge } from "./CompanyBadge";
 import { MatchDial } from "@/components/jobs/MatchDial";
+import { FreshnessBadge } from "@/components/jobs/FreshnessBadge";
 import { getHubName, getSectorById } from "@/lib/sectors";
 import type { JobPosting } from "@/lib/types";
 
@@ -29,6 +30,7 @@ export function JobBoardCard({ job, onSelect }: { job: JobPosting; onSelect: () 
               [Closed / Expired]
             </span>
           )}
+          <FreshnessBadge verdict={job.freshnessVerdict} />
           {job.itarRestricted &&
             (itarCleared ? (
               <span

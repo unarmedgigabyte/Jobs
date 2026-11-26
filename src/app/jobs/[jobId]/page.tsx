@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { PublicHeader } from "@/components/layout/PublicHeader";
+import { FreshnessBadge } from "@/components/jobs/FreshnessBadge";
 import { createClient } from "@/lib/supabase/server";
 import { CTA_COMPACT } from "@/lib/cta-styles";
 import { getPublicJobById, type PublicJobsSupabaseClient } from "@/lib/public-jobs";
@@ -41,6 +42,7 @@ export default async function JobDetailPage({
           <header>
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="font-display text-3xl text-ink">{job.title}</h1>
+              <FreshnessBadge verdict={job.freshnessVerdict} />
               {job.itarRestricted && (
                 <span className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold uppercase tracking-wider text-amber-900">
                   ITAR / Citizenship Required

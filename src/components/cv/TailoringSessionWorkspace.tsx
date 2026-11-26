@@ -503,7 +503,7 @@ export function TailoringSessionWorkspace({
             <div>
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold text-amber-800">
-                  Recommended Missing Keywords ({checklist.missingKeywords.length}) —{" "}
+                  Keyword Checklist ({checklist.missingKeywords.length}) —{" "}
                   <span className="text-sky-deep">
                     {selectedKeywords.length} ticked
                   </span>
@@ -601,7 +601,7 @@ export function TailoringSessionWorkspace({
                 onClick={() => setIsSettingsOpen(true)}
                 className="shrink-0 font-semibold underline hover:text-rose-950"
               >
-                BYOK Settings
+                BYOK Key Settings
               </button>
             </div>
           )}

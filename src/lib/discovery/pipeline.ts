@@ -3,6 +3,7 @@ import { normalizeToDbJobPosting, normalizeToJobPosting } from "./normalize";
 import { runDiscoveryFilter } from "./filters";
 import { canonicalizeSourceUrl } from "./url";
 import { MS_PER_DAY, STALE_CLOSE_AFTER_DAYS } from "./freshness";
+import { ATS_MAX_CONCURRENCY, mapWithConcurrency } from "./adapters/ats-http";
 import { mapJobPostingRow } from "@/lib/public-jobs";
 import { createServiceRoleClient } from "@/lib/supabase/service-role";
 import type { TableInsert, TableRow, TableUpdate } from "@/lib/db-types";
@@ -372,67 +373,62 @@ export async function runJobSync(options: SyncOptions = {}): Promise<SyncResult>
   const errors: Array<{ adapterId: string; message: string }> = [];
   const adaptersRun: string[] = [];
 
-  const fetchPromises = targetAdapters.map(async (adapter) => {
-    adaptersRun.push(adapter.id);
-    try {
-      const res = await adapter.fetchJobs(filterParam);
-      if (res.status === "ok") {
-        return {
-          adapterId: adapter.id,
-          jobs: res.jobs,
-          removedUrls: res.removedUrls ?? [],
-          removedIds: res.removedIds ?? [],
-          error: null,
-        };
-      }
-      if (res.status === "gone") {
+  const results = await mapWithConcurrency(
+    targetAdapters,
+    ATS_MAX_CONCURRENCY,
+    async (adapter) => {
+      adaptersRun.push(adapter.id);
+      try {
+        const res = await adapter.fetchJobs(filterParam);
+        if (res.status === "ok") {
+          return {
+            adapterId: adapter.id,
+            jobs: res.jobs,
+            removedUrls: res.removedUrls ?? [],
+            removedIds: res.removedIds ?? [],
+            error: null,
+          };
+        }
+        if (res.status === "gone") {
+          return {
+            adapterId: adapter.id,
+            jobs: [] as RawJob[],
+            removedUrls: [] as string[],
+            removedIds: [] as string[],
+            error: "Source returned 404 (gone)",
+          };
+        }
         return {
           adapterId: adapter.id,
           jobs: [] as RawJob[],
           removedUrls: [] as string[],
           removedIds: [] as string[],
-          error: "Source returned 404 (gone)",
+          error: res.message,
+        };
+      } catch (err) {
+        return {
+          adapterId: adapter.id,
+          jobs: [] as RawJob[],
+          removedUrls: [] as string[],
+          removedIds: [] as string[],
+          error: (err as Error).message,
         };
       }
-      return {
-        adapterId: adapter.id,
-        jobs: [] as RawJob[],
-        removedUrls: [] as string[],
-        removedIds: [] as string[],
-        error: res.message,
-      };
-    } catch (err) {
-      return {
-        adapterId: adapter.id,
-        jobs: [] as RawJob[],
-        removedUrls: [] as string[],
-        removedIds: [] as string[],
-        error: (err as Error).message,
-      };
     }
-  });
-
-  const results = await Promise.allSettled(fetchPromises);
+  );
   let totalRawCount = 0;
 
-  for (const settled of results) {
-    if (settled.status === "fulfilled") {
-      const { adapterId, jobs, removedUrls: remUrls, removedIds: remIds, error } = settled.value;
-      if (error) {
-        errors.push({ adapterId, message: error });
-      } else {
-        totalRawCount += jobs.length;
-        for (const raw of jobs) {
-          fetchedItems.push({ raw, adapterId });
-        }
-        removedUrls.push(...remUrls);
-        removedIds.push(...remIds);
-      }
+  for (const result of results) {
+    const { adapterId, jobs, removedUrls: remUrls, removedIds: remIds, error } = result;
+    if (error) {
+      errors.push({ adapterId, message: error });
     } else {
-      errors.push({
-        adapterId: "unknown",
-        message: settled.reason?.message ?? "Promise rejected",
-      });
+      totalRawCount += jobs.length;
+      for (const raw of jobs) {
+        fetchedItems.push({ raw, adapterId });
+      }
+      removedUrls.push(...remUrls);
+      removedIds.push(...remIds);
     }
   }
 

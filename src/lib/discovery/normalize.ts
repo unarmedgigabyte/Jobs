@@ -7,11 +7,11 @@ import {
   extractYearsOfExperience,
   normalizeSectorId,
 } from "@/lib/sectors";
-import { hasSkillToken } from "@/lib/skill-match";
+import { hasSkillToken, stripDiacritics } from "@/lib/skill-match";
 import { sanitizeJobDescription } from "@/lib/job-description";
 import { canonicalizeSourceUrl } from "./url";
 import { computeFreshnessVerdict } from "./freshness";
-import { detectWorkplaceType } from "./location";
+import { detectWorkplaceType, isMexicoLocation, isMexicoOrLatamEligible } from "./location";
 
 const INGEST_SKILLS_CATALOG = [
   // Data & Analytics (active sector: data)
@@ -95,9 +95,9 @@ const ISO2_RE = /^[A-Z]{2}$/;
 
 const COUNTRY_NAME_TO_ISO2: Record<string, string> = {
   mexico: "MX",
-  méxico: "MX",
   mx: "MX",
   "united states": "US",
+  "united states of america": "US",
   usa: "US",
   us: "US",
   canada: "CA",
@@ -107,24 +107,148 @@ const COUNTRY_NAME_TO_ISO2: Record<string, string> = {
   argentina: "AR",
   ar: "AR",
   brazil: "BR",
+  brasil: "BR",
   br: "BR",
   chile: "CL",
   cl: "CL",
   peru: "PE",
   pe: "PE",
   spain: "ES",
+  espana: "ES",
   es: "ES",
+  "united kingdom": "GB",
+  uk: "GB",
+  gb: "GB",
+  england: "GB",
+  germany: "DE",
+  deutschland: "DE",
+  de: "DE",
+  france: "FR",
+  fr: "FR",
+  india: "IN",
+  in: "IN",
+  australia: "AU",
+  au: "AU",
+  uruguay: "UY",
+  uy: "UY",
+  "costa rica": "CR",
+  cr: "CR",
+  netherlands: "NL",
+  nl: "NL",
+  ireland: "IE",
+  ie: "IE",
+  singapore: "SG",
+  sg: "SG",
+  japan: "JP",
+  jp: "JP",
+  portugal: "PT",
+  pt: "PT",
+  poland: "PL",
+  pl: "PL",
+  italy: "IT",
+  it: "IT",
+  switzerland: "CH",
+  ch: "CH",
 };
 
+const LOCATION_COUNTRY_PATTERNS: Array<{ code: string; pattern: RegExp }> = [
+  // US "New Mexico" must be checked before generic Mexico checks
+  { code: "US", pattern: /\bnew\s+mexico\b/i },
+  {
+    code: "US",
+    pattern:
+      /\b(?:united\s+states|u\.s\.a?\.?|usa|san\s+francisco|new\s+york|austin|seattle|boston|chicago|los\s+angeles|denver|atlanta|miami|dallas|houston|silicon\s+valley|palo\s+alto|mountain\s+view|menlo\s+park|san\s+jose,\s*ca)\b/i,
+  },
+  {
+    code: "US",
+    pattern:
+      /(?:,|\(|\/|-)\s*(?:us|usa|al|ak|az|ar|ca|co|ct|de|dc|fl|ga|hi|id|il|in|ia|ks|ky|la|me|md|ma|mi|mn|ms|mo|mt|ne|nv|nh|nj|nm|ny|nc|nd|oh|ok|or|pa|ri|sc|sd|tn|tx|ut|vt|va|wa|wv|wi|wy)(?:\b|\))/i,
+  },
+  { code: "BR", pattern: /\b(?:brazil|brasil|sao\s+paulo|rio\s+de\s+janeiro|belo\s+horizonte|curitiba|florianopolis)\b/i },
+  { code: "GB", pattern: /\b(?:united\s+kingdom|england|scotland|wales|london|manchester|edinburgh|bristol)\b|(?:,|\(|\/|-)\s*uk(?:\b|\))/i },
+  { code: "CA", pattern: /\b(?:canada|toronto|vancouver|montreal|ottawa|calgary|waterloo)\b/i },
+  { code: "DE", pattern: /\b(?:germany|deutschland|berlin|munich|munchen|hamburg|frankfurt)\b/i },
+  { code: "FR", pattern: /\b(?:france|paris|lyon|toulouse|marseille)\b/i },
+  { code: "ES", pattern: /\b(?:spain|espana|madrid|barcelona|valencia|seville|sevilla)\b/i },
+  { code: "CO", pattern: /\b(?:colombia|bogota|medellin|cali|barranquilla)\b/i },
+  { code: "AR", pattern: /\b(?:argentina|buenos\s+aires|cordoba|rosario|mendoza)\b/i },
+  { code: "CL", pattern: /\b(?:chile|santiago,\s*chile|valparaiso)\b/i },
+  { code: "PE", pattern: /\b(?:peru|lima,\s*peru)\b/i },
+  { code: "UY", pattern: /\b(?:uruguay|montevideo)\b/i },
+  { code: "CR", pattern: /\b(?:costa\s+rica)\b/i },
+  { code: "IN", pattern: /\b(?:india|bengaluru|bangalore|hyderabad|mumbai|pune|delhi|gurgaon|noida)\b/i },
+  { code: "AU", pattern: /\b(?:australia|sydney|melbourne|brisbane|perth)\b/i },
+  { code: "NL", pattern: /\b(?:netherlands|amsterdam|rotterdam|utrecht)\b/i },
+  { code: "IE", pattern: /\b(?:ireland|dublin|cork)\b/i },
+  { code: "SG", pattern: /\b(?:singapore)\b/i },
+  { code: "JP", pattern: /\b(?:japan|tokyo|osaka)\b/i },
+  { code: "PT", pattern: /\b(?:portugal|lisbon|lisboa|porto)\b/i },
+  { code: "PL", pattern: /\b(?:poland|warsaw|krakow|wroclaw)\b/i },
+  { code: "IT", pattern: /\b(?:italy|italia|milan|milano|rome|roma)\b/i },
+  { code: "CH", pattern: /\b(?:switzerland|zurich|geneva|basel)\b/i },
+];
+
+function inferCountryCodeFromText(raw?: string | null): string | null {
+  if (!raw) return null;
+  const cleaned = stripDiacritics(raw).trim();
+  if (!cleaned) return null;
+
+  const lower = cleaned.toLowerCase();
+  if (lower === "global" || lower === "worldwide" || lower === "anywhere" || lower === "remote") {
+    return null;
+  }
+
+  const exactMapped = COUNTRY_NAME_TO_ISO2[lower];
+  if (exactMapped) return exactMapped;
+
+  if (ISO2_RE.test(cleaned.toUpperCase())) {
+    const upper = cleaned.toUpperCase();
+    return upper === "UK" ? "GB" : upper;
+  }
+
+  // Check New Mexico before Mexico location check
+  if (/\bnew\s+mexico\b/i.test(cleaned)) {
+    return "US";
+  }
+
+  if (isMexicoLocation(cleaned)) {
+    return "MX";
+  }
+
+  for (const entry of LOCATION_COUNTRY_PATTERNS) {
+    if (entry.pattern.test(cleaned)) {
+      return entry.code;
+    }
+  }
+
+  return null;
+}
+
 /**
- * Normalizes a country code or country name to an uppercase ISO-2 code (defaulting to "MX").
+ * Normalizes a country code, country name, or location string to an uppercase
+ * ISO-2 code, inferring non-Mexico countries accurately instead of blindly
+ * defaulting clearly foreign locations to "MX".
  */
-export function normalizeCountryCode(raw?: string | null): string {
-  if (!raw) return "MX";
-  const trimmed = raw.trim();
-  if (ISO2_RE.test(trimmed.toUpperCase())) return trimmed.toUpperCase();
-  const mapped = COUNTRY_NAME_TO_ISO2[trimmed.toLowerCase()];
-  return mapped ?? "MX";
+export function normalizeCountryCode(
+  raw?: string | null,
+  location?: string | null
+): string {
+  const rawCountry = inferCountryCodeFromText(raw);
+  const locationCountry = inferCountryCodeFromText(location);
+
+  if (locationCountry) {
+    if (!rawCountry) return locationCountry;
+    if (
+      rawCountry === "MX" &&
+      locationCountry !== "MX" &&
+      !isMexicoOrLatamEligible({ location }).eligible
+    ) {
+      return locationCountry;
+    }
+  }
+
+  if (rawCountry) return rawCountry;
+  return "MX";
 }
 
 /**
@@ -171,6 +295,7 @@ export interface NormalizeDbJobOptions {
   source: string;
   now?: Date;
   enabledSectorsOnly?: boolean;
+  fallbackSector?: string;
   existingFirstSeenAt?: string | null;
   existingPostedAt?: string | null;
   existingId?: string | null;
@@ -200,7 +325,8 @@ export function normalizeToDbJobPosting(
     job.workplaceType ?? detectWorkplaceType(location, title, cleanedDescription);
 
   const requiredSkills = extractJobRequiredSkills(fullText, job.requiredSkills);
-  const { sector, hub } = classifyJobSectorAndHub(
+  const enabledOnly = options.enabledSectorsOnly ?? true;
+  const { sector: classifiedSector, hub } = classifyJobSectorAndHub(
     {
       title,
       description: cleanedDescription,
@@ -209,8 +335,17 @@ export function normalizeToDbJobPosting(
       location,
       workplaceType,
     },
-    { enabledOnly: options.enabledSectorsOnly ?? true }
+    { enabledOnly }
   );
+
+  const sector =
+    classifiedSector ??
+    (!enabledOnly
+      ? normalizeSectorId(job.sector) ??
+        normalizeSectorId(options.fallbackSector) ??
+        options.fallbackSector ??
+        null
+      : null);
 
   if (!sector) {
     return null;
@@ -247,7 +382,7 @@ export function normalizeToDbJobPosting(
 
   const itarRestricted = detectItarRestrictions(fullText);
   const experienceYears = extractYearsOfExperience(fullText);
-  const countryCode = normalizeCountryCode(job.country);
+  const countryCode = normalizeCountryCode(job.country, location);
   const requiresCitizenship = Array.isArray(job.requiresCitizenship)
     ? job.requiresCitizenship
         .map((c) => c.trim().toUpperCase())
@@ -321,7 +456,7 @@ export function normalizeToJobPosting(job: RawJob, source: string): JobPosting {
     title: job.title,
     company: job.company,
     location,
-    countryCode: normalizeCountryCode(job.country),
+    countryCode: normalizeCountryCode(job.country, location),
     remote: workplaceType === "remote",
     workplaceType,
     source: job.source ?? source,

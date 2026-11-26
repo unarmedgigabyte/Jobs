@@ -421,7 +421,7 @@ test("executeSignup creates Supabase users row, stores validated next in onboard
     goodRes.redirectTo,
     "/onboarding/resume?next=%2Fcv-customizer%3FjobId%3Djob-58"
   );
-  assert.equal(goodRes.nextToPersist, "/cv-customizer?jobId=job-58");
+  assert.equal("nextToPersist" in goodRes, false);
 
   assert.equal(store.tables.users.length, 1);
   assert.equal(store.tables.users[0].email, "diego@flowfru.mx");
@@ -494,6 +494,7 @@ test("handleAuthCallback routes returning users to next or dashboard and preserv
   assert.ok(store.tables.users.some((u) => u.id === newUser.id));
   const draft = store.tables.onboarding_drafts.find((d) => d.user_id === newUser.id);
   assert.deepEqual(draft?.draft_json, { next: "/cv-customizer?jobId=job-58" });
+  assert.equal(newUserRes.cookies.get("onboarding_draft"), undefined);
 });
 
 test("loadCurrentUserInitial resolves real initial from Supabase profiles.full_name, metadata, or email fallback", async () => {

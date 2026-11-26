@@ -1,5 +1,5 @@
 import type { AtsAdapter, CompanyEntry, FetchResult, JobAdapter, JobFilter, RawJob } from "../types";
-import { atsFetch, matchesLocation } from "./ats-http";
+import { atsFetch, matchesAtsLocationFilter } from "./ats-http";
 
 // Ashby's public job-board API: no auth, one request returns every open posting
 // with its description. `board` is the slug from jobs.ashbyhq.com/{board}.
@@ -72,7 +72,14 @@ export class AshbyJobAdapter implements JobAdapter {
         }));
 
       // Filter first, limit last, so matching roles are never cut by the limit.
-      jobs = jobs.filter((j) => matchesLocation(filter?.location, j.location, j.url));
+      jobs = jobs.filter((j) =>
+        matchesAtsLocationFilter({
+          filterLocation: filter?.location,
+          locationText: j.location,
+          title: j.title,
+          url: j.url,
+        })
+      );
       if (filter?.title) {
         const t = filter.title.toLowerCase();
         jobs = jobs.filter((j) => j.title.toLowerCase().includes(t));

@@ -318,7 +318,7 @@ export function ResumeProfileManager({
       } else {
         const defaultName = data.fullName
           ? `${data.fullName} Resume`
-          : file.name.replace(/\.(pdf|docx)$/i, "") || "Primary Resume";
+          : file.name.replace(/\.(pdf|docx)$/i, "") || "Active Resume";
         const payload = await createCloudResumeProfile({
           name: defaultName,
           targetRole: "Data & Tech Specialist",

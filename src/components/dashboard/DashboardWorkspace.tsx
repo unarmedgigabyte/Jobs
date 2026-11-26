@@ -38,6 +38,7 @@ export function DashboardWorkspace({
   );
   const [isSwitchingResume, setIsSwitchingResume] = useState(false);
   const [switchError, setSwitchError] = useState<string | null>(null);
+  const [isSplitScreenOpen, setIsSplitScreenOpen] = useState(false);
 
   useEffect(() => {
     const handleExternalChange = (event: Event) => {
@@ -84,7 +85,13 @@ export function DashboardWorkspace({
   }, []);
 
   return (
-    <div className="grid grid-cols-1 gap-8 lg:grid-cols-[1fr_320px]">
+    <div
+      className={
+        isSplitScreenOpen
+          ? "grid grid-cols-1 gap-8"
+          : "grid grid-cols-1 gap-8 lg:grid-cols-[1fr_320px]"
+      }
+    >
       <JobBoard
         jobs={jobs}
         profiles={profiles}
@@ -92,15 +99,18 @@ export function DashboardWorkspace({
         candidate={candidate}
         onSelectActiveProfile={handleSelectActiveProfile}
         onProfilesUpdated={handleProfilesUpdated}
+        onSelectionChange={setIsSplitScreenOpen}
       />
-      <CvPanel
-        fullName={fullName}
-        profiles={profiles}
-        activeProfile={activeProfile}
-        isSwitching={isSwitchingResume}
-        switchError={switchError}
-        onSelectActiveProfile={handleSelectActiveProfile}
-      />
+      {!isSplitScreenOpen && (
+        <CvPanel
+          fullName={fullName}
+          profiles={profiles}
+          activeProfile={activeProfile}
+          isSwitching={isSwitchingResume}
+          switchError={switchError}
+          onSelectActiveProfile={handleSelectActiveProfile}
+        />
+      )}
     </div>
   );
 }

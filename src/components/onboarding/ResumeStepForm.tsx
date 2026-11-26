@@ -3,7 +3,7 @@
 import { useState, type ChangeEvent } from "react";
 import { OnboardingShell } from "@/components/onboarding/OnboardingShell";
 import { saveResumeStep } from "@/lib/onboarding-actions";
-import type { OnboardingDraft } from "@/lib/onboarding";
+import { parseSkillsInput, type OnboardingDraft } from "@/lib/onboarding";
 import { FIELD, LABEL } from "@/lib/field-styles";
 import { CTA_FULL } from "@/lib/cta-styles";
 
@@ -41,6 +41,15 @@ export function ResumeStepForm({
   const [parsing, setParsing] = useState(false);
   const [parseSuccess, setParseSuccess] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
+  const [skillsInput, setSkillsInput] = useState<string>(
+    (initialDraft.skills ?? []).join(", ")
+  );
+  const [hasExtractedSection, setHasExtractedSection] = useState<boolean>(
+    Boolean(initialDraft.summary) ||
+      (initialDraft.skills?.length ?? 0) > 0 ||
+      (initialDraft.workHistory?.length ?? 0) > 0 ||
+      (initialDraft.education?.length ?? 0) > 0
+  );
   const [fields, setFields] = useState<ParsedFields>({
     fullName: initialDraft.fullName ?? "",
     email: initialDraft.email ?? "",
@@ -87,6 +96,14 @@ export function ResumeStepForm({
         return;
       }
 
+      const parsedSkills = Array.isArray(data.skills) ? data.skills : [];
+      setSkillsInput(parsedSkills.join(", "));
+      setHasExtractedSection(
+        Boolean(data.summary) ||
+          parsedSkills.length > 0 ||
+          (Array.isArray(data.workHistory) && data.workHistory.length > 0) ||
+          (Array.isArray(data.education) && data.education.length > 0)
+      );
       setFields({
         fullName: data.fullName ?? "",
         email: data.email ?? "",
@@ -96,7 +113,7 @@ export function ResumeStepForm({
         region: data.region ?? "",
         country: data.country ?? "",
         summary: data.summary ?? "",
-        skills: Array.isArray(data.skills) ? data.skills : [],
+        skills: parsedSkills,
         workHistory: Array.isArray(data.workHistory) ? data.workHistory : [],
         education: Array.isArray(data.education) ? data.education : [],
         rawText: typeof data.rawText === "string" ? data.rawText : "",
@@ -196,8 +213,9 @@ export function ResumeStepForm({
           />
         </div>
 
-        {(Boolean(fields.summary) ||
-          fields.skills.length > 0 ||
+        {(hasExtractedSection ||
+          Boolean(fields.summary) ||
+          Boolean(skillsInput.trim()) ||
           fields.workHistory.length > 0 ||
           fields.education.length > 0) && (
           <div className="space-y-3 rounded-2xl border border-line bg-surface p-5 text-sm text-ink">
@@ -212,21 +230,26 @@ export function ResumeStepForm({
               />
             </div>
             <div>
-              <label className={LABEL}>Skills</label>
+              <label className={LABEL}>Skills (comma-separated)</label>
               <textarea
                 name="skills"
-                value={fields.skills.join(", ")}
-                onChange={(e) =>
-                  setFields({
-                    ...fields,
-                    skills: e.target.value
-                      .split(",")
-                      .map((s) => s.trim())
-                      .filter(Boolean),
-                  })
-                }
+                value={skillsInput}
+                onChange={(e) => setSkillsInput(e.target.value)}
+                placeholder="e.g. SQL, Power BI, Python, C++, Node.js"
                 className={`${FIELD} min-h-16`}
               />
+              {parseSkillsInput(skillsInput).length > 0 && (
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {parseSkillsInput(skillsInput).map((skill) => (
+                    <span
+                      key={skill}
+                      className="rounded-full bg-sky-soft/70 px-2.5 py-0.5 text-2xs font-medium text-sky-deep"
+                    >
+                      {skill}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
             <div>
               <label className={LABEL}>Work history</label>

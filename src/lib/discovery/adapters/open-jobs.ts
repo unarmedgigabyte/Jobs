@@ -3,9 +3,10 @@ import { classifyJobSectorAndHub } from "@/lib/sectors";
 import { canonicalizeSourceUrl } from "../url";
 import { computeFreshnessVerdict } from "../freshness";
 import { isMexicoOrLatamEligible } from "../location";
+import { ATS_FETCH_TIMEOUT_MS, atsFetch } from "./ats-http";
 
 export const DEFAULT_OPEN_JOBS_BASE_URL = "https://backend.dehnbostele.workers.dev";
-export const DEFAULT_OPEN_JOBS_TIMEOUT_MS = 15_000;
+export const DEFAULT_OPEN_JOBS_TIMEOUT_MS = ATS_FETCH_TIMEOUT_MS;
 export const DEFAULT_OPEN_JOBS_MAX_PAGES = 50;
 export const DEFAULT_OPEN_JOBS_USER_AGENT = "FlowFRU-Ingest/1.0 (+https://flowfru.app)";
 
@@ -78,40 +79,25 @@ function humanizeSlug(slug?: string | null): string {
   return cleaned.replace(/\b([a-z])/g, (m) => m.toUpperCase());
 }
 
-function createTimeoutController(timeoutMs: number): {
-  signal: AbortSignal;
-  clear: () => void;
-} {
-  const controller = new AbortController();
-  const timer = setTimeout(() => {
-    controller.abort(new DOMException(`Request timed out after ${timeoutMs}ms`, "TimeoutError"));
-  }, timeoutMs);
-  return {
-    signal: controller.signal,
-    clear: () => clearTimeout(timer),
-  };
-}
-
-async function fetchWithTimeout(
+function fetchOpenJobs(
   fetchImpl: typeof fetch,
   url: string,
   timeoutMs: number,
   userAgent: string,
   accept: string
 ): Promise<Response> {
-  const { signal, clear } = createTimeoutController(timeoutMs);
-  try {
-    return await fetchImpl(url, {
+  return atsFetch(
+    fetchImpl,
+    url,
+    {
       method: "GET",
       headers: {
         "User-Agent": userAgent,
         Accept: accept,
       },
-      signal,
-    });
-  } finally {
-    clear();
-  }
+    },
+    timeoutMs
+  );
 }
 
 /**
@@ -154,7 +140,7 @@ export class OpenJobsAdapter implements JobAdapter {
 
     try {
       const latestUrl = `${this.baseUrl}/data/changes/latest.json`;
-      const latestRes = await fetchWithTimeout(
+      const latestRes = await fetchOpenJobs(
         fetchImpl,
         latestUrl,
         this.timeoutMs,
@@ -179,7 +165,7 @@ export class OpenJobsAdapter implements JobAdapter {
 
       if (!Array.isArray(manifest.pages)) {
         const manifestUrl = `${this.baseUrl}/data/changes/${encodeURIComponent(manifest.generation)}/manifest.json`;
-        const manifestRes = await fetchWithTimeout(
+        const manifestRes = await fetchOpenJobs(
           fetchImpl,
           manifestUrl,
           this.timeoutMs,
@@ -217,7 +203,7 @@ export class OpenJobsAdapter implements JobAdapter {
       for (const page of pages) {
         if (!page?.file) continue;
         const pageUrl = `${this.baseUrl}/data/changes/${encodeURIComponent(manifest.generation)}/${encodeURIComponent(page.file)}`;
-        const pageRes = await fetchWithTimeout(
+        const pageRes = await fetchOpenJobs(
           fetchImpl,
           pageUrl,
           this.timeoutMs,

@@ -2,6 +2,10 @@
 
 import { useMemo, useState } from "react";
 import type { CvDiffEntry } from "@/lib/types";
+import {
+  buildDiffHighlightSet,
+  isResumeLineHighlighted,
+} from "@/lib/cv-diff-highlight";
 
 interface PaperResumeCanvasProps {
   content: string;
@@ -17,10 +21,7 @@ export function PaperResumeCanvas({
   const lines = useMemo(() => content.split("\n"), [content]);
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
 
-  const changed = useMemo(
-    () => new Set(diffEntries.flatMap((diff) => [diff.original, diff.rewritten])),
-    [diffEntries]
-  );
+  const changed = useMemo(() => buildDiffHighlightSet(diffEntries), [diffEntries]);
 
   const handleLineChange = (index: number, newText: string, prefix = "") => {
     const nextLine = prefix ? `${prefix}${newText}` : newText;
@@ -49,7 +50,7 @@ export function PaperResumeCanvas({
       {/* Paper Container - Letter / A4 Proportions */}
       <article className="w-full max-w-[800px] min-h-[1050px] bg-white p-8 sm:p-14 text-ink shadow-2xl shadow-ink/15 ring-1 ring-ink/10 rounded-sm font-sans transition-all">
         {lines.map((line, index) => {
-          const isChanged = changed.has(line.trim());
+          const isChanged = isResumeLineHighlighted(line, changed);
           const isH1 = line.startsWith("# ");
           const isH2 = line.startsWith("## ");
           const isH3 = line.startsWith("### ");

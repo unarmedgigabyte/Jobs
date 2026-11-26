@@ -20,7 +20,7 @@ export function TopBar({
       return { label: "BYOK Key", icon: "🔑", isConfigured: false };
     }
     if (!status.configured || !status.activeProvider) {
-      return { label: "Configure BYOK", icon: "🔑", isConfigured: false };
+      return { label: "BYOK Key Settings", icon: "🔑", isConfigured: false };
     }
     switch (status.activeProvider) {
       case "anthropic":

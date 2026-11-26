@@ -1,5 +1,5 @@
 import type { AtsAdapter, CompanyEntry, FetchResult, JobAdapter, JobFilter, RawJob } from "../types";
-import { ATS_MAX_PAGES, atsFetch, matchesLocation } from "./ats-http";
+import { ATS_MAX_PAGES, atsFetch, matchesAtsLocationFilter } from "./ats-http";
 
 // Lever's public postings API — no auth, no API key. Confirmed working
 // pattern: GET /v0/postings/{site}?mode=json&limit=100&skip={n},
@@ -86,7 +86,16 @@ export class LeverJobAdapter implements JobAdapter {
           const cats = p.categories ?? {};
           const departments = [cats.department, cats.team].filter((x): x is string => !!x);
           const location = cats.allLocations?.length ? cats.allLocations.join("; ") : (cats.location ?? null);
-          if (!matchesLocation(filter?.location, location, p.hostedUrl)) continue;
+          if (
+            !matchesAtsLocationFilter({
+              filterLocation: filter?.location,
+              locationText: location,
+              title: p.text,
+              url: p.hostedUrl,
+            })
+          ) {
+            continue;
+          }
           if (titleNeedle && !p.text.toLowerCase().includes(titleNeedle)) continue;
           jobs.push({
             id: p.id,

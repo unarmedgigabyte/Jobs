@@ -468,7 +468,7 @@ export function LLMSettingsModal({ isOpen, onClose }: LLMSettingsModalProps) {
               onClick={() => void handleSave()}
               className="rounded-full bg-sky-deep px-6 py-2 text-sm font-medium text-white shadow-sm hover:opacity-95 disabled:opacity-50 transition-all"
             >
-              {saveSuccess ? "✓ Saved!" : isSaving ? "Encrypting & Saving…" : "Save BYOK Settings"}
+              {saveSuccess ? "✓ Saved!" : isSaving ? "Encrypting & Saving…" : "Save BYOK Key Settings"}
             </button>
           </div>
         </div>

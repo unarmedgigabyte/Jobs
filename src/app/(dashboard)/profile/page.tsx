@@ -169,7 +169,7 @@ export default async function ProfilePage({
 
         <CountryMultiSelect
           name="applyCountries"
-          label="Apply Scope (target countries)"
+          label="Apply Scope"
           initialCountries={profile.applyCountries}
         />
 

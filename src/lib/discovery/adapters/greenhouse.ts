@@ -1,5 +1,5 @@
 import type { AtsAdapter, CompanyEntry, FetchResult, JobAdapter, JobFilter, RawJob } from "../types";
-import { atsFetch } from "./ats-http";
+import { atsFetch, matchesAtsLocationFilter } from "./ats-http";
 
 // Greenhouse's public job-board API — no auth, no API key. Confirmed
 // working pattern (verified against elliottdehn/open-jobs' own
@@ -77,10 +77,14 @@ export class GreenhouseJobAdapter implements JobAdapter {
         country: this.country,
       }));
 
-      if (filter?.location) {
-        const loc = filter.location.toLowerCase();
-        jobs = jobs.filter((j) => (j.location ?? "").toLowerCase().includes(loc) || j.url.toLowerCase().includes(loc));
-      }
+      jobs = jobs.filter((j) =>
+        matchesAtsLocationFilter({
+          filterLocation: filter?.location,
+          locationText: j.location,
+          title: j.title,
+          url: j.url,
+        })
+      );
       if (filter?.title) {
         const t = filter.title.toLowerCase();
         jobs = jobs.filter((j) => j.title.toLowerCase().includes(t));
