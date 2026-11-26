@@ -3,10 +3,9 @@ import * as fs from "fs";
 import * as path from "path";
 import * as readline from "readline";
 
-const TOTAL_STAGES = 5;
+const TOTAL_STAGES = 3;
 let currentStage = 0;
 
-// ANSI Colors
 const BOLD = "\x1b[1m";
 const DIM = "\x1b[2m";
 const RESET = "\x1b[0m";
@@ -51,8 +50,6 @@ function pause(promptText = "Press Enter to continue..."): Promise<void> {
 function askSecret(promptText: string): Promise<string> {
   return new Promise((resolve) => {
     process.stdout.write(`  ${BOLD}${promptText}${RESET} `);
-
-    // Using readline with muted output for password
     const rl = readline.createInterface({
       input: process.stdin,
       output: process.stdout,
@@ -74,10 +71,8 @@ function askSecret(promptText: string): Promise<string> {
         rl.close();
         resolve(input.trim());
       } else if (c === "\u0003") {
-        // Ctrl+C
         process.exit(0);
       } else if (c === "\b" || c === "\x7f") {
-        // Backspace
         if (input.length > 0) {
           input = input.slice(0, -1);
         }
@@ -111,38 +106,20 @@ function stage(name: string) {
 
 async function run() {
   clearScreen();
-  console.log(`\n${BOLD}${BLUE}  Supabase Database Setup for NEEDJOB${RESET}`);
+  console.log(`\n${BOLD}${BLUE}  Supabase Database Setup for FlowFRU${RESET}`);
   console.log(`${DIM}  ${TOTAL_STAGES} stages${RESET}\n`);
-  console.log(`${DIM}  This wizard opens each required page in your browser and automatically`);
-  console.log(`  configures your .env file and Prisma database connection.${RESET}\n`);
+  console.log(`${DIM}  Configures DATABASE_URL and verifies the canonical 6-table Supabase SQL migration.${RESET}\n`);
   await pause("Ready to start?");
 
-  // ── Stage 1: Supabase Project ──────────────────────────────────────────
   stage("Supabase: Project Dashboard");
-  console.log("  We will connect your Supabase PostgreSQL database to Prisma.");
-  console.log("  If you do not have a project yet, click 'New Project' and set your database password.");
   openUrl("https://supabase.com/dashboard/projects");
-  console.log(`  ${BLUE}•${RESET} Select your Supabase project (or create a new one).`);
-  console.log(`  ${BLUE}•${RESET} Make sure you have your database password ready.`);
+  console.log(`  ${BLUE}•${RESET} Select your FlowFRU Supabase project (or create a new one).`);
+  console.log(`  ${BLUE}•${RESET} Ensure your database password is ready.`);
   await pause();
 
-  // ── Stage 2: Enable pgvector ───────────────────────────────────────────
-  stage("Supabase: Enable pgvector Extension");
-  console.log("  NEEDJOB uses pgvector for semantic CV & Job posting matching.");
-  openUrl("https://supabase.com/dashboard/project/_/database/extensions");
-  console.log(`  ${BLUE}•${RESET} In Supabase sidebar, go to Database -> Extensions.`);
-  console.log(`  ${BLUE}•${RESET} Search for 'vector' and toggle it ON to enable 'pgvector'.`);
-  console.log(`  ${DIM}Alternative: In SQL Editor, run: CREATE EXTENSION IF NOT EXISTS vector;${RESET}`);
-  await pause("Press Enter once pgvector is enabled...");
-
-  // ── Stage 3: Grab Connection String ────────────────────────────────────
   stage("Supabase: Copy Connection URI");
-  console.log("  We need your PostgreSQL connection string.");
   openUrl("https://supabase.com/dashboard/project/_/settings/database");
-  console.log(`  ${BLUE}•${RESET} In Supabase sidebar, go to Project Settings -> Database.`);
-  console.log(`  ${BLUE}•${RESET} Scroll to 'Connection string' -> Select 'URI' tab.`);
-  console.log(`  ${BLUE}•${RESET} Choose Mode: 'Session' (port 5432) or 'Transaction' (port 6543).`);
-  console.log(`  ${BLUE}•${RESET} Copy the URI and replace [YOUR-PASSWORD] with your real database password.`);
+  console.log(`  ${BLUE}•${RESET} Go to Project Settings -> Database -> Connection string (URI).`);
   console.log(`  ${DIM}Format: postgresql://postgres.[ref]:[password]@aws-0-[region].pooler.supabase.com:6543/postgres${RESET}\n`);
 
   let dbUrl = "";
@@ -155,39 +132,21 @@ async function run() {
   }
 
   writeEnv("DATABASE_URL", dbUrl, ".env");
-  if (fs.existsSync(path.resolve(process.cwd(), "backend"))) {
-    writeEnv("DATABASE_URL", dbUrl, "backend/.env");
-  }
 
-  // ── Stage 4: Run Prisma Schema Migration ───────────────────────────────
-  stage("Prisma: Generate & Push Schema");
-  console.log("  Generating Prisma client and pushing schema to Supabase...");
+  stage("Verification: Canonical 6-Table Migration & RLS Check");
+  console.log("  Running npm run db:verify against Postgres...\n");
   try {
-    execSync("npx prisma generate", { stdio: "inherit" });
-    execSync("npx prisma db push --accept-data-loss", { stdio: "inherit" });
-    console.log(`\n  ${GREEN}✓ Prisma schema applied successfully!${RESET}`);
-  } catch (err) {
-    console.log(`\n  ${YELLOW}⚠ Prisma schema push encountered an error.${RESET}`);
-    console.log("  Please check your connection string, password, or network access.");
-  }
-  await pause();
-
-  // ── Stage 5: Healthcheck Verification ──────────────────────────────────
-  stage("Verification: Database Liveness Check");
-  console.log("  Running healthcheck script to verify database connection...\n");
-  try {
-    execSync("npx tsx scripts/verify-db-connection.ts", { stdio: "inherit" });
-    console.log(`\n  ${GREEN}✓ Database connection verified!${RESET}`);
-  } catch (err) {
-    console.log(`\n  ${YELLOW}⚠ Database verification test reported an issue.${RESET}`);
+    execSync("npm run db:verify", { stdio: "inherit" });
+    console.log(`\n  ${GREEN}✓ Supabase canonical schema verified!${RESET}`);
+  } catch {
+    console.log(`\n  ${YELLOW}⚠ Database verification reported an issue.${RESET}`);
   }
   await pause("Press Enter to complete setup...");
 
-  // Finish screen
   clearScreen();
-  console.log(`\n${BOLD}${GREEN}  ✓ Supabase Setup Complete!${RESET}\n`);
-  console.log(`  ${DIM}Your application is now connected to PostgreSQL + pgvector.${RESET}`);
-  console.log(`  ${DIM}You can re-test the connection anytime with: npm run db:verify${RESET}\n`);
+  console.log(`\n${BOLD}${GREEN}  ✓ FlowFRU Supabase Setup Complete!${RESET}\n`);
+  console.log(`  ${DIM}Apply supabase/migrations/20261126000001_canonical_schema.sql via Supabase SQL Editor or CLI.${RESET}`);
+  console.log(`  ${DIM}Re-run verification anytime with: npm run db:verify${RESET}\n`);
 }
 
 run().catch((err) => {
