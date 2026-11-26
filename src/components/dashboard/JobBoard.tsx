@@ -6,18 +6,22 @@ import { JobBoardCard } from "./JobBoardCard";
 import { JobBoardDetail } from "./JobBoardDetail";
 import { WindLines } from "./WindLines";
 import type { CloudResumeProfile, JobPosting } from "@/lib/types";
-import { getSectors, getSectorById, detectCluster } from "@/lib/sectors";
+import { getEnabledSectors, getMexicoHubs, getSectorById } from "@/lib/sectors";
 import {
   fetchResumeProfiles,
   setActiveCloudResumeProfile,
   type ResumeProfilesPayload,
 } from "@/lib/resume-profiles-client";
-import { computeMultidimensionalMatchScore } from "@/lib/scoring";
+import {
+  filterAndScoreDashboardJobs,
+  type CandidateDashboardContext,
+} from "@/lib/dashboard-jobs";
 
 interface JobBoardProps {
   jobs: JobPosting[];
   profiles?: CloudResumeProfile[];
   activeProfile?: CloudResumeProfile | null;
+  candidate?: CandidateDashboardContext | null;
   onSelectActiveProfile?: (profileId: string) => void | Promise<void>;
   onProfilesUpdated?: (payload: ResumeProfilesPayload) => void;
 }
@@ -26,12 +30,13 @@ export function JobBoard({
   jobs,
   profiles: propProfiles,
   activeProfile: propActiveProfile,
+  candidate = null,
   onSelectActiveProfile,
   onProfilesUpdated,
 }: JobBoardProps) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [activeSector, setActiveSector] = useState<string>("all");
-  const [activeCluster, setActiveCluster] = useState<string>("all");
+  const [activeHub, setActiveHub] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [filterItarOnly, setFilterItarOnly] = useState<boolean>(false);
   const [filterActiveOnly, setFilterActiveOnly] = useState<boolean>(false);
@@ -41,13 +46,12 @@ export function JobBoard({
   );
   const [sortByMatch, setSortByMatch] = useState<boolean>(false);
 
-  const sectors = getSectors();
-  const currentSectorDef = getSectorById(activeSector) || {
-    ...sectors[0],
-    clusters: sectors.flatMap((sector) =>
-      sector.clusters.filter((cluster) => cluster.id !== "all")
-    ),
-  };
+  const enabledSectors = getEnabledSectors();
+  const mexicoHubs = getMexicoHubs();
+  const activeSectorLabel =
+    activeSector === "all"
+      ? "All Sectors"
+      : getSectorById(activeSector)?.name ?? activeSector;
 
   // Fallback cloud fetch only when JobBoard is mounted without parent-managed profiles
   useEffect(() => {
@@ -96,93 +100,49 @@ export function JobBoard({
     setLocalActiveProfileId(payload.activeProfileId);
   };
 
-  // Compute live Match Score for all jobs against the cloud Active Resume
-  const scoredJobs = useMemo(() => {
-    return jobs.map((job) => {
-      const cluster = job.cluster || detectCluster(job.location, job.sector || activeSector);
-      if (!activeProfile) {
-        return { ...job, cluster };
-      }
-      const breakdown = computeMultidimensionalMatchScore(activeProfile, job);
-      return {
-        ...job,
-        cluster,
-        matchScore: breakdown.overall,
-        multidimensionalScore: breakdown,
-      };
+  // Compute live 4-axis Match Score & apply strict Sector, unified Hub, Citizenship/ITAR, and Apply Scope filters
+  const filteredJobs = useMemo(
+    () =>
+      filterAndScoreDashboardJobs(jobs, {
+        activeSector,
+        activeHub,
+        searchQuery,
+        filterItarOnly,
+        filterActiveOnly,
+        sortByMatch,
+        activeProfile,
+        candidate,
+      }),
+    [
+      jobs,
+      activeSector,
+      activeHub,
+      searchQuery,
+      filterItarOnly,
+      filterActiveOnly,
+      sortByMatch,
+      activeProfile,
+      candidate,
+    ]
+  );
+
+  // Also keep selected Job Posting dynamically scored against the current Active Resume
+  const selected = useMemo(() => {
+    if (!selectedId) return null;
+    const inFiltered = filteredJobs.find((job) => job.id === selectedId);
+    if (inFiltered) return inFiltered;
+    const raw = jobs.find((job) => job.id === selectedId);
+    if (!raw) return null;
+    const rescored = filterAndScoreDashboardJobs([raw], {
+      activeSector: "all",
+      activeHub: "all",
+      activeProfile,
+      candidate: candidate
+        ? { ...candidate, hideRestrictedCitizenshipJobs: false, applyScope: "worldwide" }
+        : null,
     });
-  }, [jobs, activeProfile, activeSector]);
-
-  // Filter jobs by sector, cluster, search query, itar, and active status
-  const filteredJobs = useMemo(() => {
-    return scoredJobs
-      .filter((job) => {
-        if (
-          activeSector !== "all" &&
-          job.sector?.toLowerCase() !== activeSector.toLowerCase()
-        ) {
-          return false;
-        }
-
-        if (activeCluster !== "all") {
-          const clusterDef = currentSectorDef.clusters.find((c) => c.id === activeCluster);
-          if (clusterDef) {
-            const jobCluster = job.cluster?.toLowerCase().trim();
-            const targetCluster = clusterDef.name.toLowerCase();
-            const tagMatches =
-              Boolean(jobCluster) &&
-              (jobCluster === targetCluster ||
-                jobCluster.includes(targetCluster) ||
-                targetCluster.includes(jobCluster));
-            const textToScan =
-              `${job.location} ${job.title} ${job.description || ""}`.toLowerCase();
-            const keywordMatches =
-              Boolean(jobCluster) &&
-              (clusterDef.keywords || []).some((kw) =>
-                textToScan.includes(kw.toLowerCase())
-              );
-            if (!tagMatches && !keywordMatches) return false;
-          }
-        }
-
-        if (filterItarOnly && !job.itarRestricted) {
-          return false;
-        }
-
-        if (filterActiveOnly && job.status === "closed") {
-          return false;
-        }
-
-        if (searchQuery.trim()) {
-          const q = searchQuery.toLowerCase();
-          const matchesQuery =
-            job.title.toLowerCase().includes(q) ||
-            job.company.toLowerCase().includes(q) ||
-            job.location.toLowerCase().includes(q) ||
-            (job.description && job.description.toLowerCase().includes(q));
-          if (!matchesQuery) return false;
-        }
-
-        return true;
-      })
-      .sort((a, b) => {
-        if (sortByMatch) {
-          return b.matchScore - a.matchScore;
-        }
-        return 0;
-      });
-  }, [
-    scoredJobs,
-    activeSector,
-    activeCluster,
-    currentSectorDef,
-    filterItarOnly,
-    filterActiveOnly,
-    searchQuery,
-    sortByMatch,
-  ]);
-
-  const selected = scoredJobs.find((job) => job.id === selectedId) ?? null;
+    return rescored[0] ?? raw;
+  }, [selectedId, filteredJobs, jobs, activeProfile, candidate]);
 
   return (
     <div className="flex h-full flex-col space-y-6">
@@ -237,7 +197,7 @@ export function JobBoard({
         </div>
       </div>
 
-      {/* Strict filter selectors */}
+      {/* Strict Sector & Unified Mexico Hub filter selectors */}
       <div className="flex flex-col gap-4 rounded-2xl border border-line bg-surface p-4 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex flex-wrap items-center gap-3">
           <label className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate">
@@ -247,12 +207,11 @@ export function JobBoard({
               value={activeSector}
               onChange={(e) => {
                 setActiveSector(e.target.value);
-                setActiveCluster("all");
               }}
               className="rounded-xl border border-line bg-white px-3 py-2 text-xs font-medium normal-case tracking-normal text-ink focus:border-sky-deep focus:outline-none"
             >
               <option value="all">All Sectors</option>
-              {sectors.map((sec) => (
+              {enabledSectors.map((sec) => (
                 <option key={sec.id} value={sec.id}>
                   {sec.name}
                 </option>
@@ -263,14 +222,14 @@ export function JobBoard({
             Hub
             <select
               aria-label="Hub"
-              value={activeCluster}
-              onChange={(e) => setActiveCluster(e.target.value)}
+              value={activeHub}
+              onChange={(e) => setActiveHub(e.target.value)}
               className="rounded-xl border border-line bg-white px-3 py-2 text-xs font-medium normal-case tracking-normal text-ink focus:border-sky-deep focus:outline-none"
             >
               <option value="all">All Hubs</option>
-              {currentSectorDef.clusters.map((cluster) => (
-                <option key={cluster.id} value={cluster.id}>
-                  {cluster.name}
+              {mexicoHubs.map((hub) => (
+                <option key={hub.id} value={hub.id}>
+                  {hub.name}
                 </option>
               ))}
             </select>
@@ -316,22 +275,23 @@ export function JobBoard({
           onBack={() => setSelectedId(null)}
           profiles={profiles}
           activeProfile={activeProfile}
+          candidate={candidate}
           onSelectActiveProfile={handleSelectActiveProfile}
           onProfilesUpdated={handleProfilesUpdated}
         />
       ) : filteredJobs.length === 0 ? (
         <div className="rounded-2xl bg-white py-16 text-center shadow-md shadow-ink/5 border border-line">
           <WindLines className="mx-auto mb-4 h-8 w-32 text-sky" />
-          <p className="font-display text-lg text-ink">No matching roles found.</p>
+          <p className="font-display text-lg text-ink">No matching Job Postings found.</p>
           <p className="mt-2 text-sm text-slate">
-            Try selecting &ldquo;All Hubs&rdquo; or clearing search filters to see all available Job Postings.
+            Try selecting &ldquo;All Hubs&rdquo;, &ldquo;All Sectors&rdquo;, or clearing search filters to see all available Job Postings.
           </p>
         </div>
       ) : (
         <div className="space-y-3 overflow-y-auto">
           <div className="text-xs text-slate font-medium px-1">
             Showing <strong>{filteredJobs.length}</strong> Job Postings across{" "}
-            {currentSectorDef.name}
+            {activeSectorLabel}
           </div>
           {filteredJobs.map((job) => (
             <JobBoardCard key={job.id} job={job} onSelect={() => setSelectedId(job.id)} />

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import type { TableRow } from "@/lib/db-types";
 import { createClient } from "@/lib/supabase/server";
 import { sanitizeJobDescription } from "@/lib/job-description";
+import { classifyJobHub, normalizeHubId, normalizeSectorId } from "@/lib/sectors";
 import type { JobPosting } from "@/lib/types";
 
 export const DEFAULT_PUBLIC_JOBS_LIMIT = 50;
@@ -146,25 +147,36 @@ function sanitizeFilterToken(raw: string): string {
 }
 
 export function mapJobPostingRow(row: TableRow<"job_postings">): JobPosting {
+  const requiredSkills = Array.isArray(row.required_skills) ? row.required_skills : [];
+  const canonicalHub =
+    normalizeHubId(row.hub) ?? classifyJobHub(row.location, row.workplace_type);
+  const normalizedSector = normalizeSectorId(row.sector) ?? (row.sector?.trim() || undefined);
+
   return {
     id: row.id,
     title: row.title,
     company: row.company,
     location: row.location,
+    countryCode: row.country_code || "MX",
     remote: row.workplace_type === "remote",
     workplaceType: row.workplace_type,
     source: row.source,
     postedAt: row.posted_at,
     matchScore: 0,
     keySkillsMatched: [],
-    keySkillsMissing: Array.isArray(row.required_skills) ? row.required_skills : [],
+    keySkillsMissing: requiredSkills,
+    requiredSkills,
     description: sanitizeJobDescription(row.raw_text),
     url: row.source_url,
-    hub: row.hub ?? undefined,
-    cluster: row.hub ?? undefined,
-    sector: row.sector,
+    hub: canonicalHub,
+    cluster: canonicalHub,
+    sector: normalizedSector,
+    requiresCitizenship: Array.isArray(row.requires_citizenship)
+      ? row.requires_citizenship
+      : [],
     itarRestricted: row.itar_restricted,
     status: row.status,
+    freshnessVerdict: row.freshness_verdict,
     experienceYears: row.experience_years ?? undefined,
   };
 }

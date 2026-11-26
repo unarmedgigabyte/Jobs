@@ -7,6 +7,10 @@ import {
   setActiveCloudResumeProfile,
   type ResumeProfilesPayload,
 } from "@/lib/resume-profiles-client";
+import {
+  DEFAULT_CANDIDATE_DASHBOARD_CONTEXT,
+  type CandidateDashboardContext,
+} from "@/lib/dashboard-jobs";
 import { JobBoard } from "./JobBoard";
 import { CvPanel } from "./CvPanel";
 
@@ -15,6 +19,7 @@ interface DashboardWorkspaceProps {
   fullName: string | null;
   initialProfiles: CloudResumeProfile[];
   initialActiveProfileId: string | null;
+  candidate?: CandidateDashboardContext;
 }
 
 export function DashboardWorkspace({
@@ -22,6 +27,7 @@ export function DashboardWorkspace({
   fullName,
   initialProfiles,
   initialActiveProfileId,
+  candidate = DEFAULT_CANDIDATE_DASHBOARD_CONTEXT,
 }: DashboardWorkspaceProps) {
   const [profiles, setProfiles] = useState<CloudResumeProfile[]>(initialProfiles);
   const [activeProfileId, setActiveProfileId] = useState<string | null>(
@@ -83,6 +89,7 @@ export function DashboardWorkspace({
         jobs={jobs}
         profiles={profiles}
         activeProfile={activeProfile}
+        candidate={candidate}
         onSelectActiveProfile={handleSelectActiveProfile}
         onProfilesUpdated={handleProfilesUpdated}
       />
