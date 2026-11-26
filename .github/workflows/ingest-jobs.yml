@@ -1,0 +1,56 @@
+name: Scheduled Job Ingest Pipeline
+
+on:
+  schedule:
+    # Run every 8 hours (00:00, 08:00, 16:00 UTC)
+    - cron: "0 */8 * * *"
+  workflow_dispatch:
+    inputs:
+      sector:
+        description: "Optional sector filter (data, tech, or all)"
+        required: false
+        default: "all"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ingest-jobs
+  cancel-in-progress: false
+
+jobs:
+  ingest-jobs:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Ingest Pipeline sync
+        env:
+          APP_URL: ${{ secrets.APP_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          SECTOR_INPUT: ${{ inputs.sector }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${APP_URL:-}" ]; then
+            echo "ERROR: APP_URL secret is not configured." >&2
+            exit 1
+          fi
+
+          if [ -z "${CRON_SECRET:-}" ]; then
+            echo "ERROR: CRON_SECRET secret is not configured." >&2
+            exit 1
+          fi
+
+          ENDPOINT="${APP_URL%/}/api/jobs/sync"
+          PAYLOAD='{"persist":true}'
+          if [ -n "${SECTOR_INPUT:-}" ] && [ "${SECTOR_INPUT}" != "all" ]; then
+            PAYLOAD="{\"persist\":true,\"sector\":\"${SECTOR_INPUT}\"}"
+          fi
+
+          echo "Calling POST ${ENDPOINT}"
+          curl --silent --show-error --fail-with-body \
+            --max-time 300 \
+            -X POST "${ENDPOINT}" \
+            -H "Authorization: Bearer ${CRON_SECRET}" \
+            -H "Content-Type: application/json" \
+            -d "${PAYLOAD}"
+          echo ""

@@ -5,12 +5,12 @@
 //   npx tsx scripts/sync-jobs.ts [options]
 //
 // Options:
-//   --sector <name>       Filter adapters by sector (e.g. Aerospace, Automotive, Software, all)
+//   --sector <name>       Filter adapters by sector (e.g. data, tech, all)
 //   --location <text>     Filter jobs by location/URL substring (e.g. mexico)
-//   --country <name>      Filter adapters by country (e.g. Mexico)
+//   --country <name>      Filter adapters by country (e.g. MX)
 //   --limit <number>      Maximum jobs to fetch per adapter
 //   --entry-level         Filter jobs for entry-level / recent-graduate signals
-//   --no-persist          Do not write survivors to data/jobs.json
+//   --no-persist          Dry run without persisting to Supabase job_postings
 //   --help, -h            Show this help message
 
 import { defaultRegistry } from "../src/lib/discovery/registry";
@@ -49,12 +49,12 @@ Usage:
   npx tsx scripts/sync-jobs.ts [options]
 
 Options:
-  --sector <name>      Filter adapters by sector (e.g. Aerospace, Automotive, Software, all)
+  --sector <name>      Filter adapters by sector (e.g. data, tech, all)
   --location <text>    Filter jobs by location/URL substring (e.g. mexico)
-  --country <name>     Filter adapters by country (e.g. Mexico)
+  --country <name>     Filter adapters by country (e.g. MX)
   --limit <number>     Maximum postings to fetch per adapter
   --entry-level        Filter for entry-level / recent-graduate signals
-  --no-persist         Skip saving results to data/jobs.json
+  --no-persist         Dry run without persisting to Supabase job_postings
   --help, -h           Show this help message
 
 Available registered adapters in registry:
@@ -78,7 +78,7 @@ async function main() {
   console.log(`Location filter : ${options.location ?? "none"}`);
   console.log(`Country filter  : ${options.country ?? "none"}`);
   console.log(`Entry-level only: ${options.requireEntryLevel ? "yes" : "no"}`);
-  console.log(`Persist to disk : ${options.persist !== false ? "yes (data/jobs.json)" : "no"}`);
+  console.log(`Persist to DB   : ${options.persist !== false ? "yes (Supabase job_postings)" : "no (dry run)"}`);
   console.log("--------------------------------------------------\n");
 
   const startTime = Date.now();
@@ -89,7 +89,9 @@ async function main() {
   console.log(`Fetch duration   : ${duration}s`);
   console.log(`Raw postings     : ${result.coverage.total}`);
   console.log(`After filter     : ${result.coverage.covered}`);
-  console.log(`Deduplicated     : ${result.total} unique newest jobs`);
+  console.log(`Upserted         : ${result.upserted ?? result.total} unique Job Postings`);
+  console.log(`Closed (removed) : ${result.removedClosed ?? 0}`);
+  console.log(`Closed (30d stale): ${result.staleClosed ?? 0}`);
 
   if (result.errors.length > 0) {
     console.log("\nErrors encountered during scrape:");

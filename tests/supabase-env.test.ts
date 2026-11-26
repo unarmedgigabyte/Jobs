@@ -1,23 +1,28 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { NextRequest } from "next/server";
-import { getSupabaseEnv } from "../src/lib/supabase/env";
+import { getSupabaseEnv, getSupabaseServiceRoleEnv } from "../src/lib/supabase/env";
 import { createClient as createBrowserSupabaseClient } from "../src/lib/supabase/client";
 import { createClient as createServerSupabaseClient } from "../src/lib/supabase/server";
+import { createServiceRoleClient } from "../src/lib/supabase/service-role";
 import { middleware } from "../src/middleware";
 
 async function withSupabaseEnv<T>(
-  env: { url?: string; anonKey?: string },
+  env: { url?: string; anonKey?: string; serviceRoleKey?: string },
   fn: () => T | Promise<T>
 ): Promise<T> {
   const prevUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const prevKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  const prevServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
   if (env.url === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL;
   else process.env.NEXT_PUBLIC_SUPABASE_URL = env.url;
 
   if (env.anonKey === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
   else process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = env.anonKey;
+
+  if (env.serviceRoleKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+  else process.env.SUPABASE_SERVICE_ROLE_KEY = env.serviceRoleKey;
 
   try {
     return await fn();
@@ -27,6 +32,9 @@ async function withSupabaseEnv<T>(
 
     if (prevKey === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
     else process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = prevKey;
+
+    if (prevServiceRoleKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    else process.env.SUPABASE_SERVICE_ROLE_KEY = prevServiceRoleKey;
   }
 }
 
@@ -96,4 +104,42 @@ test("Next.js middleware throws explicitly when required Supabase env vars are m
       /NEXT_PUBLIC_SUPABASE_URL.*NEXT_PUBLIC_SUPABASE_ANON_KEY/
     );
   });
+});
+
+test("Supabase service-role client throws loudly when SUPABASE_SERVICE_ROLE_KEY or URL is missing", async () => {
+  await withSupabaseEnv(
+    { url: "https://example.supabase.co", serviceRoleKey: undefined },
+    () => {
+      assert.throws(
+        () => getSupabaseServiceRoleEnv(),
+        /SUPABASE_SERVICE_ROLE_KEY/
+      );
+      assert.throws(
+        () => createServiceRoleClient(),
+        /SUPABASE_SERVICE_ROLE_KEY/
+      );
+    }
+  );
+
+  await withSupabaseEnv(
+    { url: undefined, serviceRoleKey: "test-service-role-key" },
+    () => {
+      assert.throws(
+        () => createServiceRoleClient(),
+        /NEXT_PUBLIC_SUPABASE_URL/
+      );
+    }
+  );
+
+  await withSupabaseEnv(
+    { url: "  https://example.supabase.co  ", serviceRoleKey: "  srv-key  " },
+    () => {
+      assert.deepEqual(getSupabaseServiceRoleEnv(), {
+        url: "https://example.supabase.co",
+        serviceRoleKey: "srv-key",
+      });
+      const client = createServiceRoleClient();
+      assert.ok(client);
+    }
+  );
 });

@@ -2,6 +2,7 @@ import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
 import type { Database } from "@/lib/db-types";
 import { getSupabaseEnv } from "@/lib/supabase/env";
+export { createServiceRoleClient } from "@/lib/supabase/service-role";
 
 export async function createClient() {
   const { url, anonKey } = getSupabaseEnv();
