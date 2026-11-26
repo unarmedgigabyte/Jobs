@@ -317,6 +317,10 @@ export function JobBoard({
             className="rounded-full border border-line bg-white px-4 py-1.5 text-xs text-ink placeholder:text-slate/60 focus:border-sky-deep focus:outline-none w-full sm:w-64"
           />
 
+          <Link href="/dashboard/add-job" className="text-xs font-medium text-sky-deep underline">
+            + Add a job manually
+          </Link>
+
           <label className="flex items-center gap-1.5 text-xs text-slate cursor-pointer font-medium select-none">
             <input
               type="checkbox"

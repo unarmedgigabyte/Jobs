@@ -10,10 +10,11 @@
 
 import { writeFileSync, mkdirSync } from "fs";
 import { join } from "path";
-import { COMPANY_REGISTRY } from "../src/lib/discovery/company-registry";
+import { COMPANY_WATCHLIST } from "../src/lib/discovery/company-watchlist";
 import { greenhouseAdapter } from "../src/lib/discovery/adapters/greenhouse";
 import { leverAdapter } from "../src/lib/discovery/adapters/lever";
 import { workdayAdapter } from "../src/lib/discovery/adapters/workday";
+import { ashbyAdapter } from "../src/lib/discovery/adapters/ashby";
 import { safranDrupalAdapter } from "../src/lib/discovery/adapters/safran-drupal";
 import { runDiscoveryFilter } from "../src/lib/discovery/filters";
 import { normalizeToJobPosting } from "../src/lib/discovery/normalize";
@@ -23,16 +24,21 @@ const ADAPTERS: Record<string, AtsAdapter> = {
   greenhouse: greenhouseAdapter,
   lever: leverAdapter,
   workday: workdayAdapter,
+  ashby: ashbyAdapter,
   "safran-drupal": safranDrupalAdapter,
 };
 
+// Dormant (aerospace/automotive) entries are skipped unless --include-dormant is passed.
+const INCLUDE_DORMANT = process.argv.includes("--include-dormant");
+const WATCHLIST = COMPANY_WATCHLIST.filter((entry) => INCLUDE_DORMANT || !entry.dormant);
+
 async function main() {
-  console.log(`Fetching ${COMPANY_REGISTRY.length} companies from the registry...\n`);
+  console.log(`Fetching ${WATCHLIST.length} companies from the Company Watchlist...\n`);
 
   const allJobs: RawJob[] = [];
   const perCompanyReport: string[] = [];
 
-  for (const entry of COMPANY_REGISTRY) {
+  for (const entry of WATCHLIST) {
     const adapter = ADAPTERS[entry.adapter];
     const verifiedTag = entry.verified ? "verified" : "UNVERIFIED";
     try {

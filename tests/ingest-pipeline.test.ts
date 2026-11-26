@@ -721,8 +721,10 @@ test("POST /api/jobs/sync enforces auth (405 GET, 401 anon/bad bearer) and runs 
   const cronBody = await cronRes.json();
   assert.equal(cronBody.success, true);
   assert.equal(cronBody.upserted, 1);
-  // Layer 2 feeds are also registered by default (#32); unconfigured Layer 3 adapters are skipped.
   assert.ok(cronBody.adaptersRun.includes("open-jobs"));
+  // Layer 4 Company Watchlist adapters also run on scheduled syncs (mock 404s are non-fatal)
+  assert.ok(cronBody.adaptersRun.some((id: string) => id.startsWith("watchlist-")));
+  // Layer 2 feeds are also registered by default (#32); unconfigured Layer 3 adapters are skipped.
   assert.ok(!cronBody.adaptersRun.includes("adzuna-mx"));
 
   // Signed-in user session (manual Sync Now) -> 200 and updates last_seen_at without duplicating row

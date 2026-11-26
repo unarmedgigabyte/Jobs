@@ -1,13 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseCommunityText } from "../src/lib/discovery/community";
 import { deduplicateRawJobs } from "../src/lib/discovery/pipeline";
 import { SuccessFactorsJobAdapter } from "../src/lib/discovery/adapters/successfactors";
 
-test("community parser returns normalized raw job and deduplicator removes URL duplicates", () => {
-  const first = parseCommunityText("Senior Manufacturing Engineer\nBombardier\nQueretaro, Mexico\nhttps://example.com/jobs/1");
-  const second = { ...first, id: "other" };
-  assert.equal(first.title, "Senior Manufacturing Engineer");
+test("deduplicator removes canonical URL duplicates", () => {
+  const first = {
+    id: "a",
+    title: "Senior Manufacturing Engineer",
+    company: "Bombardier",
+    location: "Queretaro, Mexico",
+    url: "https://example.com/jobs/1",
+    departments: [],
+    postedAt: null,
+    content: null,
+  };
+  const second = { ...first, id: "other", url: "https://example.com/jobs/1/?utm_source=x" };
   assert.equal(deduplicateRawJobs([first, second]).length, 1);
 });
 

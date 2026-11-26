@@ -5,6 +5,10 @@ import { createWorkdayAdapter, type WorkdayAdapterConfig } from "./adapters/work
 import { createGreenhouseAdapter, type GreenhouseAdapterConfig } from "./adapters/greenhouse";
 import { createLeverAdapter, type LeverAdapterConfig } from "./adapters/lever";
 import { createSuccessFactorsAdapter, type SuccessFactorsAdapterConfig } from "./adapters/successfactors";
+// #33 Company Watchlist (Layer 4) imports -- begin
+import { createAshbyAdapter, type AshbyAdapterConfig } from "./adapters/ashby";
+import { registerCompanyWatchlist } from "./company-watchlist";
+// #33 -- end
 import { createLayer2Adapters } from "./adapters/latam-feeds";
 import { createLayer3Adapters } from "./adapters/mx-aggregators";
 
@@ -31,7 +35,8 @@ export type CompanyRegistrationOptions =
   | ({ type: "safran-drupal" } & SafranAdapterConfig & { id: string; name: string; sector: string })
   | ({ type: "greenhouse" } & GreenhouseAdapterConfig)
   | ({ type: "lever" } & LeverAdapterConfig)
-  | ({ type: "successfactors" } & SuccessFactorsAdapterConfig);
+  | ({ type: "successfactors" } & SuccessFactorsAdapterConfig)
+  | ({ type: "ashby" } & AshbyAdapterConfig); // #33
 
 export interface AdapterFilterCriteria {
   sector?: string;
@@ -160,6 +165,9 @@ export class AdapterRegistry {
       case "successfactors":
         adapter = createSuccessFactorsAdapter(options);
         break;
+      case "ashby": // #33
+        adapter = createAshbyAdapter(options);
+        break;
       default: {
         const _exhaustiveCheck: never = options;
         throw new Error(`Unsupported adapter type: ${JSON.stringify(_exhaustiveCheck)}`);
@@ -174,6 +182,8 @@ export class AdapterRegistry {
 // Downstream Layers 2 & 3 (#32) and Layer 4 Company Watchlist (#33) register cleanly here.
 export const defaultRegistry = new AdapterRegistry();
 defaultRegistry.register(openJobsAdapter);
+// #33 Layer 4: Company Watchlist (active entries only; dormant sectors stay unregistered)
+registerCompanyWatchlist(defaultRegistry);
 
 // --- BEGIN Layers 2 & 3 (#32) ---
 // Layer 2 zero-auth feeds are always on; Layer 3 aggregators self-disable without API keys.
