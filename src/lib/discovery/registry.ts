@@ -9,6 +9,8 @@ import { createSuccessFactorsAdapter, type SuccessFactorsAdapterConfig } from ".
 import { createAshbyAdapter, type AshbyAdapterConfig } from "./adapters/ashby";
 import { registerCompanyWatchlist } from "./company-watchlist";
 // #33 -- end
+import { createLayer2Adapters } from "./adapters/latam-feeds";
+import { createLayer3Adapters } from "./adapters/mx-aggregators";
 
 export {
   createOpenJobsAdapter,
@@ -182,6 +184,13 @@ export const defaultRegistry = new AdapterRegistry();
 defaultRegistry.register(openJobsAdapter);
 // #33 Layer 4: Company Watchlist (active entries only; dormant sectors stay unregistered)
 registerCompanyWatchlist(defaultRegistry);
+
+// --- BEGIN Layers 2 & 3 (#32) ---
+// Layer 2 zero-auth feeds are always on; Layer 3 aggregators self-disable without API keys.
+for (const adapter of [...createLayer2Adapters(), ...createLayer3Adapters()]) {
+  defaultRegistry.register(adapter);
+}
+// --- END Layers 2 & 3 (#32) ---
 
 // Export convenience functions referencing default registry
 export const registerAdapter = (adapter: JobAdapter) => defaultRegistry.register(adapter);
