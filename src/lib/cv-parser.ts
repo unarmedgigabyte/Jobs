@@ -1,5 +1,3 @@
-import { PDFParse } from "pdf-parse";
-import mammoth from "mammoth";
 import { ISO_COUNTRIES, POPULAR_LOCATIONS } from "./countries";
 
 export const MAX_RESUME_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
@@ -78,6 +76,7 @@ export async function extractTextFromFile(buffer: Buffer, fileName: string): Pro
   const ext = getResumeExtension(fileName);
 
   if (ext === "pdf") {
+    const { PDFParse } = await import("pdf-parse");
     const parser = new PDFParse({ data: new Uint8Array(buffer) });
     try {
       const data = await parser.getText();
@@ -101,6 +100,8 @@ export async function extractTextFromFile(buffer: Buffer, fileName: string): Pro
 
   if (ext === "docx") {
     try {
+      const mammothModule = await import("mammoth");
+      const mammoth = mammothModule.default ?? mammothModule;
       const result = await mammoth.extractRawText({ buffer });
       const text = (result.value ?? "").trim();
       if (!text) {

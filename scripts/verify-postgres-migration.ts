@@ -98,7 +98,9 @@ export async function verifyPostgresMigration(
   try {
     const setupClient = await pool.connect();
     try {
-      // Bootstrap Supabase-compatible auth schema and roles only if missing (vanilla Postgres support)
+      // Bootstrap Supabase-compatible auth schema and roles only when missing (vanilla Postgres support).
+      // On hosted Supabase, auth schema/users/uid() already exist and are owned by supabase_admin,
+      // so attempting CREATE/GRANT on schema auth as postgres would fail with 42501.
       await setupClient.query(`
         DO $$
         BEGIN
@@ -111,32 +113,21 @@ export async function verifyPostgresMigration(
           IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
             CREATE ROLE service_role NOLOGIN NOINHERIT BYPASSRLS;
           END IF;
-        END
-        $$;
 
-        CREATE SCHEMA IF NOT EXISTS auth;
-        CREATE TABLE IF NOT EXISTS auth.users (
-          id UUID PRIMARY KEY,
-          email TEXT
-        );
-
-        DO $$
-        BEGIN
-          IF NOT EXISTS (
-            SELECT 1
-            FROM pg_proc p
-            JOIN pg_namespace n ON n.oid = p.pronamespace
-            WHERE n.nspname = 'auth' AND p.proname = 'uid'
-          ) THEN
+          IF NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'auth') THEN
+            CREATE SCHEMA auth;
+            CREATE TABLE auth.users (
+              id UUID PRIMARY KEY,
+              email TEXT
+            );
             CREATE FUNCTION auth.uid() RETURNS UUID AS $fn$
               SELECT NULLIF(current_setting('request.jwt.claim.sub', true), '')::uuid;
             $fn$ LANGUAGE sql STABLE;
+            GRANT USAGE ON SCHEMA auth TO anon, authenticated, service_role;
+            GRANT EXECUTE ON FUNCTION auth.uid() TO anon, authenticated, service_role;
           END IF;
         END
         $$;
-
-        GRANT USAGE ON SCHEMA auth TO anon, authenticated, service_role;
-        GRANT EXECUTE ON FUNCTION auth.uid() TO anon, authenticated, service_role;
       `);
 
       // Create isolated scratch schema and apply canonical migration twice (proves idempotency)
