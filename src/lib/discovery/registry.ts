@@ -1,12 +1,28 @@
-import type { JobAdapter } from "./types";
+import type { IngestLayer, JobAdapter } from "./types";
+import { createOpenJobsAdapter, openJobsAdapter, type OpenJobsAdapterConfig } from "./adapters/open-jobs";
 import { createSafranAdapter, type SafranAdapterConfig } from "./adapters/safran-drupal";
 import { createWorkdayAdapter, type WorkdayAdapterConfig } from "./adapters/workday";
 import { createGreenhouseAdapter, type GreenhouseAdapterConfig } from "./adapters/greenhouse";
 import { createLeverAdapter, type LeverAdapterConfig } from "./adapters/lever";
 import { createSuccessFactorsAdapter, type SuccessFactorsAdapterConfig } from "./adapters/successfactors";
 
-export { createSafranAdapter, createWorkdayAdapter, createGreenhouseAdapter, createLeverAdapter, createSuccessFactorsAdapter };
-export type { SafranAdapterConfig, WorkdayAdapterConfig, GreenhouseAdapterConfig, LeverAdapterConfig, SuccessFactorsAdapterConfig };
+export {
+  createOpenJobsAdapter,
+  openJobsAdapter,
+  createSafranAdapter,
+  createWorkdayAdapter,
+  createGreenhouseAdapter,
+  createLeverAdapter,
+  createSuccessFactorsAdapter,
+};
+export type {
+  OpenJobsAdapterConfig,
+  SafranAdapterConfig,
+  WorkdayAdapterConfig,
+  GreenhouseAdapterConfig,
+  LeverAdapterConfig,
+  SuccessFactorsAdapterConfig,
+};
 
 export type CompanyRegistrationOptions =
   | ({ type: "workday" } & WorkdayAdapterConfig)
@@ -14,6 +30,21 @@ export type CompanyRegistrationOptions =
   | ({ type: "greenhouse" } & GreenhouseAdapterConfig)
   | ({ type: "lever" } & LeverAdapterConfig)
   | ({ type: "successfactors" } & SuccessFactorsAdapterConfig);
+
+export interface AdapterFilterCriteria {
+  sector?: string;
+  country?: string;
+  location?: string;
+  id?: string;
+  layer?: IngestLayer;
+  enabledOnly?: boolean;
+}
+
+function normalizeCountryToken(value?: string): string {
+  const lower = (value ?? "").trim().toLowerCase();
+  if (lower === "mexico" || lower === "méxico" || lower === "mx") return "mx";
+  return lower;
+}
 
 export class AdapterRegistry {
   private adapters = new Map<string, JobAdapter>();
@@ -35,30 +66,60 @@ export class AdapterRegistry {
     return Array.from(this.adapters.values());
   }
 
+  getByLayer(layer: IngestLayer): JobAdapter[] {
+    return this.getAll().filter((a) => a.layer === layer);
+  }
+
   getBySector(sector: string): JobAdapter[] {
     const s = sector.trim().toLowerCase();
-    return this.getAll().filter((a) => a.sector.toLowerCase() === s);
+    return this.getAll().filter((a) => {
+      const adapterSector = a.sector.toLowerCase();
+      return adapterSector === s || adapterSector === "all";
+    });
   }
 
   getByCountry(country: string): JobAdapter[] {
-    const c = country.trim().toLowerCase();
-    return this.getAll().filter((a) => a.country.toLowerCase() === c);
+    const c = normalizeCountryToken(country);
+    return this.getAll().filter((a) => {
+      const adapterCountry = normalizeCountryToken(a.country);
+      return adapterCountry === c || adapterCountry === "global" || adapterCountry === "all";
+    });
   }
 
   getSectors(): string[] {
     return Array.from(new Set(this.getAll().map((a) => a.sector)));
   }
 
-  filter(criteria: { sector?: string; country?: string; location?: string; id?: string }): JobAdapter[] {
+  filter(criteria: AdapterFilterCriteria): JobAdapter[] {
+    const enabledOnly = criteria.enabledOnly ?? false;
     return this.getAll().filter((a) => {
+      if (enabledOnly && a.enabled === false) return false;
       if (criteria.id && a.id.toLowerCase() !== criteria.id.toLowerCase()) return false;
-      if (criteria.sector && criteria.sector.toLowerCase() !== "all" && a.sector.toLowerCase() !== criteria.sector.toLowerCase()) return false;
-      if (criteria.country && a.country.toLowerCase() !== criteria.country.toLowerCase()) return false;
+      if (criteria.layer !== undefined && a.layer !== criteria.layer) return false;
+      if (
+        criteria.sector &&
+        criteria.sector.toLowerCase() !== "all" &&
+        a.sector.toLowerCase() !== "all" &&
+        a.sector.toLowerCase() !== criteria.sector.toLowerCase()
+      ) {
+        return false;
+      }
+      if (criteria.country) {
+        const want = normalizeCountryToken(criteria.country);
+        const has = normalizeCountryToken(a.country);
+        if (has !== want && has !== "global" && has !== "all") {
+          return false;
+        }
+      }
       return true;
     });
   }
 
-  // One-line helper registration methods:
+  // Convenience registration helpers for Layers 1–4:
+  registerOpenJobs(config?: OpenJobsAdapterConfig): this {
+    return this.register(createOpenJobsAdapter(config));
+  }
+
   registerWorkday(config: WorkdayAdapterConfig): this {
     return this.register(createWorkdayAdapter(config));
   }
@@ -107,26 +168,16 @@ export class AdapterRegistry {
   }
 }
 
-// Global registry pre-configured with integrated adapters
+// Global Ingest Pipeline registry — Layer 1 (open-jobs) active by default.
+// Downstream Layers 2 & 3 (#32) and Layer 4 Company Watchlist (#33) register cleanly here.
 export const defaultRegistry = new AdapterRegistry();
-
-// Aerospace sector: Safran Drupal and Workday adapters
-defaultRegistry.registerSafran({ id: "safran", name: "Safran", sector: "Aerospace", country: "Mexico" });
-defaultRegistry.registerWorkday({ id: "ge-aerospace", name: "GE Aerospace", sector: "Aerospace", country: "Mexico", tenant: "geaerospace", site: "GE_ExternalSite", dataCenter: "wd5" });
-defaultRegistry.registerWorkday({ id: "airbus", name: "Airbus", sector: "Aerospace", country: "Mexico", tenant: "ag", site: "Airbus", dataCenter: "wd3" });
-defaultRegistry.registerWorkday({ id: "collins-aerospace", name: "Collins Aerospace", sector: "Aerospace", country: "Mexico", tenant: "globalhr", site: "REC_RTX_Ext_Gateway", dataCenter: "wd5" });
-
-// Automotive sector
-defaultRegistry.registerWorkday({ id: "tesla", name: "Tesla", sector: "Automotive", country: "Global", tenant: "tesla", site: "Tesla_Careers", dataCenter: "wd5" });
-
-// Software sector
-defaultRegistry.registerGreenhouse({ id: "openai", name: "OpenAI", sector: "Software", country: "Global", slug: "openai" });
-defaultRegistry.registerLever({ id: "figma", name: "Figma", sector: "Software", country: "Global", site: "figma" });
+defaultRegistry.register(openJobsAdapter);
 
 // Export convenience functions referencing default registry
 export const registerAdapter = (adapter: JobAdapter) => defaultRegistry.register(adapter);
 export const getAdapter = (id: string) => defaultRegistry.get(id);
 export const getAllAdapters = () => defaultRegistry.getAll();
+export const getAdaptersByLayer = (layer: IngestLayer) => defaultRegistry.getByLayer(layer);
 export const getAdaptersBySector = (sector: string) => defaultRegistry.getBySector(sector);
 export const getAdaptersByCountry = (country: string) => defaultRegistry.getByCountry(country);
-export const filterAdapters = (criteria: { sector?: string; country?: string; location?: string; id?: string }) => defaultRegistry.filter(criteria);
+export const filterAdapters = (criteria: AdapterFilterCriteria) => defaultRegistry.filter(criteria);
