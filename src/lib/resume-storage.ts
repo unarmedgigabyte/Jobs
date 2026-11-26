@@ -1,8 +1,7 @@
-import type { ResumeProfile, ApplicationRecord, BackupArchive } from "./types";
+import type { ResumeProfile, BackupArchive } from "./types";
 
 export const STORAGE_KEY = "flowfru_resume_profiles";
 export const ACTIVE_PROFILE_KEY = "flowfru_active_profile_id";
-export const APPLICATIONS_STORAGE_KEY = "flowfru_application_records";
 export const SEARCH_PREFS_KEY = "flowfru_search_preferences";
 
 export const SAMPLE_PROFILES: ResumeProfile[] = [
@@ -315,7 +314,6 @@ export function exportProfileAsMarkdown(profile: ResumeProfile): void {
 
 export function exportBackupArchive(): string {
   const profiles = getResumeProfiles();
-  const applications = getApplications();
   let searchPreferences;
 
   if (typeof window !== "undefined") {
@@ -331,7 +329,6 @@ export function exportBackupArchive(): string {
     version: "1.0.0",
     exportedAt: new Date().toISOString(),
     profiles,
-    applications,
     searchPreferences,
   };
 
@@ -356,29 +353,21 @@ export function downloadBackupArchive(): void {
 export function importBackupArchive(jsonString: string): {
   success: boolean;
   profileCount: number;
-  applicationCount: number;
   error?: string;
 } {
   try {
     const data = JSON.parse(jsonString);
     if (!data || typeof data !== "object") {
-      return { success: false, profileCount: 0, applicationCount: 0, error: "Invalid JSON format." };
+      return { success: false, profileCount: 0, error: "Invalid JSON format." };
     }
 
     if (!Array.isArray(data.profiles) || data.profiles.length === 0) {
-      return { success: false, profileCount: 0, applicationCount: 0, error: "Archive does not contain valid profiles." };
+      return { success: false, profileCount: 0, error: "Archive does not contain valid profiles." };
     }
 
     // Restore profiles
     saveResumeProfiles(data.profiles);
     setActiveProfileId(data.profiles[0].id);
-
-    // Restore applications if present
-    let appCount = 0;
-    if (Array.isArray(data.applications)) {
-      saveApplications(data.applications);
-      appCount = data.applications.length;
-    }
 
     // Restore search preferences if present
     if (data.searchPreferences && typeof window !== "undefined") {
@@ -392,71 +381,13 @@ export function importBackupArchive(jsonString: string): {
     return {
       success: true,
       profileCount: data.profiles.length,
-      applicationCount: appCount,
     };
   } catch (err: any) {
     return {
       success: false,
       profileCount: 0,
-      applicationCount: 0,
       error: err?.message || "Failed to parse backup archive.",
     };
   }
-}
-
-// ---------------------------------------------------------------------------
-// APPLICATION PIPELINE CRM STORAGE
-// ---------------------------------------------------------------------------
-
-export function getApplications(): ApplicationRecord[] {
-  if (typeof window === "undefined") return [];
-  try {
-    const raw = localStorage.getItem(APPLICATIONS_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-export function saveApplications(apps: ApplicationRecord[]): void {
-  if (typeof window === "undefined") return;
-  try {
-    localStorage.setItem(APPLICATIONS_STORAGE_KEY, JSON.stringify(apps));
-  } catch (err) {
-    console.error("Failed to save applications to localStorage:", err);
-  }
-}
-
-export function saveApplication(app: ApplicationRecord): ApplicationRecord {
-  const all = getApplications();
-  const idx = all.findIndex((a) => a.id === app.id);
-  let next: ApplicationRecord[];
-
-  // Auto-flag follow-up if applied > 7 days ago and still in 'applied' stage
-  const appliedDate = new Date(app.appliedDate).getTime();
-  const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
-  const needsFollowUp = app.stage === "applied" && appliedDate < sevenDaysAgo;
-
-  const updated = {
-    ...app,
-    needsFollowUp,
-  };
-
-  if (idx >= 0) {
-    next = [...all];
-    next[idx] = updated;
-  } else {
-    next = [updated, ...all];
-  }
-
-  saveApplications(next);
-  return updated;
-}
-
-export function deleteApplication(id: string): void {
-  const all = getApplications();
-  saveApplications(all.filter((a) => a.id !== id));
 }
 

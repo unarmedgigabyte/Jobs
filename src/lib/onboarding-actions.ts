@@ -21,17 +21,9 @@ async function writeDraft(draft: OnboardingDraft) {
   });
 }
 
-function safeEncrypt(value?: string) {
+function encryptOptionalField(value?: string) {
   if (!value || !value.trim()) return undefined;
-  try {
-    return encryptField(value);
-  } catch (err) {
-    console.warn("Encryption fallback:", err);
-    return {
-      wrapped: Buffer.from(value).toString("base64"),
-      iv: "plain",
-    };
-  }
+  return encryptField(value);
 }
 
 export async function saveResumeStep(formData: FormData) {
@@ -132,8 +124,8 @@ export async function finishOnboarding(formData: FormData) {
     city: draft.city,
     region: draft.region,
     country: draft.country,
-    addressEncrypted: safeEncrypt(draft.address),
-    phoneEncrypted: safeEncrypt(draft.phone),
+    addressEncrypted: encryptOptionalField(draft.address),
+    phoneEncrypted: encryptOptionalField(draft.phone),
     employmentTypes: draft.employmentTypes ?? [],
     citizenshipStatus: draft.citizenshipStatus,
     hideRestrictedCitizenshipJobs: draft.hideRestrictedCitizenshipJobs ?? false,
@@ -152,10 +144,10 @@ export async function finishOnboarding(formData: FormData) {
   }
 
   const eeoFields = {
-    genderEncrypted: safeEncrypt(draft.gender),
-    raceEthnicityEncrypted: safeEncrypt(draft.raceEthnicity),
-    veteranStatusEncrypted: safeEncrypt(draft.veteranStatus),
-    disabilityStatusEncrypted: safeEncrypt(draft.disabilityStatus),
+    genderEncrypted: encryptOptionalField(draft.gender),
+    raceEthnicityEncrypted: encryptOptionalField(draft.raceEthnicity),
+    veteranStatusEncrypted: encryptOptionalField(draft.veteranStatus),
+    disabilityStatusEncrypted: encryptOptionalField(draft.disabilityStatus),
   };
 
   try {
