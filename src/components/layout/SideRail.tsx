@@ -3,7 +3,6 @@ import Link from "next/link";
 const NAV_ITEMS = [
   { href: "/dashboard", label: "Job feed" },
   { href: "/cv-customizer", label: "CV customizer" },
-  { href: "/applications", label: "Applications" },
   { href: "/profile", label: "Profile" },
 ];
 

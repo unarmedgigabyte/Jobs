@@ -1,8 +1,7 @@
 import Link from "next/link";
-import { cookies } from "next/headers";
 import { notFound } from "next/navigation";
 import { PublicHeader } from "@/components/layout/PublicHeader";
-import { SESSION_COOKIE } from "@/lib/auth";
+import { createClient } from "@/lib/supabase/server";
 import { CTA_COMPACT } from "@/lib/cta-styles";
 import type { JobPosting } from "@/lib/types";
 
@@ -27,8 +26,9 @@ export default async function JobDetailPage({
   const job = await getJob(jobId);
   if (!job) notFound();
 
-  const cookieStore = await cookies();
-  const isSignedIn = cookieStore.has(SESSION_COOKIE);
+  const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  const isSignedIn = Boolean(user);
   const ctaHref = isSignedIn ? `/cv-customizer?jobId=${job.id}` : `/signup?next=${job.id}`;
 
   const allSkills = [...job.keySkillsMatched, ...job.keySkillsMissing];

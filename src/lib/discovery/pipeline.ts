@@ -47,6 +47,18 @@ export function parseJobDate(dateStr: string | null | undefined): number {
   return 0;
 }
 
+export function deduplicateRawJobs(jobs: RawJob[]): RawJob[] {
+  const seen = new Set<string>();
+  return jobs.filter((job) => {
+    const key = (job.url || `${job.company}:${job.title}:${job.location || ""}`)
+      .toLowerCase()
+      .replace(/\/$/, "");
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 export function deduplicateJobs(jobs: JobPosting[]): JobPosting[] {
   const seenUrls = new Set<string>();
   const seenIds = new Set<string>();

@@ -1,9 +1,8 @@
 import { createBrowserClient } from "@supabase/ssr";
 import type { Database } from "@/lib/db-types";
+import { getSupabaseEnv } from "@/lib/supabase/env";
 
 export function createClient() {
-  return createBrowserClient<Database>(
-    process.env.NEXT_PUBLIC_SUPABASE_URL || "https://ninseuwjurfjvyxdgdbm.supabase.co",
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "sb_publishable_vY7qWGdCGZjD3NnTcnbNKg_NLxyx88P"
-  );
+  const { url, anonKey } = getSupabaseEnv();
+  return createBrowserClient<Database>(url, anonKey);
 }

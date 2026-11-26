@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { parseCommunityText } from "../src/lib/discovery/community";
-import { deduplicateRawJobs } from "../src/lib/discovery/crawler";
+import { deduplicateRawJobs } from "../src/lib/discovery/pipeline";
 import { SuccessFactorsJobAdapter } from "../src/lib/discovery/adapters/successfactors";
 
 test("community parser returns normalized raw job and deduplicator removes URL duplicates", () => {
