@@ -19,12 +19,15 @@ import {
 } from "@/lib/resume-profiles-client";
 import { computeMultidimensionalMatchScore } from "@/lib/scoring";
 import { sanitizeJobDescription } from "@/lib/job-description";
+import { getHubName, getSectorById } from "@/lib/sectors";
+import type { CandidateDashboardContext } from "@/lib/dashboard-jobs";
 
 interface JobBoardDetailProps {
   job: JobPosting;
   onBack: () => void;
   profiles?: CloudResumeProfile[];
   activeProfile?: CloudResumeProfile | null;
+  candidate?: CandidateDashboardContext | null;
   onSelectActiveProfile?: (profileId: string) => void | Promise<void>;
   onProfilesUpdated?: (payload: ResumeProfilesPayload) => void;
 }
@@ -34,6 +37,7 @@ export function JobBoardDetail({
   onBack,
   profiles: propProfiles,
   activeProfile: propActiveProfile,
+  candidate = null,
   onSelectActiveProfile,
   onProfilesUpdated,
 }: JobBoardDetailProps) {
@@ -70,12 +74,21 @@ export function JobBoardDetail({
       : profiles.find((p) => p.id === localSelectedId) ?? profiles[0] ?? null;
   const selectedProfileId = selectedProfile?.id ?? "";
 
-  // Compute live Match Score breakdown if an Active Resume exists
+  // Compute live 4-axis Match Score & Score Breakdown from Active Resume + Job Posting + Citizenship
   const matchBreakdown: MultidimensionalScoreBreakdown | null = selectedProfile
-    ? computeMultidimensionalMatchScore(selectedProfile, job)
+    ? computeMultidimensionalMatchScore(selectedProfile, job, {
+        candidateCitizenship: candidate?.primaryCitizenship,
+        secondaryCitizenship: candidate?.secondaryCitizenship,
+      })
     : null;
 
-  const displayScore = matchBreakdown ? matchBreakdown.overall : job.matchScore;
+  const displayScore = matchBreakdown ? matchBreakdown.overall : 0;
+  const matchedSkills = matchBreakdown
+    ? matchBreakdown.technicalSkills.matched
+    : job.keySkillsMatched;
+  const missingSkills = matchBreakdown
+    ? matchBreakdown.technicalSkills.missing
+    : job.requiredSkills ?? job.keySkillsMissing;
 
   const handleProfileSelect = async (id: string) => {
     if (onSelectActiveProfile) {
@@ -110,6 +123,11 @@ export function JobBoardDetail({
 
   const isClosed = job.status === "closed";
   const cleanDescription = sanitizeJobDescription(job.description);
+  const hubDisplayName = getHubName(job.hub || job.cluster);
+  const sectorDisplayName = job.sector
+    ? getSectorById(job.sector)?.name ?? job.sector
+    : null;
+  const totalEvaluatedSkills = matchedSkills.length + missingSkills.length;
 
   return (
     <>
@@ -127,7 +145,7 @@ export function JobBoardDetail({
               onClick={onBack}
               className="text-sm font-medium text-slate transition-colors hover:text-ink"
             >
-              ← Back to jobs
+              ← Back to Job Feed
             </button>
             {job.url && (
               <a
@@ -136,7 +154,7 @@ export function JobBoardDetail({
                 rel="noopener noreferrer"
                 className="rounded-full border border-line px-3 py-1.5 text-xs font-semibold text-slate hover:bg-surface hover:text-ink"
               >
-                View original listing ↗
+                View original Job Posting ↗
               </a>
             )}
           </div>
@@ -156,20 +174,29 @@ export function JobBoardDetail({
                     [Closed / Expired]
                   </span>
                 )}
-                {job.itarRestricted && (
-                  <span className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-2xs font-semibold uppercase tracking-wider text-amber-900">
-                    ITAR / US Person Required
+                {sectorDisplayName && (
+                  <span className="rounded-full bg-sky-soft/70 px-2.5 py-0.5 text-2xs font-semibold text-sky-deep">
+                    {sectorDisplayName}
                   </span>
                 )}
+                {job.itarRestricted &&
+                  (matchBreakdown?.itarCleared ? (
+                    <span className="rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-0.5 text-2xs font-semibold uppercase tracking-wider text-emerald-800">
+                      ITAR Eligible (US Person)
+                    </span>
+                  ) : (
+                    <span className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-2xs font-semibold uppercase tracking-wider text-amber-900">
+                      ITAR / US Person Required
+                    </span>
+                  ))}
               </div>
               <p className="mt-1 text-sm text-slate">
                 {job.company} · {job.location}
-                {(job.hub || job.cluster) && (
+                {hubDisplayName && (
                   <span className="ml-1.5 font-semibold text-sky-deep">
-                    ({job.hub || job.cluster} Hub)
+                    ({hubDisplayName})
                   </span>
                 )}
-                {job.remote ? " · Remote" : ""}
               </p>
               <p className="mt-1 text-xs text-slate">
                 via {job.source} · posted {job.postedAt}
@@ -182,7 +209,7 @@ export function JobBoardDetail({
               Full description
             </h3>
             <div className="prose prose-sm mt-3 max-w-none whitespace-pre-line leading-relaxed text-ink">
-              {cleanDescription || "No description was captured for this listing."}
+              {cleanDescription || "No description was captured for this Job Posting."}
             </div>
           </div>
         </section>
@@ -210,6 +237,7 @@ export function JobBoardDetail({
                   Active Resume:
                 </span>
                 <select
+                  aria-label="Active Resume"
                   value={selectedProfileId}
                   onChange={(e) => void handleProfileSelect(e.target.value)}
                   className="rounded-xl border border-line bg-white px-3 py-1 text-xs font-medium text-ink shadow-sm focus:border-sky-deep focus:outline-none"
@@ -234,14 +262,25 @@ export function JobBoardDetail({
           {matchBreakdown && (
             <div className="rounded-2xl border border-sky-soft/60 bg-gradient-to-br from-sky-soft/20 to-white p-5 space-y-4">
               <div className="flex items-center justify-between">
-                <h4 className="text-xs font-semibold uppercase tracking-wider text-sky-deep flex items-center gap-1.5">
-                  <span>📊</span>
-                  <span>Score Breakdown</span>
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-sky-deep">
+                  Score Breakdown
                 </h4>
                 <span className="text-xs font-bold text-sky-deep">
                   Match Score: {matchBreakdown.overall}%
                 </span>
               </div>
+
+              {matchBreakdown.itarDetails && (
+                <div
+                  className={`rounded-xl px-3 py-2 text-xs font-medium border ${
+                    matchBreakdown.itarCleared
+                      ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                      : "border-amber-200 bg-amber-50 text-amber-900"
+                  }`}
+                >
+                  {matchBreakdown.itarDetails}
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 <div className="rounded-xl bg-white p-3 border border-line shadow-2xs">
@@ -276,9 +315,15 @@ export function JobBoardDetail({
                     />
                   </div>
                   <p className="mt-2 text-2xs text-slate leading-tight">
-                    {matchBreakdown.technicalSkills.standardsCovered.length > 0
-                      ? `Standards: ${matchBreakdown.technicalSkills.standardsCovered.join(", ")}`
-                      : "No specific domain standards detected"}
+                    {totalEvaluatedSkills > 0
+                      ? `${matchedSkills.length}/${totalEvaluatedSkills} skills matched${
+                          matchBreakdown.technicalSkills.standardsCovered.length > 0
+                            ? ` · ${matchBreakdown.technicalSkills.standardsCovered.join(", ")}`
+                            : ""
+                        }`
+                      : matchBreakdown.technicalSkills.standardsCovered.length > 0
+                        ? `Standards: ${matchBreakdown.technicalSkills.standardsCovered.join(", ")}`
+                        : "General skill alignment"}
                   </p>
                 </div>
 
@@ -324,13 +369,13 @@ export function JobBoardDetail({
             </div>
           )}
 
-          {(job.keySkillsMatched.length > 0 || job.keySkillsMissing.length > 0) && (
+          {(matchedSkills.length > 0 || missingSkills.length > 0) && (
             <div className="space-y-2">
               <h4 className="text-xs font-semibold uppercase tracking-wider text-slate">
                 Required Skills &amp; Keywords
               </h4>
               <div className="flex flex-wrap gap-2">
-                {job.keySkillsMatched.map((skill) => (
+                {matchedSkills.map((skill) => (
                   <span
                     key={skill}
                     className="rounded-full bg-sky-soft px-2.5 py-1 text-xs text-sky-deep font-medium"
@@ -338,7 +383,7 @@ export function JobBoardDetail({
                     ✓ {skill}
                   </span>
                 ))}
-                {job.keySkillsMissing.map((skill) => (
+                {missingSkills.map((skill) => (
                   <span
                     key={skill}
                     className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs text-amber-900"
