@@ -1,5 +1,3 @@
-import type { MultidimensionalScoreBreakdown } from "./types";
-
 export type Json =
   | string
   | number
@@ -8,6 +6,11 @@ export type Json =
   | { [key: string]: Json | undefined }
   | Json[];
 
+export type ApplyScope = "specific" | "worldwide";
+export type WorkplaceType = "remote" | "hybrid" | "onsite";
+export type JobPostingStatus = "active" | "closed";
+export type FreshnessVerdict = "fresh" | "stale" | "restamped" | "ghost";
+
 export interface Database {
   public: {
     Tables: {
@@ -15,36 +18,137 @@ export interface Database {
         Row: {
           id: string;
           email: string;
-          password_hash: string | null;
-          full_name: string | null;
-          tailoring_calls_used: number;
-          tailoring_calls_reset_at: string;
-          byok_credentials: Json;
+          byok_credentials_encrypted: Json | null;
           created_at: string;
           updated_at: string;
         };
         Insert: {
-          id?: string;
+          id: string;
           email: string;
-          password_hash?: string | null;
-          full_name?: string | null;
-          tailoring_calls_used?: number;
-          tailoring_calls_reset_at?: string;
-          byok_credentials?: Json;
+          byok_credentials_encrypted?: Json | null;
           created_at?: string;
           updated_at?: string;
         };
         Update: {
           id?: string;
           email?: string;
-          password_hash?: string | null;
-          full_name?: string | null;
-          tailoring_calls_used?: number;
-          tailoring_calls_reset_at?: string;
-          byok_credentials?: Json;
+          byok_credentials_encrypted?: Json | null;
           created_at?: string;
           updated_at?: string;
         };
+        Relationships: [];
+      };
+      profiles: {
+        Row: {
+          id: string;
+          user_id: string;
+          full_name: string | null;
+          headline: string | null;
+          linkedin: string | null;
+          city: string | null;
+          region: string | null;
+          country: string | null;
+          primary_citizenship: string | null;
+          secondary_citizenship: string | null;
+          apply_scope: ApplyScope;
+          apply_countries: string[];
+          hide_restricted_citizenship_jobs: boolean;
+          employment_types: string[];
+          phone_encrypted: Json | null;
+          address_encrypted: Json | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          user_id: string;
+          full_name?: string | null;
+          headline?: string | null;
+          linkedin?: string | null;
+          city?: string | null;
+          region?: string | null;
+          country?: string | null;
+          primary_citizenship?: string | null;
+          secondary_citizenship?: string | null;
+          apply_scope?: ApplyScope;
+          apply_countries?: string[];
+          hide_restricted_citizenship_jobs?: boolean;
+          employment_types?: string[];
+          phone_encrypted?: Json | null;
+          address_encrypted?: Json | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          user_id?: string;
+          full_name?: string | null;
+          headline?: string | null;
+          linkedin?: string | null;
+          city?: string | null;
+          region?: string | null;
+          country?: string | null;
+          primary_citizenship?: string | null;
+          secondary_citizenship?: string | null;
+          apply_scope?: ApplyScope;
+          apply_countries?: string[];
+          hide_restricted_citizenship_jobs?: boolean;
+          employment_types?: string[];
+          phone_encrypted?: Json | null;
+          address_encrypted?: Json | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "profiles_user_id_fkey";
+            columns: ["user_id"];
+            isOneToOne: true;
+            referencedRelation: "users";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      eeo_responses: {
+        Row: {
+          id: string;
+          user_id: string;
+          gender_encrypted: Json | null;
+          race_ethnicity_encrypted: Json | null;
+          veteran_status_encrypted: Json | null;
+          disability_status_encrypted: Json | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          user_id: string;
+          gender_encrypted?: Json | null;
+          race_ethnicity_encrypted?: Json | null;
+          veteran_status_encrypted?: Json | null;
+          disability_status_encrypted?: Json | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          user_id?: string;
+          gender_encrypted?: Json | null;
+          race_ethnicity_encrypted?: Json | null;
+          veteran_status_encrypted?: Json | null;
+          disability_status_encrypted?: Json | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "eeo_responses_user_id_fkey";
+            columns: ["user_id"];
+            isOneToOne: true;
+            referencedRelation: "users";
+            referencedColumns: ["id"];
+          },
+        ];
       };
       resume_profiles: {
         Row: {
@@ -54,6 +158,7 @@ export interface Database {
           target_role: string;
           content: string;
           parsed_skills: string[];
+          is_active: boolean;
           is_master: boolean;
           created_at: string;
           updated_at: string;
@@ -65,6 +170,7 @@ export interface Database {
           target_role?: string;
           content: string;
           parsed_skills?: string[];
+          is_active?: boolean;
           is_master?: boolean;
           created_at?: string;
           updated_at?: string;
@@ -76,10 +182,20 @@ export interface Database {
           target_role?: string;
           content?: string;
           parsed_skills?: string[];
+          is_active?: boolean;
           is_master?: boolean;
           created_at?: string;
           updated_at?: string;
         };
+        Relationships: [
+          {
+            foreignKeyName: "resume_profiles_user_id_fkey";
+            columns: ["user_id"];
+            isOneToOne: false;
+            referencedRelation: "users";
+            referencedColumns: ["id"];
+          },
+        ];
       };
       onboarding_drafts: {
         Row: {
@@ -103,75 +219,114 @@ export interface Database {
           created_at?: string;
           updated_at?: string;
         };
+        Relationships: [
+          {
+            foreignKeyName: "onboarding_drafts_user_id_fkey";
+            columns: ["user_id"];
+            isOneToOne: true;
+            referencedRelation: "users";
+            referencedColumns: ["id"];
+          },
+        ];
       };
       job_postings: {
         Row: {
           id: string;
+          source: string;
+          source_url: string;
           title: string;
           company: string;
           location: string;
           country_code: string;
           sector: string;
-          cluster: string | null;
-          remote: boolean;
+          hub: string | null;
+          workplace_type: WorkplaceType;
           employment_type: string | null;
           requires_citizenship: string[];
-          required_skills: string[];
           itar_restricted: boolean;
-          status: string;
+          required_skills: string[];
           experience_years: number | null;
-          multidimensional_score: MultidimensionalScoreBreakdown | null;
-          source: string;
-          source_url: string;
-          posted_at: string;
           raw_text: string;
+          status: JobPostingStatus;
+          posted_at: string;
+          first_seen_at: string;
+          last_seen_at: string;
+          freshness_verdict: FreshnessVerdict;
+          submitted_by_user_id: string | null;
           created_at: string;
+          updated_at: string;
         };
         Insert: {
-          id: string;
+          id?: string;
+          source: string;
+          source_url: string;
           title: string;
           company: string;
           location: string;
           country_code?: string;
           sector?: string;
-          cluster?: string | null;
-          remote?: boolean;
+          hub?: string | null;
+          workplace_type?: WorkplaceType;
           employment_type?: string | null;
           requires_citizenship?: string[];
-          required_skills?: string[];
           itar_restricted?: boolean;
-          status?: string;
+          required_skills?: string[];
           experience_years?: number | null;
-          multidimensional_score?: MultidimensionalScoreBreakdown | null;
-          source: string;
-          source_url: string;
-          posted_at?: string;
           raw_text: string;
+          status?: JobPostingStatus;
+          posted_at?: string;
+          first_seen_at?: string;
+          last_seen_at?: string;
+          freshness_verdict?: FreshnessVerdict;
+          submitted_by_user_id?: string | null;
           created_at?: string;
+          updated_at?: string;
         };
         Update: {
           id?: string;
+          source?: string;
+          source_url?: string;
           title?: string;
           company?: string;
           location?: string;
           country_code?: string;
           sector?: string;
-          cluster?: string | null;
-          remote?: boolean;
+          hub?: string | null;
+          workplace_type?: WorkplaceType;
           employment_type?: string | null;
           requires_citizenship?: string[];
-          required_skills?: string[];
           itar_restricted?: boolean;
-          status?: string;
+          required_skills?: string[];
           experience_years?: number | null;
-          multidimensional_score?: MultidimensionalScoreBreakdown | null;
-          source?: string;
-          source_url?: string;
-          posted_at?: string;
           raw_text?: string;
+          status?: JobPostingStatus;
+          posted_at?: string;
+          first_seen_at?: string;
+          last_seen_at?: string;
+          freshness_verdict?: FreshnessVerdict;
+          submitted_by_user_id?: string | null;
           created_at?: string;
+          updated_at?: string;
         };
+        Relationships: [
+          {
+            foreignKeyName: "job_postings_submitted_by_user_id_fkey";
+            columns: ["submitted_by_user_id"];
+            isOneToOne: false;
+            referencedRelation: "users";
+            referencedColumns: ["id"];
+          },
+        ];
       };
     };
+    Views: Record<string, never>;
+    Functions: Record<string, never>;
+    Enums: Record<string, never>;
+    CompositeTypes: Record<string, never>;
   };
 }
+
+export type CanonicalTableName = keyof Database["public"]["Tables"];
+export type TableRow<T extends CanonicalTableName> = Database["public"]["Tables"][T]["Row"];
+export type TableInsert<T extends CanonicalTableName> = Database["public"]["Tables"][T]["Insert"];
+export type TableUpdate<T extends CanonicalTableName> = Database["public"]["Tables"][T]["Update"];
