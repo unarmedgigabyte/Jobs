@@ -114,7 +114,7 @@ const SHORT_TITLE_TOKENS = new Set([
   "mro",
 ]);
 
-const TECHNICAL_SKILLS_CATALOG = [
+export const TECHNICAL_SKILLS_CATALOG = [
   // Data & Analytics (active sector: data)
   "SQL",
   "Python",
@@ -236,7 +236,7 @@ const TECHNICAL_SKILLS_CATALOG = [
   "Windchill",
 ];
 
-const DOMAIN_STANDARDS = [
+export const DOMAIN_STANDARDS = [
   // Data & Tech governance / engineering practices
   "GDPR",
   "SOC 2",

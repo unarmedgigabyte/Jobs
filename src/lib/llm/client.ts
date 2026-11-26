@@ -1,50 +1,39 @@
-import {
+import type {
   LLMCompletionRequest,
   LLMCompletionResponse,
-  LLMConfig,
-  TailoringPromptParams,
+  LLMProvider,
 } from "./types";
-import { getActiveLLMConfig, loadLLMSettings } from "./storage";
-import { generateTailoringPrompt } from "./prompt-generator";
-import type { CvDiffEntry } from "@/lib/types";
+
+export class LlmClientError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "LlmClientError";
+    this.status = status;
+  }
+}
 
 /**
- * Unified client utility to call the BYOK LLM proxy.
+ * Unified client utility to call the authenticated server-side BYOK LLM proxy.
+ * Plaintext API keys are NEVER sent from the browser — the server decrypts
+ * the user's saved key from Supabase `users.byok_credentials_encrypted`.
  */
 export async function callLLM(
-  request: Partial<LLMCompletionRequest> & { messages: LLMCompletionRequest["messages"] },
-  overrideConfig?: LLMConfig
+  request: LLMCompletionRequest,
+  fetchImpl: typeof fetch = fetch
 ): Promise<LLMCompletionResponse> {
-  const active = overrideConfig || getActiveLLMConfig();
-
-  const provider = request.provider || active.provider;
-  const model = request.model || active.model;
-  const apiKey = request.apiKey || active.apiKey;
-
-  if (provider === "manual") {
-    throw new Error(
-      "Manual Fallback Mode is active. Use the 1-Click Copy Prompt button to paste into ChatGPT, Claude, or Gemini web apps for free."
-    );
-  }
-
-  if (!apiKey || !apiKey.trim()) {
-    throw new Error(
-      `No API key configured for ${provider}. Please open AI Settings to enter your key.`
-    );
-  }
-
   const payload: LLMCompletionRequest = {
-    provider,
-    model,
-    apiKey,
+    ...(request.provider ? { provider: request.provider } : {}),
+    ...(request.model ? { model: request.model } : {}),
     messages: request.messages,
     systemPrompt: request.systemPrompt,
-    temperature: request.temperature ?? active.temperature ?? 0.7,
-    maxTokens: request.maxTokens ?? active.maxTokens ?? 4096,
+    temperature: request.temperature ?? 0.4,
+    maxTokens: request.maxTokens ?? 4096,
     testOnly: request.testOnly,
   };
 
-  const response = await fetch("/api/llm/generate", {
+  const response = await fetchImpl("/api/llm/generate", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -52,131 +41,57 @@ export async function callLLM(
     body: JSON.stringify(payload),
   });
 
-  const data = await response.json();
-
-  if (!response.ok) {
-    throw new Error(data.error || `LLM request failed with status ${response.status}`);
+  let data: Record<string, unknown> = {};
+  try {
+    const parsed = await response.json();
+    if (parsed && typeof parsed === "object") {
+      data = parsed as Record<string, unknown>;
+    }
+  } catch {
+    data = {};
   }
 
-  return data as LLMCompletionResponse;
+  if (!response.ok) {
+    const message =
+      typeof data.error === "string" && data.error.trim()
+        ? data.error
+        : `LLM request failed with status ${response.status}.`;
+    throw new LlmClientError(message, response.status);
+  }
+
+  return data as unknown as LLMCompletionResponse;
 }
 
 /**
- * Verifies that a user's API key and model selection can connect successfully.
+ * Tests the currently saved server-side encrypted BYOK Key for a provider/model.
  */
 export async function testLLMConnection(
-  config: LLMConfig
+  options: { provider?: LLMProvider; model?: string } = {},
+  fetchImpl: typeof fetch = fetch
 ): Promise<{ ok: boolean; message: string; model?: string }> {
-  if (config.provider === "manual") {
-    return {
-      ok: true,
-      message: "Manual mode is always available (no API key required).",
-      model: "Zero-Cost Copy",
-    };
-  }
-
-  if (!config.apiKey || !config.apiKey.trim()) {
-    return {
-      ok: false,
-      message: `Please enter an API key for ${config.provider}.`,
-    };
-  }
-
   try {
     const res = await callLLM(
       {
+        provider: options.provider,
+        model: options.model,
         messages: [{ role: "user", content: "ping" }],
         testOnly: true,
       },
-      config
+      fetchImpl
     );
 
     return {
       ok: true,
-      message: `Connected successfully to ${config.model}!`,
+      message: `Connected successfully to ${res.model}!`,
       model: res.model,
     };
-  } catch (err: any) {
+  } catch (err: unknown) {
     return {
       ok: false,
-      message: err.message || "Failed to connect to LLM provider.",
+      message:
+        err instanceof Error
+          ? err.message
+          : "Failed to connect to LLM provider.",
     };
   }
-}
-
-/**
- * Executes a full resume tailoring request using the configured BYOK LLM,
- * and parses structured before/after diff entries from the LLM's response.
- */
-export async function tailorResumeWithBYOK(
-  params: TailoringPromptParams,
-  configOverride?: LLMConfig
-): Promise<{
-  diffEntries: CvDiffEntry[];
-  rawText: string;
-  summary?: string;
-}> {
-  const prompt = generateTailoringPrompt(params);
-
-  const response = await callLLM(
-    {
-      messages: [{ role: "user", content: prompt }],
-      systemPrompt:
-        "You are an expert resume tailoring assistant. Follow the requested format strictly and include the JSON diff array.",
-    },
-    configOverride
-  );
-
-  const rawText = response.content;
-  const diffEntries = extractDiffEntriesFromText(rawText);
-
-  return {
-    diffEntries,
-    rawText,
-  };
-}
-
-/**
- * Extracts structured JSON diff entries from raw markdown or LLM response.
- */
-export function extractDiffEntriesFromText(text: string): CvDiffEntry[] {
-  try {
-    // Look for ```json [...] ``` codeblocks
-    const jsonBlockRegex = /```(?:json)?\s*([\s\S]*?)\s*```/g;
-    let match;
-    while ((match = jsonBlockRegex.exec(text)) !== null) {
-      const codeContent = match[1].trim();
-      if (codeContent.startsWith("[") && codeContent.endsWith("]")) {
-        const parsed = JSON.parse(codeContent);
-        if (Array.isArray(parsed) && parsed.length > 0 && parsed[0].original) {
-          return parsed.map((item, idx) => ({
-            id: `diff_${idx + 1}_${Date.now()}`,
-            section: item.section || "Experience",
-            original: item.original || "",
-            rewritten: item.rewritten || "",
-            reason: item.reason || "Optimized for keyword alignment and impact.",
-          }));
-        }
-      }
-    }
-
-    // Direct JSON array search in text
-    const directArrayMatch = text.match(/\[\s*\{[\s\S]*\}\s*\]/);
-    if (directArrayMatch) {
-      const parsed = JSON.parse(directArrayMatch[0]);
-      if (Array.isArray(parsed) && parsed.length > 0 && parsed[0].original) {
-        return parsed.map((item, idx) => ({
-          id: `diff_${idx + 1}_${Date.now()}`,
-          section: item.section || "Experience",
-          original: item.original || "",
-          rewritten: item.rewritten || "",
-          reason: item.reason || "Optimized for keyword alignment and impact.",
-        }));
-      }
-    }
-  } catch (err) {
-    console.warn("Could not parse JSON diff block from LLM output:", err);
-  }
-
-  return [];
 }

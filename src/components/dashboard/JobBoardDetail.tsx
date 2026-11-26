@@ -5,7 +5,7 @@ import { motion } from "framer-motion";
 import Link from "next/link";
 import { CompanyBadge } from "./CompanyBadge";
 import { MatchDial } from "@/components/jobs/MatchDial";
-import { TailoringDiffModal } from "@/components/cv/TailoringDiffModal";
+import { TailoringSessionModal } from "@/components/cv/TailoringSessionWorkspace";
 import type {
   CloudResumeProfile,
   JobPosting,
@@ -401,19 +401,19 @@ export function JobBoardDetail({
               onClick={() => setIsModalOpen(true)}
               className="rounded-full bg-sky-deep px-6 py-3 text-sm font-semibold text-white shadow-sm transition-opacity hover:opacity-90"
             >
-              Tailor Resume for this Job
+              Tailor Resume
             </button>
             <Link
               href={`/cv-customizer?jobId=${job.id}`}
               className="rounded-full border border-line bg-white px-5 py-3 text-sm font-medium text-slate transition-colors hover:bg-surface-raised hover:text-ink"
             >
-              Full CV Customizer →
+              Open in Resume Editor →
             </Link>
           </div>
         </section>
       </motion.div>
 
-      <TailoringDiffModal
+      <TailoringSessionModal
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)}
         job={job}

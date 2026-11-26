@@ -13,7 +13,7 @@ import {
   setActiveCloudResumeProfile,
   updateCloudResumeProfile,
 } from "@/lib/resume-profiles-client";
-import { CvOptimizerPreview } from "./CvOptimizerPreview";
+import { TailoringSessionWorkspace } from "./TailoringSessionWorkspace";
 import { PaperResumeCanvas } from "./PaperResumeCanvas";
 import { PdfExportBar } from "./PdfExportBar";
 
@@ -779,13 +779,13 @@ export function ResumeProfileManager({
                     : "text-sky-deep hover:bg-sky-soft"
                 }`}
               >
-                AI Tailor &amp; Alignment {targetJob ? `(${targetJob.company})` : ""}
+                Tailor Resume {targetJob ? `(${targetJob.company})` : ""}
               </button>
             </div>
 
             <div className="text-xs text-slate">
               {viewMode === "tailor"
-                ? "Interactive ATS keyword alignment & diff editor"
+                ? "Keyword Checklist & BYOK Tailoring Session"
                 : "Click directly on any text or bullet point on the paper canvas to edit in place"}
             </div>
           </div>
@@ -793,17 +793,18 @@ export function ResumeProfileManager({
           {/* Main Content Area */}
           {viewMode === "tailor" ? (
             <div className="no-print">
-              <CvOptimizerPreview
-                diffEntries={diffEntries}
-                jobTitle={targetJob?.title || jobTitle || selectedProfile.targetRole}
-                company={targetJob?.company || "Target Company"}
-                jobDescription={targetJob?.description}
-                keySkillsMatched={targetJob?.keySkillsMatched}
-                keySkillsMissing={targetJob?.keySkillsMissing}
-                targetJob={targetJob}
+              <TailoringSessionWorkspace
+                job={
+                  targetJob ?? {
+                    title: jobTitle || selectedProfile.targetRole,
+                    company: "Target Company",
+                  }
+                }
+                profiles={profiles}
                 activeProfile={selectedProfile}
-                resumeText={selectedProfile.content}
-                onProfileUpdated={(updated) => {
+                initialProfileId={selectedProfile.id}
+                initialDiffEntries={diffEntries}
+                onProfileSaved={(updated) => {
                   void handleTailorProfileUpdated(updated);
                 }}
               />

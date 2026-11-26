@@ -1,115 +1,295 @@
 import { NextRequest, NextResponse } from "next/server";
-import type { LLMCompletionRequest, LLMCompletionResponse } from "@/lib/llm/types";
+import { EncryptionConfigError } from "@/lib/encryption";
 import {
-  getAuthenticatedUser,
-  type SessionAuthSupabaseClient,
-} from "@/lib/api-auth";
+  ALLOWED_LLM_MODELS,
+  ALLOWED_LLM_PROVIDERS,
+  isAllowedModel,
+  isAllowedProvider,
+  type LLMCompletionResponse,
+  type LLMMessage,
+  type LLMProvider,
+} from "@/lib/llm/types";
+import {
+  ByokAuthError,
+  ByokPersistenceError,
+  loadDecryptedByokCredentialsForUser,
+  requireByokUser,
+  resolveByokSupabase,
+  type ByokSupabaseClient,
+} from "@/lib/llm/byok-service";
+
+export const LLM_REQUEST_TIMEOUT_MS = 60_000;
+
+export interface GenerateLlmDeps {
+  supabase?: ByokSupabaseClient;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+}
+
+function isSupabaseClient(
+  candidate: ByokSupabaseClient | GenerateLlmDeps | undefined
+): candidate is ByokSupabaseClient {
+  return Boolean(
+    candidate &&
+      typeof candidate === "object" &&
+      "auth" in candidate &&
+      typeof candidate.auth?.getUser === "function"
+  );
+}
+
+function isTimeoutError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const name = (error as { name?: unknown }).name;
+  return name === "TimeoutError" || name === "AbortError";
+}
+
+async function safeParseJson(response: Response): Promise<Record<string, unknown>> {
+  try {
+    const parsed = await response.json();
+    if (parsed && typeof parsed === "object") {
+      return parsed as Record<string, unknown>;
+    }
+    return {};
+  } catch {
+    return {};
+  }
+}
 
 export async function handleGenerateLlm(
   request: NextRequest,
-  supabase?: SessionAuthSupabaseClient
+  supabaseOrDeps?: ByokSupabaseClient | GenerateLlmDeps
 ): Promise<NextResponse> {
-  const user = await getAuthenticatedUser(supabase);
-  if (!user) {
+  const deps: GenerateLlmDeps = isSupabaseClient(supabaseOrDeps)
+    ? { supabase: supabaseOrDeps }
+    : supabaseOrDeps ?? {};
+
+  const fetchImpl = deps.fetchImpl ?? fetch;
+  const timeoutMs = deps.timeoutMs ?? LLM_REQUEST_TIMEOUT_MS;
+
+  let supabase: ByokSupabaseClient;
+  let user: { id: string; email: string };
+  try {
+    supabase = await resolveByokSupabase({ supabase: deps.supabase });
+    user = await requireByokUser(supabase);
+  } catch (error) {
+    if (error instanceof ByokAuthError) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  let body: Record<string, unknown>;
   try {
-    const body: LLMCompletionRequest = await request.json();
-    const {
-      provider,
-      model,
-      apiKey,
-      messages = [],
-      systemPrompt,
-      temperature = 0.7,
-      maxTokens = 4096,
-      testOnly = false,
-    } = body;
-
-    if (provider === "manual") {
+    const parsed = await request.json();
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       return NextResponse.json(
-        {
-          error:
-            "Manual provider does not execute server API calls. Use prompt copying instead.",
-        },
+        { error: "Request body must be a JSON object." },
         { status: 400 }
       );
     }
+    body = parsed as Record<string, unknown>;
+  } catch {
+    return NextResponse.json(
+      { error: "Request body must be valid JSON." },
+      { status: 400 }
+    );
+  }
 
-    if (!apiKey || !apiKey.trim()) {
-      return NextResponse.json(
-        {
-          error: `No API key provided for ${provider}. Please configure your key in AI Settings.`,
-        },
-        { status: 400 }
-      );
+  // Validate explicit provider early if caller provided one (never accept "manual" or unknown providers)
+  const requestedProviderRaw = body.provider;
+  if (
+    requestedProviderRaw !== undefined &&
+    requestedProviderRaw !== null &&
+    requestedProviderRaw !== "" &&
+    !isAllowedProvider(requestedProviderRaw)
+  ) {
+    return NextResponse.json(
+      {
+        error: `Unsupported LLM provider. Allowed providers: ${ALLOWED_LLM_PROVIDERS.join(", ")}.`,
+      },
+      { status: 400 }
+    );
+  }
+
+  const requestedProvider: LLMProvider | undefined = isAllowedProvider(
+    requestedProviderRaw
+  )
+    ? requestedProviderRaw
+    : undefined;
+
+  const requestedModelRaw = body.model;
+  if (
+    requestedProvider &&
+    requestedModelRaw !== undefined &&
+    requestedModelRaw !== null &&
+    requestedModelRaw !== "" &&
+    !isAllowedModel(requestedProvider, requestedModelRaw)
+  ) {
+    return NextResponse.json(
+      {
+        error: `Model is not in the allowlist for ${requestedProvider}. Allowed models: ${ALLOWED_LLM_MODELS[requestedProvider].join(", ")}.`,
+      },
+      { status: 400 }
+    );
+  }
+
+  // Strictly decrypt the user's server-stored BYOK Key — NEVER trust plaintext apiKey from request body
+  let stored;
+  try {
+    stored = await loadDecryptedByokCredentialsForUser(supabase, user.id);
+  } catch (error) {
+    if (error instanceof EncryptionConfigError) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
     }
-
-    const payloadMessages = testOnly
-      ? [{ role: "user" as const, content: "Respond strictly with the single word: OK" }]
-      : messages;
-
-    switch (provider) {
-      case "anthropic":
-        return await handleAnthropic({
-          apiKey,
-          model: model || "claude-3-7-sonnet-20250219",
-          messages: payloadMessages,
-          systemPrompt,
-          temperature,
-          maxTokens: testOnly ? 20 : maxTokens,
-        });
-
-      case "openai":
-        return await handleOpenAI({
-          apiKey,
-          model: model || "gpt-4o",
-          messages: payloadMessages,
-          systemPrompt,
-          temperature,
-          maxTokens: testOnly ? 20 : maxTokens,
-        });
-
-      case "gemini":
-        return await handleGemini({
-          apiKey,
-          model: model || "gemini-2.0-flash",
-          messages: payloadMessages,
-          systemPrompt,
-          temperature,
-          maxTokens: testOnly ? 20 : maxTokens,
-        });
-
-      default:
-        return NextResponse.json(
-          { error: `Unsupported LLM provider: ${provider}` },
-          { status: 400 }
-        );
+    if (error instanceof ByokPersistenceError) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
     }
-  } catch (error: unknown) {
-    console.error("BYOK Proxy error:", error);
+    return NextResponse.json(
+      { error: "Unable to load encrypted BYOK credentials." },
+      { status: 500 }
+    );
+  }
+
+  if (!stored) {
     return NextResponse.json(
       {
         error:
-          error instanceof Error
-            ? error.message
-            : "Internal server error processing LLM request",
+          "No BYOK Key configured on your account. Open AI Settings to save an encrypted Anthropic, OpenAI, or Google Gemini API key.",
       },
-      { status: 500 }
+      { status: 422 }
+    );
+  }
+
+  const provider: LLMProvider = requestedProvider ?? stored.activeProvider;
+  const providerCreds = stored.providers[provider];
+
+  if (!providerCreds?.apiKey) {
+    return NextResponse.json(
+      {
+        error: `No BYOK Key configured for ${provider}. Open AI Settings to save your encrypted ${provider} API key.`,
+      },
+      { status: 422 }
+    );
+  }
+
+  const model =
+    requestedModelRaw !== undefined &&
+    requestedModelRaw !== null &&
+    requestedModelRaw !== ""
+      ? requestedModelRaw
+      : providerCreds.model;
+
+  if (!isAllowedModel(provider, model)) {
+    return NextResponse.json(
+      {
+        error: `Model is not in the allowlist for ${provider}. Allowed models: ${ALLOWED_LLM_MODELS[provider].join(", ")}.`,
+      },
+      { status: 400 }
+    );
+  }
+
+  const rawMessages = Array.isArray(body.messages) ? body.messages : [];
+  const messages: LLMMessage[] = rawMessages
+    .filter(
+      (m): m is LLMMessage =>
+        Boolean(m) &&
+        typeof m === "object" &&
+        typeof (m as { content?: unknown }).content === "string" &&
+        ["system", "user", "assistant"].includes(
+          String((m as { role?: unknown }).role)
+        )
+    )
+    .map((m) => ({ role: m.role, content: m.content }));
+
+  const systemPrompt =
+    typeof body.systemPrompt === "string" ? body.systemPrompt : undefined;
+  const temperature =
+    typeof body.temperature === "number" && Number.isFinite(body.temperature)
+      ? Math.max(0, Math.min(2, body.temperature))
+      : 0.4;
+  const maxTokens =
+    typeof body.maxTokens === "number" && Number.isFinite(body.maxTokens)
+      ? Math.max(16, Math.min(8192, Math.round(body.maxTokens)))
+      : 4096;
+  const testOnly = Boolean(body.testOnly);
+
+  const payloadMessages: LLMMessage[] = testOnly
+    ? [{ role: "user", content: "Respond strictly with the single word: OK" }]
+    : messages;
+
+  try {
+    const signal = AbortSignal.timeout(timeoutMs);
+
+    switch (provider) {
+      case "anthropic":
+        return await callAnthropic({
+          apiKey: providerCreds.apiKey,
+          model,
+          messages: payloadMessages,
+          systemPrompt,
+          temperature,
+          maxTokens: testOnly ? 20 : maxTokens,
+          fetchImpl,
+          signal,
+        });
+
+      case "openai":
+        return await callOpenAI({
+          apiKey: providerCreds.apiKey,
+          model,
+          messages: payloadMessages,
+          systemPrompt,
+          temperature,
+          maxTokens: testOnly ? 20 : maxTokens,
+          fetchImpl,
+          signal,
+        });
+
+      case "gemini":
+        return await callGemini({
+          apiKey: providerCreds.apiKey,
+          model,
+          messages: payloadMessages,
+          systemPrompt,
+          temperature,
+          maxTokens: testOnly ? 20 : maxTokens,
+          fetchImpl,
+          signal,
+        });
+    }
+  } catch (error: unknown) {
+    if (isTimeoutError(error)) {
+      return NextResponse.json(
+        {
+          error: `LLM provider request timed out after ${Math.round(timeoutMs / 1000)} seconds. Please try again.`,
+        },
+        { status: 504 }
+      );
+    }
+    console.error("BYOK Proxy error:", error);
+    return NextResponse.json(
+      {
+        error: "Failed to communicate with the selected LLM provider.",
+      },
+      { status: 502 }
     );
   }
 }
 
-async function handleAnthropic(params: {
+interface ProviderCallParams {
   apiKey: string;
   model: string;
-  messages: { role: string; content: string }[];
+  messages: LLMMessage[];
   systemPrompt?: string;
   temperature: number;
   maxTokens: number;
-}): Promise<NextResponse> {
-  const { apiKey, model, messages, systemPrompt, temperature, maxTokens } = params;
+  fetchImpl: typeof fetch;
+  signal: AbortSignal;
+}
+
+async function callAnthropic(params: ProviderCallParams): Promise<NextResponse> {
+  const { apiKey, model, messages, systemPrompt, temperature, maxTokens, fetchImpl, signal } =
+    params;
 
   const formattedMessages = messages
     .filter((m) => m.role === "user" || m.role === "assistant")
@@ -122,7 +302,7 @@ async function handleAnthropic(params: {
     formattedMessages.push({ role: "user", content: "Hello" });
   }
 
-  const res = await fetch("https://api.anthropic.com/v1/messages", {
+  const res = await fetchImpl("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -136,39 +316,41 @@ async function handleAnthropic(params: {
       ...(systemPrompt ? { system: systemPrompt } : {}),
       messages: formattedMessages,
     }),
+    signal,
   });
 
-  const data = await res.json();
+  const data = await safeParseJson(res);
 
   if (!res.ok) {
-    const errorMsg = data?.error?.message || `Anthropic API error (${res.status})`;
+    const errObj = data.error as { message?: string } | undefined;
+    const errorMsg = errObj?.message || `Anthropic API error (${res.status})`;
     return NextResponse.json({ error: errorMsg }, { status: res.status });
   }
 
-  const content = data.content?.[0]?.text || "";
+  const contentArr = Array.isArray(data.content)
+    ? (data.content as Array<{ text?: string }>)
+    : [];
+  const usage = data.usage as
+    | { input_tokens?: number; output_tokens?: number }
+    | undefined;
+
   const responsePayload: LLMCompletionResponse = {
-    content,
+    content: contentArr[0]?.text || "",
     provider: "anthropic",
     model,
     usage: {
-      promptTokens: data.usage?.input_tokens,
-      completionTokens: data.usage?.output_tokens,
-      totalTokens: (data.usage?.input_tokens || 0) + (data.usage?.output_tokens || 0),
+      promptTokens: usage?.input_tokens,
+      completionTokens: usage?.output_tokens,
+      totalTokens: (usage?.input_tokens || 0) + (usage?.output_tokens || 0),
     },
   };
 
   return NextResponse.json(responsePayload);
 }
 
-async function handleOpenAI(params: {
-  apiKey: string;
-  model: string;
-  messages: { role: string; content: string }[];
-  systemPrompt?: string;
-  temperature: number;
-  maxTokens: number;
-}): Promise<NextResponse> {
-  const { apiKey, model, messages, systemPrompt, temperature, maxTokens } = params;
+async function callOpenAI(params: ProviderCallParams): Promise<NextResponse> {
+  const { apiKey, model, messages, systemPrompt, temperature, maxTokens, fetchImpl, signal } =
+    params;
 
   const formattedMessages: { role: string; content: string }[] = [];
   if (systemPrompt) {
@@ -196,46 +378,48 @@ async function handleOpenAI(params: {
     requestBody.temperature = temperature;
   }
 
-  const res = await fetch("https://api.openai.com/v1/chat/completions", {
+  const res = await fetchImpl("https://api.openai.com/v1/chat/completions", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${apiKey.trim()}`,
     },
     body: JSON.stringify(requestBody),
+    signal,
   });
 
-  const data = await res.json();
+  const data = await safeParseJson(res);
 
   if (!res.ok) {
-    const errorMsg = data?.error?.message || `OpenAI API error (${res.status})`;
+    const errObj = data.error as { message?: string } | undefined;
+    const errorMsg = errObj?.message || `OpenAI API error (${res.status})`;
     return NextResponse.json({ error: errorMsg }, { status: res.status });
   }
 
-  const content = data.choices?.[0]?.message?.content || "";
+  const choices = Array.isArray(data.choices)
+    ? (data.choices as Array<{ message?: { content?: string } }>)
+    : [];
+  const usage = data.usage as
+    | { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number }
+    | undefined;
+
   const responsePayload: LLMCompletionResponse = {
-    content,
+    content: choices[0]?.message?.content || "",
     provider: "openai",
     model,
     usage: {
-      promptTokens: data.usage?.prompt_tokens,
-      completionTokens: data.usage?.completion_tokens,
-      totalTokens: data.usage?.total_tokens,
+      promptTokens: usage?.prompt_tokens,
+      completionTokens: usage?.completion_tokens,
+      totalTokens: usage?.total_tokens,
     },
   };
 
   return NextResponse.json(responsePayload);
 }
 
-async function handleGemini(params: {
-  apiKey: string;
-  model: string;
-  messages: { role: string; content: string }[];
-  systemPrompt?: string;
-  temperature: number;
-  maxTokens: number;
-}): Promise<NextResponse> {
-  const { apiKey, model, messages, systemPrompt, temperature, maxTokens } = params;
+async function callGemini(params: ProviderCallParams): Promise<NextResponse> {
+  const { apiKey, model, messages, systemPrompt, temperature, maxTokens, fetchImpl, signal } =
+    params;
 
   const contents = messages.map((m) => ({
     role: m.role === "assistant" ? "model" : "user",
@@ -260,32 +444,46 @@ async function handleGemini(params: {
     };
   }
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey.trim()}`;
+  // Strictly pass Gemini API key in HTTP header (NEVER ?key=... query string)
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
 
-  const res = await fetch(url, {
+  const res = await fetchImpl(url, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
+      "x-goog-api-key": apiKey.trim(),
     },
     body: JSON.stringify(requestBody),
+    signal,
   });
 
-  const data = await res.json();
+  const data = await safeParseJson(res);
 
   if (!res.ok) {
-    const errorMsg = data?.error?.message || `Gemini API error (${res.status})`;
+    const errObj = data.error as { message?: string } | undefined;
+    const errorMsg = errObj?.message || `Gemini API error (${res.status})`;
     return NextResponse.json({ error: errorMsg }, { status: res.status });
   }
 
-  const content = data.candidates?.[0]?.content?.parts?.[0]?.text || "";
+  const candidates = Array.isArray(data.candidates)
+    ? (data.candidates as Array<{ content?: { parts?: Array<{ text?: string }> } }>)
+    : [];
+  const usage = data.usageMetadata as
+    | {
+        promptTokenCount?: number;
+        candidatesTokenCount?: number;
+        totalTokenCount?: number;
+      }
+    | undefined;
+
   const responsePayload: LLMCompletionResponse = {
-    content,
+    content: candidates[0]?.content?.parts?.[0]?.text || "",
     provider: "gemini",
     model,
     usage: {
-      promptTokens: data.usageMetadata?.promptTokenCount,
-      completionTokens: data.usageMetadata?.candidatesTokenCount,
-      totalTokens: data.usageMetadata?.totalTokenCount,
+      promptTokens: usage?.promptTokenCount,
+      completionTokens: usage?.candidatesTokenCount,
+      totalTokens: usage?.totalTokenCount,
     },
   };
 
