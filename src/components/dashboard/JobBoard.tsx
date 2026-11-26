@@ -111,7 +111,7 @@ export function JobBoard({ jobs }: { jobs: JobPosting[] }) {
       const content = ev.target?.result as string;
       const res = importBackupArchive(content);
       if (res.success) {
-        setImportStatus(`Successfully restored ${res.profileCount} profiles & ${res.applicationCount} applications!`);
+        setImportStatus(`Successfully restored ${res.profileCount} profiles!`);
         const profiles = getResumeProfiles();
         setActiveProfile(profiles[0] || null);
       } else {
@@ -273,7 +273,7 @@ export function JobBoard({ jobs }: { jobs: JobPosting[] }) {
             </div>
 
             <p className="text-xs text-slate leading-relaxed">
-              Export all your resume profiles, tailored CV iterations, and application pipeline history into a single portable JSON file. No account or server required.
+              Export all your resume profiles and tailored CV iterations into a single portable JSON file.
             </p>
 
             {importStatus && (

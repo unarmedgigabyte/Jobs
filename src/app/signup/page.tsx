@@ -11,7 +11,7 @@ export default async function SignupPage({
   return (
     <AuthCard
       heading="Create your account"
-      subheading="This is a placeholder sign-up for the Phase 1 demo."
+      subheading="Sign up to match and tailor your resume."
       footerText="Already have an account?"
       footerLinkText="Sign in"
       footerHref="/login"

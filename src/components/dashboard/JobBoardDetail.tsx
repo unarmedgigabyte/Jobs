@@ -6,13 +6,11 @@ import Link from "next/link";
 import { CompanyBadge } from "./CompanyBadge";
 import { MatchDial } from "@/components/jobs/MatchDial";
 import { TailoringDiffModal } from "@/components/cv/TailoringDiffModal";
-import type { JobPosting, ResumeProfile, ApplicationStage, MultidimensionalScoreBreakdown } from "@/lib/types";
+import type { JobPosting, ResumeProfile, MultidimensionalScoreBreakdown } from "@/lib/types";
 import {
   getResumeProfiles,
   getActiveProfileId,
   setActiveProfileId,
-  getApplications,
-  saveApplication,
 } from "@/lib/resume-storage";
 import { computeMultidimensionalMatchScore } from "@/lib/scoring";
 
@@ -21,20 +19,12 @@ export function JobBoardDetail({ job, onBack }: { job: JobPosting; onBack: () =>
   const [profiles, setProfiles] = useState<ResumeProfile[]>([]);
   const [selectedProfileId, setSelectedProfileId] = useState<string>("");
   const [tailorSuccess, setTailorSuccess] = useState<string | null>(null);
-  const [currentStage, setCurrentStage] = useState<ApplicationStage>("prospect");
 
   useEffect(() => {
     const allProfiles = getResumeProfiles();
     setProfiles(allProfiles);
     const activeId = getActiveProfileId() || allProfiles[0]?.id || "";
     setSelectedProfileId(activeId);
-
-    // Load existing application record if any
-    const apps = getApplications();
-    const existing = apps.find((a) => a.jobId === job.id);
-    if (existing) {
-      setCurrentStage(existing.stage);
-    }
   }, [job.id]);
 
   const selectedProfile =
@@ -57,21 +47,6 @@ export function JobBoardDetail({ job, onBack }: { job: JobPosting; onBack: () =>
     const allProfiles = getResumeProfiles();
     setProfiles(allProfiles);
     setSelectedProfileId(updatedProfile.id);
-  };
-
-  const handleStageChange = (newStage: ApplicationStage) => {
-    setCurrentStage(newStage);
-    saveApplication({
-      id: `app_${job.id}`,
-      jobId: job.id,
-      jobTitle: job.title,
-      company: job.company,
-      location: job.location,
-      appliedDate: new Date().toISOString(),
-      stage: newStage,
-      resumeProfileId: selectedProfile?.id,
-      resumeProfileName: selectedProfile?.name,
-    });
   };
 
   const isClosed = job.status === "closed";
@@ -171,37 +146,6 @@ export function JobBoardDetail({ job, onBack }: { job: JobPosting; onBack: () =>
             </p>
           </div>
           <MatchDial score={displayScore} />
-        </div>
-
-        {/* Application Stage Pipeline Tracker */}
-        <div className="rounded-2xl bg-surface p-4 border border-line">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <span className="text-xs font-semibold uppercase tracking-wider text-slate">
-                Application Pipeline Stage:
-              </span>
-              <p className="text-xs text-slate/80 mt-0.5">
-                Track your application journey and automate 7-day follow-ups.
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {(["prospect", "applied", "screening", "interview", "offer", "rejected"] as ApplicationStage[]).map(
-                (stage) => (
-                  <button
-                    key={stage}
-                    onClick={() => handleStageChange(stage)}
-                    className={`rounded-full px-3 py-1 text-xs font-semibold capitalize transition-all ${
-                      currentStage === stage
-                        ? "bg-sky-deep text-white shadow-sm"
-                        : "bg-white text-slate border border-line hover:border-slate/40"
-                    }`}
-                  >
-                    {stage}
-                  </button>
-                )
-              )}
-            </div>
-          </div>
         </div>
 
         {/* Profile Target Selector */}

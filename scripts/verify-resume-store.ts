@@ -1,5 +1,5 @@
 import assert from "node:assert";
-import type { ResumeProfile, ApplicationRecord } from "../src/lib/types";
+import type { ResumeProfile } from "../src/lib/types";
 import {
   SAMPLE_PROFILES,
   getResumeProfiles,
@@ -10,9 +10,6 @@ import {
   deleteResumeProfile,
   getActiveProfileId,
   setActiveProfileId,
-  getApplications,
-  saveApplication,
-  deleteApplication,
   exportBackupArchive,
   importBackupArchive,
   STORAGE_KEY,
@@ -118,50 +115,16 @@ deleteResumeProfile(created.id);
 assert.strictEqual(getResumeProfile(created.id), undefined, "Deleted profile should no longer exist");
 assert.strictEqual(getResumeProfiles().length, 3, "Profiles count after delete should be 3");
 
-// Test Applications CRM Storage & 7-day follow-up
-console.log("Checking Applications CRM methods...");
-const newApp: ApplicationRecord = {
-  id: "app_test_1",
-  jobId: "safran_123",
-  jobTitle: "Aerodynamics Engineer",
-  company: "Safran",
-  location: "Querétaro, MX",
-  appliedDate: new Date(Date.now() - 10 * 24 * 60 * 60 * 1000).toISOString(), // 10 days ago
-  stage: "applied",
-  resumeProfileId: "profile-ops",
-  resumeProfileName: "Operations CV",
-};
-
-saveApplication(newApp);
-const apps = getApplications();
-assert.strictEqual(apps.length, 1, "Should have 1 saved application");
-assert.strictEqual(apps[0].needsFollowUp, true, "Should automatically flag 10-day old application for follow-up");
-
-// Update stage to interview
-saveApplication({
-  ...apps[0],
-  stage: "interview",
-});
-const updatedApps = getApplications();
-assert.strictEqual(updatedApps[0].stage, "interview");
-assert.strictEqual(updatedApps[0].needsFollowUp, false, "Interview stage should not need follow up");
-
 // Test Backup & Restore JSON
 console.log("Checking 1-Click Backup Archive & Restore...");
 const jsonArchive = exportBackupArchive();
 assert(jsonArchive.includes("version"), "Archive must contain version string");
 assert(jsonArchive.includes("profiles"), "Archive must contain profiles array");
-assert(jsonArchive.includes("applications"), "Archive must contain applications array");
 
 // Import archive
 const importResult = importBackupArchive(jsonArchive);
 assert.strictEqual(importResult.success, true, "Archive import should succeed");
 assert(importResult.profileCount >= 2, "Should restore profiles");
-assert.strictEqual(importResult.applicationCount, 1, "Should restore applications");
 
-// Clean up
-deleteApplication("app_test_1");
-assert.strictEqual(getApplications().length, 0, "Applications list should be empty after deletion");
-
-console.log("All resume storage, CRM, and backup checks passed successfully!");
+console.log("All resume storage and backup checks passed successfully!");
 

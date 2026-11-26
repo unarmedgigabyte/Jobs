@@ -1,16 +1,18 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextRequest, NextResponse } from "next/server";
 import type { Database } from "@/lib/db-types";
+import { getSupabaseEnv } from "@/lib/supabase/env";
 
-const PROTECTED_PREFIXES = ["/dashboard", "/cv-customizer", "/applications", "/onboarding", "/profile"];
+const PROTECTED_PREFIXES = ["/dashboard", "/cv-customizer", "/onboarding", "/profile"];
 const AUTH_PAGES = ["/", "/login", "/signup"];
 
 
 export async function middleware(request: NextRequest) {
+  const { url, anonKey } = getSupabaseEnv();
   let response = NextResponse.next({ request });
   const supabase = createServerClient<Database>(
-    process.env.NEXT_PUBLIC_SUPABASE_URL || "https://ninseuwjurfjvyxdgdbm.supabase.co",
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "sb_publishable_vY7qWGdCGZjD3NnTcnbNKg_NLxyx88P",
+    url,
+    anonKey,
     {
       cookies: {
         getAll: () => request.cookies.getAll(),
@@ -46,5 +48,5 @@ export async function middleware(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/", "/login", "/signup", "/dashboard/:path*", "/cv-customizer/:path*", "/applications/:path*", "/onboarding/:path*", "/profile/:path*"],
+  matcher: ["/", "/login", "/signup", "/dashboard/:path*", "/cv-customizer/:path*", "/onboarding/:path*", "/profile/:path*"],
 };

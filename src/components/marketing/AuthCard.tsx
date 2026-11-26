@@ -28,28 +28,7 @@ export function AuthCard({
         <h1 className="mt-6 font-display text-3xl text-ink">{heading}</h1>
         {subheading && <p className="mt-2 text-sm text-slate">{subheading}</p>}
 
-        <div className="mt-8 space-y-3">
-          <Link
-            href="/login/continue?provider=google"
-            className="flex w-full items-center justify-center gap-2 rounded-full border border-ink/15 px-6 py-3 text-sm font-medium text-ink transition-colors hover:bg-surface-raised"
-          >
-            Continue with Google
-          </Link>
-          <Link
-            href="/login/continue?provider=apple"
-            className="flex w-full items-center justify-center gap-2 rounded-full border border-ink/15 px-6 py-3 text-sm font-medium text-ink transition-colors hover:bg-surface-raised"
-          >
-            Continue with Apple
-          </Link>
-        </div>
-
-        <div className="my-6 flex items-center gap-3 text-xs text-slate">
-          <span className="h-px flex-1 bg-ink/10" />
-          or continue with email
-          <span className="h-px flex-1 bg-ink/10" />
-        </div>
-
-        {children}
+        <div className="mt-8">{children}</div>
 
         <p className="mt-6 text-center text-sm text-slate">
           {footerText}{" "}

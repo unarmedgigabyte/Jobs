@@ -1,13 +1,9 @@
 import { createClient } from "@/lib/supabase/server";
 import { prisma } from "@/lib/db";
-import { decryptField, type EncryptedField } from "@/lib/encryption";
+import { decryptFieldOrEmpty } from "@/lib/encryption";
 import { updateProfile } from "@/lib/profile-action";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { FIELD, LABEL, SELECT_FIELD } from "@/lib/field-styles";
-
-function decryptOrEmpty(field: unknown): string {
-  return field ? decryptField(field as EncryptedField) : "";
-}
 
 export default async function ProfilePage() {
   const supabase = await createClient();
@@ -23,12 +19,12 @@ export default async function ProfilePage() {
     console.error("Failed to load profile:", err);
   }
 
-  const address = decryptOrEmpty(profile?.addressEncrypted);
-  const phone = decryptOrEmpty(profile?.phoneEncrypted);
-  const gender = decryptOrEmpty(eeo?.genderEncrypted);
-  const raceEthnicity = decryptOrEmpty(eeo?.raceEthnicityEncrypted);
-  const veteranStatus = decryptOrEmpty(eeo?.veteranStatusEncrypted);
-  const disabilityStatus = decryptOrEmpty(eeo?.disabilityStatusEncrypted);
+  const address = decryptFieldOrEmpty(profile?.addressEncrypted);
+  const phone = decryptFieldOrEmpty(profile?.phoneEncrypted);
+  const gender = decryptFieldOrEmpty(eeo?.genderEncrypted);
+  const raceEthnicity = decryptFieldOrEmpty(eeo?.raceEthnicityEncrypted);
+  const veteranStatus = decryptFieldOrEmpty(eeo?.veteranStatusEncrypted);
+  const disabilityStatus = decryptFieldOrEmpty(eeo?.disabilityStatusEncrypted);
 
   return (
     <>

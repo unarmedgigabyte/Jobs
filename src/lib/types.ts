@@ -77,28 +77,10 @@ export type ResumeProfile = {
   updatedAt: string;
 };
 
-export type ApplicationStage = "prospect" | "applied" | "screening" | "interview" | "offer" | "rejected" | "withdrawn";
-
-export type ApplicationRecord = {
-  id: string;
-  jobId: string;
-  jobTitle: string;
-  company: string;
-  location: string;
-  appliedDate: string;
-  stage: ApplicationStage;
-  resumeProfileId?: string;
-  resumeProfileName?: string;
-  notes?: string;
-  lastFollowUpDate?: string;
-  needsFollowUp?: boolean;
-};
-
 export type BackupArchive = {
   version: string;
   exportedAt: string;
   profiles: ResumeProfile[];
-  applications?: ApplicationRecord[];
   searchPreferences?: {
     sector: string;
     cluster: string;
