@@ -8,10 +8,25 @@ export interface PdfExportOptions {
   templateFormat?: "name-company-role" | "name-role" | "name-resume" | "custom";
 }
 
+function sanitizeFilenameSegment(value?: string): string {
+  if (!value) return "";
+  return value
+    .replace(/[\x00-\x1f/\\?%*:|"<>]/g, "")
+    .replace(/\.{2,}/g, "")
+    .replace(/\s+/g, " ")
+    .replace(/^[.\s]+|[.\s]+$/g, "");
+}
+
+function sanitizeCustomPdfFilename(fileName?: string): string {
+  const withoutExt = (fileName ?? "").trim().replace(/\.pdf$/i, "");
+  const cleanBase = sanitizeFilenameSegment(withoutExt);
+  return cleanBase ? `${cleanBase}.pdf` : "";
+}
+
 export function formatPdfFilename(options: PdfExportOptions): string {
-  const name = (options.candidateName || "Resume").replace(/[/\\?%*:|"<>]/g, "").trim();
-  const company = (options.company || "Company").replace(/[/\\?%*:|"<>]/g, "").trim();
-  const role = (options.jobTitle || "Engineer").replace(/[/\\?%*:|"<>]/g, "").trim();
+  const name = sanitizeFilenameSegment(options.candidateName) || "Resume";
+  const company = sanitizeFilenameSegment(options.company) || "Company";
+  const role = sanitizeFilenameSegment(options.jobTitle) || "Role";
 
   switch (options.templateFormat) {
     case "name-company-role":
@@ -21,10 +36,60 @@ export function formatPdfFilename(options: PdfExportOptions): string {
     case "name-resume":
       return `${name} - Resume.pdf`;
     case "custom":
-      return options.fileName ? (options.fileName.endsWith(".pdf") ? options.fileName : `${options.fileName}.pdf`) : `${name} - Resume.pdf`;
+      return sanitizeCustomPdfFilename(options.fileName) || `${name} - Resume.pdf`;
     default:
-      return options.fileName || `${name} - ${company} - ${role}.pdf`;
+      return sanitizeCustomPdfFilename(options.fileName) || `${name} - ${company} - ${role}.pdf`;
   }
+}
+
+const HORIZONTAL_RULE_RE = /^(?:[-*_]\s*){3,}$/;
+const HEADING_RE = /^(#{1,6})\s+(.+?)(?:\s+#+)?$/;
+const UNORDERED_BULLET_RE = /^[-*+•]\s+(.*)$/;
+const NESTED_BULLET_RE = /^\s{2,}[-*+•]\s+/;
+
+export function stripInlineMarkdown(input: string): string {
+  let text = input;
+
+  // Strip markdown images and links -> keep readable label text
+  text = text.replace(/!?\[([^\]]+)\]\((?:[^()\s]+|\([^)]*\))*\)/g, "$1");
+  text = text.replace(/!?\[([^\]]+)\]\([^)\n]+\)/g, "$1");
+
+  // Strip inline code backticks
+  text = text.replace(/`+([^`\n]+?)`+/g, "$1");
+  text = text.replace(/`/g, "");
+
+  // Strip strikethrough
+  text = text.replace(/~~([^~\n]+?)~~/g, "$1");
+
+  // Convert inline triple-hyphen dividers into clean em-dash
+  text = text.replace(/---+/g, "—");
+
+  // Strip asterisk emphasis (bold+italic, bold supporting nested single-asterisk italic, italic)
+  text = text.replace(/\*\*\*([^*\n]+?)\*\*\*/g, "$1");
+  text = text.replace(/\*\*((?:(?!\*\*).)+?)\*\*/g, "$1");
+  text = text.replace(/\*([^\s*\n](?:[^*\n]*?[^\s*\n])?)\*/g, "$1");
+
+  // Remove any leftover/unclosed markdown asterisks
+  text = text.replace(/\*{2,}/g, "");
+  text = text.replace(/(^|[\s([{"'])\*+/g, "$1");
+  text = text.replace(/\*+(?=$|[\s)\]}"'.,;:!?])/g, "");
+
+  // Strip underscore emphasis only at non-word boundaries so snake_case identifiers stay intact
+  text = text.replace(
+    /(^|[^\p{L}\p{N}_])___([^\s_](?:.*?[^\s_])?)___(?=$|[^\p{L}\p{N}_])/gu,
+    "$1$2"
+  );
+  text = text.replace(
+    /(^|[^\p{L}\p{N}_])__([^\s_](?:.*?[^\s_])?)__(?=$|[^\p{L}\p{N}_])/gu,
+    "$1$2"
+  );
+  text = text.replace(
+    /(^|[^\p{L}\p{N}_])_([^\s_](?:.*?[^\s_])?)_(?=$|[^\p{L}\p{N}_])/gu,
+    "$1$2"
+  );
+  text = text.replace(/(^|[^\p{L}\p{N}_])_{2,}(?=$|[^\p{L}\p{N}_])/gu, "$1");
+
+  return text.replace(/[ \t]{2,}/g, " ").trim();
 }
 
 export function generateAtsVectorPdf(
@@ -36,87 +101,177 @@ export function generateAtsVectorPdf(
     format: "letter",
   });
 
-  // ATS Metadata compliance
+  // ATS Vector PDF metadata
   doc.setProperties({
-    title: options.jobTitle ? `${options.candidateName || "Candidate"} - ${options.jobTitle}` : "Resume",
-    subject: "ATS-Optimized Engineering Resume",
+    title: options.jobTitle
+      ? `${options.candidateName || "Candidate"} - ${options.jobTitle}`
+      : `${options.candidateName || "Candidate"} - Resume`,
+    subject: "ATS Vector PDF Resume",
     author: options.candidateName || "Candidate",
-    keywords: "Engineering, Aerospace, ATS, Resume, Vector",
-    creator: "Wayfinder ATS Engine",
+    keywords: "ATS, Resume, Vector, FlowFRU",
+    creator: "FlowFRU ATS Vector PDF",
   });
 
   const margin = 40;
   const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
   const contentWidth = pageWidth - margin * 2;
-  let cursorY = margin;
+  const topY = margin + 12;
+  const maxY = pageHeight - margin;
+  let cursorY = topY;
 
-  const lines = resumeMarkdown.split("\n");
+  const startNewPage = () => {
+    doc.addPage();
+    cursorY = topY;
+  };
+
+  const ensureSpace = (neededHeight: number) => {
+    if (cursorY > topY && cursorY + neededHeight > maxY) {
+      startNewPage();
+    }
+  };
+
+  const drawWrappedLines = (
+    wrapped: string[],
+    x: number,
+    lineHeight: number,
+    afterSpacing: number,
+    bulletX?: number
+  ) => {
+    for (let idx = 0; idx < wrapped.length; idx++) {
+      if (cursorY > maxY) {
+        startNewPage();
+      }
+      if (idx === 0 && bulletX !== undefined) {
+        doc.text("•", bulletX, cursorY);
+      }
+      doc.text(wrapped[idx], x, cursorY);
+      cursorY += lineHeight;
+    }
+    cursorY += afterSpacing;
+  };
+
+  const lines = resumeMarkdown.replace(/\r\n?/g, "\n").split("\n");
 
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i];
     const trimmed = rawLine.trim();
 
     if (!trimmed) {
-      cursorY += 8;
+      if (cursorY > topY) {
+        cursorY += 8;
+      }
       continue;
     }
 
-    if (cursorY > doc.internal.pageSize.getHeight() - margin) {
-      doc.addPage();
-      cursorY = margin;
+    if (HORIZONTAL_RULE_RE.test(trimmed)) {
+      // Render horizontal rules as clean vector lines (never literal --- / *** / ___ text)
+      if (cursorY > topY) {
+        if (cursorY + 6 > maxY) {
+          startNewPage();
+        } else {
+          const ruleY = cursorY - 2;
+          doc.setDrawColor(203, 213, 225);
+          doc.setLineWidth(0.5);
+          doc.line(margin, ruleY, margin + contentWidth, ruleY);
+          cursorY = ruleY + 10;
+        }
+      }
+      continue;
     }
 
-    if (trimmed.startsWith("# ")) {
-      // Header 1 (Candidate Name)
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(18);
-      doc.setTextColor(20, 24, 33);
-      const text = trimmed.replace(/^#\s*/, "");
-      doc.text(text, margin, cursorY);
-      cursorY += 22;
-    } else if (trimmed.startsWith("## ")) {
-      // Header 2 (Section Titles)
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(12);
-      doc.setTextColor(15, 23, 42);
-      cursorY += 8;
-      const text = trimmed.replace(/^##\s*/, "").toUpperCase();
-      doc.text(text, margin, cursorY);
-      cursorY += 4;
-      // Draw clean divider line
-      doc.setDrawColor(203, 213, 225);
-      doc.setLineWidth(0.75);
-      doc.line(margin, cursorY, margin + contentWidth, cursorY);
-      cursorY += 14;
-    } else if (trimmed.startsWith("### ")) {
-      // Header 3 (Job Title / Company)
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(10.5);
-      doc.setTextColor(30, 41, 59);
-      const text = trimmed.replace(/^###\s*/, "");
-      doc.text(text, margin, cursorY);
-      cursorY += 14;
-    } else if (trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("• ")) {
+    const headingMatch = trimmed.match(HEADING_RE);
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      const cleanHeading = stripInlineMarkdown(headingMatch[2]);
+      if (!cleanHeading) continue;
+
+      if (level === 1) {
+        // Header 1 (Candidate Name)
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(18);
+        doc.setTextColor(20, 24, 33);
+        const wrapped = doc.splitTextToSize(cleanHeading, contentWidth) as string[];
+        ensureSpace(wrapped.length * 22);
+        drawWrappedLines(wrapped, margin, 22, 2);
+      } else if (level === 2) {
+        // Header 2 (Section Titles)
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(12);
+        doc.setTextColor(15, 23, 42);
+        const wrapped = doc.splitTextToSize(cleanHeading.toUpperCase(), contentWidth) as string[];
+        const gapBefore = cursorY > topY ? 8 : 0;
+        // Keep section title + divider + at least one line of content together
+        ensureSpace(gapBefore + wrapped.length * 15 + 4 + 14 + 12);
+        if (cursorY > topY) {
+          cursorY += gapBefore;
+        }
+        for (const line of wrapped) {
+          if (cursorY > maxY) {
+            startNewPage();
+          }
+          doc.text(line, margin, cursorY);
+          cursorY += 15;
+        }
+        const dividerY = cursorY - 10;
+        if (dividerY <= maxY) {
+          doc.setDrawColor(203, 213, 225);
+          doc.setLineWidth(0.75);
+          doc.line(margin, dividerY, margin + contentWidth, dividerY);
+          cursorY = dividerY + 14;
+        } else {
+          startNewPage();
+        }
+      } else if (level === 3) {
+        // Header 3 (Job Title / Company)
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(10.5);
+        doc.setTextColor(30, 41, 59);
+        const wrapped = doc.splitTextToSize(cleanHeading, contentWidth) as string[];
+        ensureSpace(wrapped.length * 14 + 12);
+        drawWrappedLines(wrapped, margin, 14, 2);
+      } else {
+        // Header 4-6 (Subsection Title)
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(9.5);
+        doc.setTextColor(30, 41, 59);
+        const wrapped = doc.splitTextToSize(cleanHeading, contentWidth) as string[];
+        ensureSpace(wrapped.length * 13 + 12);
+        drawWrappedLines(wrapped, margin, 13, 2);
+      }
+      continue;
+    }
+
+    const bulletMatch = trimmed.match(UNORDERED_BULLET_RE);
+    if (bulletMatch) {
       // Bullet point
+      const bulletText = stripInlineMarkdown(bulletMatch[1]);
+      if (!bulletText) continue;
+
       doc.setFont("helvetica", "normal");
       doc.setFontSize(9.5);
       doc.setTextColor(51, 65, 85);
 
-      const bulletText = trimmed.replace(/^[-*•]\s*/, "");
-      const wrapped = doc.splitTextToSize(`•  ${bulletText}`, contentWidth - 10);
+      const isNested = NESTED_BULLET_RE.test(rawLine);
+      const bulletX = margin + (isNested ? 18 : 8);
+      const textX = margin + (isNested ? 28 : 18);
+      const wrapped = doc.splitTextToSize(bulletText, contentWidth - (textX - margin)) as string[];
 
-      doc.text(wrapped, margin + 10, cursorY);
-      cursorY += wrapped.length * 12 + 4;
-    } else {
-      // Normal paragraph text
-      doc.setFont("helvetica", "normal");
-      doc.setFontSize(9.5);
-      doc.setTextColor(71, 85, 105);
-
-      const wrapped = doc.splitTextToSize(trimmed, contentWidth);
-      doc.text(wrapped, margin, cursorY);
-      cursorY += wrapped.length * 12 + 4;
+      drawWrappedLines(wrapped, textX, 12, 4, bulletX);
+      continue;
     }
+
+    // Normal paragraph text (also strip leading blockquote > if present)
+    const paragraphSource = trimmed.replace(/^>\s*/, "");
+    const cleanParagraph = stripInlineMarkdown(paragraphSource);
+    if (!cleanParagraph) continue;
+
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(9.5);
+    doc.setTextColor(71, 85, 105);
+
+    const wrapped = doc.splitTextToSize(cleanParagraph, contentWidth) as string[];
+    drawWrappedLines(wrapped, margin, 12, 4);
   }
 
   return doc;
