@@ -79,6 +79,22 @@ export type ResumeProfile = {
   targetRole: string;
   content: string;
   updatedAt: string;
+  parsedSkills?: string[];
+  isActive?: boolean;
+  isMaster?: boolean;
+  createdAt?: string;
+};
+
+export type CloudResumeProfile = {
+  id: string;
+  name: string;
+  targetRole: string;
+  content: string;
+  parsedSkills: string[];
+  isActive: boolean;
+  isMaster: boolean;
+  createdAt: string;
+  updatedAt: string;
 };
 
 export type BackupArchive = {

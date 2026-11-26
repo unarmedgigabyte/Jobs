@@ -12,12 +12,7 @@ import {
   mergeAndSaveProfile,
   applyDiffsToResumeContent,
 } from "@/lib/llm/tailoring-engine";
-import {
-  getResumeProfiles,
-  getActiveProfileId,
-  saveResumeProfile,
-  SAMPLE_PROFILES,
-} from "@/lib/resume-storage";
+import { fetchResumeProfiles } from "@/lib/resume-profiles-client";
 import { OneClickPromptCopier } from "@/components/llm/OneClickPromptCopier";
 import { LLMSettingsModal } from "@/components/llm/LLMSettingsModal";
 import { useLLMSettings } from "@/lib/llm/storage";
@@ -49,8 +44,8 @@ export function CvOptimizerPreview({
   onAcceptAll,
   onProfileUpdated,
 }: CvOptimizerPreviewProps) {
-  const [profile, setProfile] = useState<ResumeProfile>(
-    propActiveProfile || SAMPLE_PROFILES[0]
+  const [profile, setProfile] = useState<ResumeProfile | null>(
+    propActiveProfile ?? null
   );
   const [analysis, setAnalysis] = useState<TailoringAnalysisResult | null>(null);
   const [isTailoring, setIsTailoring] = useState(false);
@@ -80,20 +75,42 @@ export function CvOptimizerPreview({
     keySkillsMissing,
   };
 
-  // Sync profile from props or localStorage on mount
+  // Sync profile from props or Supabase API on mount
   useEffect(() => {
     if (propActiveProfile) {
-      setProfile(propActiveProfile);
-    } else {
-      const all = getResumeProfiles();
-      const activeId = getActiveProfileId();
-      const found = all.find((p) => p.id === activeId) || all[0] || SAMPLE_PROFILES[0];
-      if (resumeText && resumeText !== found.content) {
-        setProfile({ ...found, content: resumeText });
-      } else {
-        setProfile(found);
-      }
+      setProfile(
+        resumeText && resumeText !== propActiveProfile.content
+          ? { ...propActiveProfile, content: resumeText }
+          : propActiveProfile
+      );
+      return;
     }
+
+    let cancelled = false;
+    fetchResumeProfiles()
+      .then((payload) => {
+        if (cancelled) return;
+        const found =
+          payload.profiles.find((p) => p.id === payload.activeProfileId) ||
+          payload.profiles[0] ||
+          null;
+        if (!found) {
+          setProfile(null);
+          return;
+        }
+        setProfile(
+          resumeText && resumeText !== found.content
+            ? { ...found, content: resumeText }
+            : found
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setProfile(null);
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [propActiveProfile, resumeText]);
 
   // Run initial analysis or convert initial diffs
@@ -119,7 +136,7 @@ export function CvOptimizerPreview({
         setAnalysis(local);
       }
     }
-  }, [profile.id, jobTitle, company, jobDescription]);
+  }, [profile?.id, jobTitle, company, jobDescription]);
 
   // Toggle Accept
   const handleToggleAccept = (diffId: string) => {
@@ -184,6 +201,7 @@ export function CvOptimizerPreview({
 
   // Run BYOK AI
   const handleRunBYOK = async () => {
+    if (!profile) return;
     if (settings.activeProvider === "manual" || !isKeyConfigured) {
       setIsSettingsOpen(true);
       return;
@@ -217,7 +235,7 @@ export function CvOptimizerPreview({
 
   // Import pasted text from web chat
   const handleImportResponse = () => {
-    if (!importText.trim()) return;
+    if (!importText.trim() || !profile) return;
     try {
       const parsed = parseTailoringResponse(importText, profile, currentJob);
       if (parsed.bulletModifications.length > 0) {
@@ -236,30 +254,44 @@ export function CvOptimizerPreview({
     }
   };
 
-  // Save and merge accepted diffs directly into localStorage
-  const handleMergeAndSave = () => {
-    if (!analysis) return;
+  // Save and merge accepted diffs into Supabase resume_profiles
+  const handleMergeAndSave = async () => {
+    if (!analysis || !profile) return;
 
-    const acceptedDiffs = analysis.bulletModifications.filter((b) => b.accepted);
-    const saved = mergeAndSaveProfile({
-      originalProfile: profile,
-      acceptedDiffs,
-      jobTitle: currentJob.title,
-      company: currentJob.company,
-      asNewProfile: saveAsNewProfile,
-    });
+    setTailorError(null);
+    setSaveSuccess(null);
+    try {
+      const acceptedDiffs = analysis.bulletModifications.filter((b) => b.accepted);
+      const saved = await mergeAndSaveProfile({
+        originalProfile: profile,
+        acceptedDiffs,
+        jobTitle: currentJob.title,
+        company: currentJob.company,
+        asNewProfile: saveAsNewProfile,
+      });
 
-    setProfile(saved);
-    setSaveSuccess(
-      saveAsNewProfile
-        ? `Saved as new profile "${saved.name}" with ${acceptedDiffs.length} bullet optimizations!`
-        : `Updated profile "${saved.name}" with ${acceptedDiffs.length} bullet optimizations!`
-    );
+      setProfile(saved);
+      setSaveSuccess(
+        saveAsNewProfile
+          ? `Saved as new Resume Profile "${saved.name}" with ${acceptedDiffs.length} bullet optimizations!`
+          : `Updated Resume Profile "${saved.name}" with ${acceptedDiffs.length} bullet optimizations!`
+      );
 
-    if (onProfileUpdated) {
-      onProfileUpdated(saved);
+      if (onProfileUpdated) {
+        onProfileUpdated(saved);
+      }
+    } catch (err: any) {
+      setTailorError(err?.message || "Failed to save tailored Resume Profile.");
     }
   };
+
+  if (!profile) {
+    return (
+      <div className="rounded-2xl bg-white p-8 text-center text-sm text-slate shadow-md shadow-ink/5">
+        Create or upload a Resume Profile first to tailor your resume for this role.
+      </div>
+    );
+  }
 
   const acceptedCount = analysis?.bulletModifications.filter((b) => b.accepted).length || 0;
   const totalCount = analysis?.bulletModifications.length || 0;

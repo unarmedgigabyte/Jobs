@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
-import type { JobPosting, ResumeProfile } from "@/lib/types";
+import type { CloudResumeProfile, JobPosting, ResumeProfile } from "@/lib/types";
 import {
   TailoredBulletDiff,
   TailoringAnalysisResult,
@@ -12,11 +12,9 @@ import {
   mergeAndSaveProfile,
 } from "@/lib/llm/tailoring-engine";
 import {
-  getResumeProfiles,
-  getActiveProfileId,
-  setActiveProfileId,
-  saveResumeProfile,
-} from "@/lib/resume-storage";
+  fetchResumeProfiles,
+  setActiveCloudResumeProfile,
+} from "@/lib/resume-profiles-client";
 import { useLLMSettings } from "@/lib/llm/storage";
 import { LLMSettingsModal } from "@/components/llm/LLMSettingsModal";
 import { copyPromptToClipboard, getWebLLMLaunchUrl, getWebLLMName } from "@/lib/llm/prompt-generator";
@@ -26,6 +24,7 @@ interface TailoringDiffModalProps {
   isOpen: boolean;
   onClose: () => void;
   job: Partial<JobPosting>;
+  profiles?: CloudResumeProfile[];
   initialProfileId?: string;
   onProfileSaved?: (profile: ResumeProfile) => void;
 }
@@ -34,11 +33,12 @@ export function TailoringDiffModal({
   isOpen,
   onClose,
   job,
+  profiles: propProfiles,
   initialProfileId,
   onProfileSaved,
 }: TailoringDiffModalProps) {
-  const [profiles, setProfiles] = useState<ResumeProfile[]>([]);
-  const [selectedProfileId, setSelectedProfileId] = useState<string>("");
+  const [profiles, setProfiles] = useState<ResumeProfile[]>(propProfiles ?? []);
+  const [selectedProfileId, setSelectedProfileId] = useState<string>(initialProfileId ?? "");
   const [analysis, setAnalysis] = useState<TailoringAnalysisResult | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -60,33 +60,57 @@ export function TailoringDiffModal({
 
   const { settings, isKeyConfigured } = useLLMSettings();
 
-  // Load profiles on open
+  // Load profiles on open from props or Supabase API
   useEffect(() => {
-    if (isOpen) {
-      const allProfiles = getResumeProfiles();
+    if (!isOpen) return;
+    let cancelled = false;
+
+    const applyProfiles = (allProfiles: ResumeProfile[], activeFromServer?: string | null) => {
+      if (cancelled) return;
       setProfiles(allProfiles);
-      const activeId = initialProfileId || getActiveProfileId() || allProfiles[0]?.id;
+      const activeId =
+        initialProfileId ||
+        activeFromServer ||
+        allProfiles.find((p) => p.isActive)?.id ||
+        allProfiles[0]?.id ||
+        "";
       setSelectedProfileId(activeId);
 
       const targetProfile = allProfiles.find((p) => p.id === activeId) || allProfiles[0];
       if (targetProfile) {
-        // Run initial local keyword alignment analysis
         const initial = computeLocalTailoringAnalysis(targetProfile, job);
         setAnalysis(initial);
+      } else {
+        setAnalysis(null);
       }
       setSaveSuccessMsg(null);
       setError(null);
+    };
+
+    if (propProfiles && propProfiles.length > 0) {
+      applyProfiles(propProfiles);
+    } else {
+      fetchResumeProfiles()
+        .then((payload) => applyProfiles(payload.profiles, payload.activeProfileId))
+        .catch((err) => {
+          if (!cancelled) {
+            setError(err instanceof Error ? err.message : "Failed to load Resume Profiles.");
+          }
+        });
     }
-  }, [isOpen, initialProfileId, job]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, initialProfileId, job, propProfiles]);
 
   if (!isOpen) return null;
 
   const currentProfile =
     profiles.find((p) => p.id === selectedProfileId) || profiles[0];
 
-  const handleProfileChange = (profileId: string) => {
+  const handleProfileChange = async (profileId: string) => {
     setSelectedProfileId(profileId);
-    setActiveProfileId(profileId);
     const selected = profiles.find((p) => p.id === profileId);
     if (selected) {
       const localAnalysis = computeLocalTailoringAnalysis(selected, job);
@@ -94,6 +118,12 @@ export function TailoringDiffModal({
     }
     setSaveSuccessMsg(null);
     setError(null);
+    try {
+      const payload = await setActiveCloudResumeProfile(profileId);
+      setProfiles(payload.profiles);
+    } catch (err: any) {
+      setError(err?.message || "Failed to switch Active Resume.");
+    }
   };
 
   // Toggle accept for a bullet
@@ -222,32 +252,37 @@ export function TailoringDiffModal({
     }
   };
 
-  // Merge and save to localStorage
-  const handleSaveToProfile = () => {
+  // Merge and save to Supabase resume_profiles
+  const handleSaveToProfile = async () => {
     if (!currentProfile || !analysis) return;
 
-    const acceptedDiffs = analysis.bulletModifications.filter((b) => b.accepted);
-    const saved = mergeAndSaveProfile({
-      originalProfile: currentProfile,
-      acceptedDiffs,
-      jobTitle: job.title,
-      company: job.company,
-      asNewProfile: saveAsNew,
-    });
+    setError(null);
+    setSaveSuccessMsg(null);
+    try {
+      const acceptedDiffs = analysis.bulletModifications.filter((b) => b.accepted);
+      const saved = await mergeAndSaveProfile({
+        originalProfile: currentProfile,
+        acceptedDiffs,
+        jobTitle: job.title,
+        company: job.company,
+        asNewProfile: saveAsNew,
+      });
 
-    // Refresh profiles list
-    const updatedProfiles = getResumeProfiles();
-    setProfiles(updatedProfiles);
-    setSelectedProfileId(saved.id);
+      const refreshed = await fetchResumeProfiles();
+      setProfiles(refreshed.profiles);
+      setSelectedProfileId(saved.id);
 
-    setSaveSuccessMsg(
-      saveAsNew
-        ? `Saved new profile "${saved.name}" with ${acceptedDiffs.length} accepted optimizations!`
-        : `Updated profile "${saved.name}" with ${acceptedDiffs.length} accepted optimizations!`
-    );
+      setSaveSuccessMsg(
+        saveAsNew
+          ? `Saved new Resume Profile "${saved.name}" with ${acceptedDiffs.length} accepted optimizations!`
+          : `Updated Resume Profile "${saved.name}" with ${acceptedDiffs.length} accepted optimizations!`
+      );
 
-    if (onProfileSaved) {
-      onProfileSaved(saved);
+      if (onProfileSaved) {
+        onProfileSaved(saved);
+      }
+    } catch (err: any) {
+      setError(err?.message || "Failed to save tailored Resume Profile.");
     }
   };
 
