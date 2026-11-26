@@ -8,8 +8,7 @@ import {
   applyDiffsToResumeContent,
   TailoredBulletDiff,
 } from "../src/lib/llm/tailoring-engine";
-import { SAMPLE_PROFILES } from "../src/lib/resume-storage";
-import type { JobPosting } from "../src/lib/types";
+import type { JobPosting, ResumeProfile } from "../src/lib/types";
 
 console.log("Running Tailoring Engine Self-Check...");
 
@@ -24,7 +23,24 @@ const sampleJob: Partial<JobPosting> = {
     "Seeking Manufacturing Engineer experienced in process optimization, quality control, and AS9100 standards.",
 };
 
-const profile = SAMPLE_PROFILES[0]; // Operations CV
+const profile: ResumeProfile = {
+  id: "fixture-ops",
+  name: "Operations Fixture CV",
+  targetRole: "Operations Manager",
+  updatedAt: "2026-09-20T10:00:00.000Z",
+  content: `# Sofía Garza
+**Email:** sofia.garza@example.com | **Location:** Querétaro, MX
+
+## Core Competencies
+- Process Optimization, Supply Chain Management, SQL, Python
+
+## Professional Experience
+### Operations Manager | Industrial Tech MX
+*Querétaro, MX | 2022 - Present*
+- Cut order fulfillment cycle times by 32% via automated warehouse routing algorithms.
+- Implemented real-time KPI tracking dashboards reducing inventory discrepancies from 4.8% to under 0.5%.
+`,
+};
 
 // 1. Keyword extraction
 const extracted = extractKeywordsFromJob(sampleJob);

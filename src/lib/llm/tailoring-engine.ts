@@ -1,8 +1,11 @@
-import type { ResumeProfile, JobPosting, CvDiffEntry } from "@/lib/types";
+import type { ResumeProfile, CloudResumeProfile, JobPosting, CvDiffEntry } from "@/lib/types";
 import { LLMConfig } from "./types";
 import { callLLM } from "./client";
 import { splitSkills } from "@/lib/scoring";
-import { saveResumeProfile, createResumeProfile, getResumeProfiles } from "@/lib/resume-storage";
+import {
+  createCloudResumeProfile,
+  updateCloudResumeProfile,
+} from "@/lib/resume-profiles-client";
 
 export interface TailoredBulletDiff {
   id: string;
@@ -534,9 +537,9 @@ export function applyDiffsToResumeContent(
 }
 
 /**
- * Merges accepted diffs into a ResumeProfile and persists to localStorage.
+ * Merges accepted diffs into a ResumeProfile and persists to Supabase resume_profiles.
  */
-export function mergeAndSaveProfile({
+export async function mergeAndSaveProfile({
   originalProfile,
   acceptedDiffs,
   jobTitle,
@@ -548,25 +551,25 @@ export function mergeAndSaveProfile({
   jobTitle?: string;
   company?: string;
   asNewProfile?: boolean;
-}): ResumeProfile {
+}): Promise<CloudResumeProfile> {
   const tailoredContent = applyDiffsToResumeContent(originalProfile.content, acceptedDiffs);
 
   if (asNewProfile) {
     const targetLabel = company ? `${company}` : jobTitle ? `${jobTitle}` : "Tailored";
     const newName = `${originalProfile.name} (${targetLabel})`;
-    return createResumeProfile({
+    const created = await createCloudResumeProfile({
       name: newName,
       targetRole: jobTitle || originalProfile.targetRole,
       content: tailoredContent,
+      isActive: true,
     });
+    return created.profile;
   }
 
-  const updated: ResumeProfile = {
-    ...originalProfile,
+  const updated = await updateCloudResumeProfile(originalProfile.id, {
     targetRole: jobTitle || originalProfile.targetRole,
     content: tailoredContent,
-    updatedAt: new Date().toISOString(),
-  };
+  });
 
-  return saveResumeProfile(updated);
+  return updated.profile;
 }

@@ -23,8 +23,10 @@ export function PaperResumeCanvas({
   );
 
   const handleLineChange = (index: number, newText: string, prefix = "") => {
+    const nextLine = prefix ? `${prefix}${newText}` : newText;
+    if (nextLine === lines[index]) return;
     const next = [...lines];
-    next[index] = prefix ? `${prefix}${newText}` : newText;
+    next[index] = nextLine;
     onChange(next.join("\n"));
   };
 
