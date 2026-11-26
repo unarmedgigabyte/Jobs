@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useTransition, useCallback } from "react";
+import React, { useState, useEffect, useTransition, useCallback, useRef } from "react";
 import type { ResumeProfile, CvDiffEntry, JobPosting } from "@/lib/types";
 import {
   getResumeProfiles,
@@ -13,8 +13,6 @@ import {
   exportProfileAsMarkdown,
   SAMPLE_PROFILES,
 } from "@/lib/resume-storage";
-import { MarkdownEditor } from "./MarkdownEditor";
-import { MarkdownRenderer } from "./MarkdownRenderer";
 import { CvOptimizerPreview } from "./CvOptimizerPreview";
 import { PaperResumeCanvas } from "./PaperResumeCanvas";
 import { PdfExportBar } from "./PdfExportBar";
@@ -34,11 +32,13 @@ export function ResumeProfileManager({
 }: ResumeProfileManagerProps) {
   const [profiles, setProfiles] = useState<ResumeProfile[]>(SAMPLE_PROFILES);
   const [activeProfileId, setActiveIdState] = useState<string>(SAMPLE_PROFILES[0].id);
-  const [viewMode, setViewMode] = useState<"split" | "edit" | "preview" | "tailor">(
-    initialJobId || targetJob ? "tailor" : "split"
+  const [viewMode, setViewMode] = useState<"preview" | "tailor">(
+    initialJobId || targetJob ? "tailor" : "preview"
   );
   const [isSaving, setIsSaving] = useState(false);
+  const [isUploading, setIsUploading] = useState(false);
   const [copyFeedback, setCopyFeedback] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Modal states
   const [isCreateOpen, setIsCreateOpen] = useState(false);
@@ -81,6 +81,76 @@ export function ResumeProfileManager({
     [activeProfile]
   );
 
+  // Upload and parse a new resume file
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setIsUploading(true);
+    try {
+      const formData = new FormData();
+      formData.append("resume", file);
+      const res = await fetch("/api/cv/parse", { method: "POST", body: formData });
+      if (!res.ok) throw new Error("Failed to parse resume");
+      const data = await res.json();
+
+      // Build structured resume document
+      const lines: string[] = [
+        `# ${data.fullName || "Candidate Name"}`,
+        `**Email:** ${data.email || ""} | **Phone:** ${data.phone || ""} | **Location:** ${data.location || ""}`,
+        "",
+        "---",
+        "",
+        "## Professional Summary",
+        data.summary || "Accomplished professional with a track record of driving impact and technical excellence.",
+        "",
+        "---",
+        "",
+        "## Core Competencies",
+      ];
+
+      if (Array.isArray(data.skills) && data.skills.length > 0) {
+        lines.push(`- **Key Skills:** ${data.skills.join(", ")}`);
+      } else {
+        lines.push("- Operations Management, Process Optimization, Strategic Planning");
+      }
+
+      lines.push("", "---", "", "## Professional Experience");
+
+      if (Array.isArray(data.workHistory) && data.workHistory.length > 0) {
+        data.workHistory.forEach((item: string) => {
+          lines.push(item.startsWith("-") ? item : `- ${item}`);
+        });
+      } else {
+        lines.push("- Led strategic initiatives improving team velocity and delivery quality.");
+      }
+
+      if (Array.isArray(data.education) && data.education.length > 0) {
+        lines.push("", "---", "", "## Education");
+        data.education.forEach((item: string) => {
+          lines.push(item.startsWith("-") ? item : `- ${item}`);
+        });
+      }
+
+      const generatedContent = lines.join("\n");
+      const updated: ResumeProfile = {
+        ...activeProfile,
+        content: generatedContent,
+        updatedAt: new Date().toISOString(),
+      };
+
+      setProfiles((prev) => prev.map((p) => (p.id === activeProfile.id ? updated : p)));
+      saveResumeProfile(updated);
+      setViewMode("preview");
+    } catch (err) {
+      console.error("Resume upload error:", err);
+      alert("Failed to parse uploaded resume. Please try again with a standard PDF.");
+    } finally {
+      setIsUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  };
+
   // Select a profile
   const handleSelectProfile = (id: string) => {
     setActiveIdState(id);
@@ -100,69 +170,47 @@ export function ResumeProfileManager({
     const updatedProfiles = getResumeProfiles();
     setProfiles(updatedProfiles);
     setActiveIdState(created.id);
+    setIsCreateOpen(false);
     setNewProfileName("");
     setNewProfileTargetRole("");
-    setIsCreateOpen(false);
-    if (viewMode === "tailor" && !initialJobId) setViewMode("split");
   };
 
-  // Open edit metadata modal
+  // Edit profile details modal
   const openEditModal = () => {
     setEditProfileName(activeProfile.name);
     setEditProfileTargetRole(activeProfile.targetRole);
     setIsEditModalOpen(true);
   };
 
-  // Save edited profile metadata
   const handleEditSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editProfileName.trim()) return;
 
     const updated: ResumeProfile = {
       ...activeProfile,
-      name: editProfileName.trim(),
-      targetRole: editProfileTargetRole.trim(),
+      name: editProfileName,
+      targetRole: editProfileTargetRole || "General Role",
       updatedAt: new Date().toISOString(),
     };
 
     saveResumeProfile(updated);
-    setProfiles((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+    setProfiles(getResumeProfiles());
     setIsEditModalOpen(false);
   };
 
-  // Duplicate active profile, capped at five saved profiles.
+  // Duplicate profile
   const handleDuplicate = () => {
-    if (profiles.length >= 5) return;
     const duplicated = duplicateResumeProfile(activeProfile.id);
     if (duplicated) {
-      setProfiles(getResumeProfiles().slice(0, 5));
+      setProfiles(getResumeProfiles());
       setActiveIdState(duplicated.id);
     }
   };
 
-  const handleSaveAsMaster = () => {
-    if (profiles.length >= 5) return;
-    const master = createResumeProfile({
-      name: `${activeProfile.name} (Master)`,
-      targetRole: activeProfile.targetRole,
-      content: activeProfile.content,
-    });
-    setProfiles(getResumeProfiles().slice(0, 5));
-    setActiveIdState(master.id);
-  };
-
-  // Delete active profile
+  // Delete profile
   const handleDelete = () => {
-    if (profiles.length <= 1) {
-      alert("You must keep at least one profile.");
-      return;
-    }
-
-    if (
-      window.confirm(
-        `Are you sure you want to delete "${activeProfile.name}"? This action cannot be undone.`
-      )
-    ) {
+    if (profiles.length <= 1) return;
+    if (confirm(`Are you sure you want to delete profile "${activeProfile.name}"?`)) {
       deleteResumeProfile(activeProfile.id);
       const remaining = getResumeProfiles();
       setProfiles(remaining);
@@ -170,17 +218,12 @@ export function ResumeProfileManager({
     }
   };
 
-  // Export to markdown
+  // Export as Markdown
   const handleExport = () => {
     exportProfileAsMarkdown(activeProfile);
   };
 
-  // Print friendly view
-  const handlePrint = () => {
-    window.print();
-  };
-
-  // Copy raw markdown
+  // Copy Markdown to clipboard
   const handleCopyMarkdown = async () => {
     try {
       await navigator.clipboard.writeText(activeProfile.content);
@@ -246,7 +289,9 @@ export function ResumeProfileManager({
               className="rounded-lg border border-line bg-white px-3 py-1.5 text-xs font-medium text-ink"
             >
               {profiles.slice(0, 5).map((profile) => (
-                <option key={profile.id} value={profile.id}>{profile.name}</option>
+                <option key={profile.id} value={profile.id}>
+                  {profile.name}
+                </option>
               ))}
             </select>
 
@@ -262,6 +307,23 @@ export function ResumeProfileManager({
 
           {/* Actions & Export Toolbar */}
           <div className="flex flex-wrap items-center gap-2">
+            {/* Upload CV button */}
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".pdf,.doc,.docx"
+              className="hidden"
+              onChange={handleFileUpload}
+            />
+            <button
+              type="button"
+              disabled={isUploading}
+              onClick={() => fileInputRef.current?.click()}
+              className="rounded-lg bg-sky-soft border border-sky-deep/40 px-3 py-1.5 text-xs font-semibold text-sky-deep transition-colors hover:bg-sky-deep hover:text-white"
+            >
+              {isUploading ? "Uploading & Parsing…" : "📄 Upload & Parse CV"}
+            </button>
+
             <button
               type="button"
               onClick={openEditModal}
@@ -279,14 +341,6 @@ export function ResumeProfileManager({
             >
               Duplicate
             </button>
-            <button
-              type="button"
-              onClick={handleSaveAsMaster}
-              disabled={profiles.length >= 5}
-              className="rounded-lg bg-sky-deep px-3 py-1.5 text-xs font-medium text-white disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              Save as Master Profile
-            </button>
             {profiles.length > 1 && (
               <button
                 type="button"
@@ -303,21 +357,14 @@ export function ResumeProfileManager({
               onClick={handleCopyMarkdown}
               className="rounded-lg border border-line bg-white px-3 py-1.5 text-xs font-medium text-slate transition-colors hover:bg-surface-raised hover:text-ink"
             >
-              {copyFeedback ? "Copied!" : "Copy MD"}
+              {copyFeedback ? "Copied!" : "Copy"}
             </button>
             <button
               type="button"
               onClick={handleExport}
               className="rounded-lg border border-sky-deep/30 bg-sky-soft px-3 py-1.5 text-xs font-medium text-sky-deep transition-colors hover:bg-sky-soft/80"
             >
-              Export .md
-            </button>
-            <button
-              type="button"
-              onClick={handlePrint}
-              className="rounded-lg bg-ink px-3 py-1.5 text-xs font-medium text-white transition-opacity hover:opacity-90"
-            >
-              Print / PDF
+              Export
             </button>
           </div>
         </div>
@@ -330,6 +377,7 @@ export function ResumeProfileManager({
             <span className="rounded-full bg-sky-soft px-2 py-0.5 text-sky-deep">
               Target: {activeProfile.targetRole}
             </span>
+            {isSaving && <span className="text-amber-600 font-medium ml-2">Saving changes…</span>}
           </div>
           <div>Last saved: {formattedDate}</div>
         </div>
@@ -340,35 +388,17 @@ export function ResumeProfileManager({
         <div className="flex items-center gap-1 rounded-xl border border-line bg-white p-1 text-xs shadow-sm">
           <button
             type="button"
-            onClick={() => setViewMode("split")}
-            className={`rounded-lg px-3 py-1 font-medium transition-colors ${
-              viewMode === "split" ? "bg-ink text-white" : "text-slate hover:text-ink"
-            }`}
-          >
-            Split View
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewMode("edit")}
-            className={`rounded-lg px-3 py-1 font-medium transition-colors ${
-              viewMode === "edit" ? "bg-ink text-white" : "text-slate hover:text-ink"
-            }`}
-          >
-            Editor Only
-          </button>
-          <button
-            type="button"
             onClick={() => setViewMode("preview")}
-            className={`rounded-lg px-3 py-1 font-medium transition-colors ${
+            className={`rounded-lg px-4 py-1.5 font-medium transition-colors ${
               viewMode === "preview" ? "bg-ink text-white" : "text-slate hover:text-ink"
             }`}
           >
-            Preview Only
+            Live Document Editor
           </button>
           <button
             type="button"
             onClick={() => setViewMode("tailor")}
-            className={`rounded-lg px-3 py-1 font-medium transition-colors ${
+            className={`rounded-lg px-4 py-1.5 font-medium transition-colors ${
               viewMode === "tailor"
                 ? "bg-sky-deep text-white"
                 : "text-sky-deep hover:bg-sky-soft"
@@ -381,7 +411,7 @@ export function ResumeProfileManager({
         <div className="text-xs text-slate">
           {viewMode === "tailor"
             ? "Interactive ATS keyword alignment & Google XYZ diff engine"
-            : "Edits are stored locally in your browser"}
+            : "Click directly on any text or bullet point on the paper canvas to edit in place"}
         </div>
       </div>
 
@@ -406,49 +436,16 @@ export function ResumeProfileManager({
           />
         </div>
       ) : (
-        <>
+        <div className="space-y-4">
           <PdfExportBar profile={activeProfile} jobTitle={jobTitle || activeProfile.targetRole} />
-          <div
-          className={`grid gap-6 ${
-            viewMode === "split"
-              ? "grid-cols-1 lg:grid-cols-2"
-              : "grid-cols-1"
-          }`}
-        >
-          {/* Editor Column */}
-          {(viewMode === "split" || viewMode === "edit") && (
-            <div className="no-print flex flex-col">
-              <div className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate">
-                Markdown Source
-              </div>
-              <MarkdownEditor
-                value={activeProfile.content}
-                onChange={handleContentChange}
-                isSaving={isSaving}
-              />
-            </div>
-          )}
-
-          {/* Live Preview Column */}
-          {(viewMode === "split" || viewMode === "preview") && (
-            <div className="print-only-container flex flex-col">
-              <div className="no-print mb-2 flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-slate">
-                <span>Live Document Preview</span>
-                <span className="text-[11px] font-normal lowercase text-slate">
-                  Formatted for export &amp; print
-                </span>
-              </div>
-              <div className="min-h-[500px] flex-1 rounded-2xl border border-line bg-white p-6 shadow-sm md:p-8">
-                <PaperResumeCanvas
-                  content={activeProfile.content}
-                  diffEntries={diffEntries}
-                  onChange={handleContentChange}
-                />
-              </div>
-            </div>
-          )}
+          <div className="print-only-container flex justify-center py-4">
+            <PaperResumeCanvas
+              content={activeProfile.content}
+              diffEntries={diffEntries}
+              onChange={handleContentChange}
+            />
           </div>
-        </>
+        </div>
       )}
 
       {/* Modal: Create New Profile */}
@@ -469,32 +466,30 @@ export function ResumeProfileManager({
                   placeholder="e.g. Software Engineer CV"
                   value={newProfileName}
                   onChange={(e) => setNewProfileName(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-line px-3 py-2 text-sm text-ink focus:border-sky-deep focus:outline-none"
+                  className="mt-1 w-full rounded-xl border border-line bg-white px-3 py-2 text-sm text-ink outline-none focus:border-sky-deep"
                 />
               </div>
-
               <div>
-                <label className="block text-xs font-medium text-ink">Target Role</label>
+                <label className="block text-xs font-medium text-ink">Target Role / Sector</label>
                 <input
                   type="text"
-                  placeholder="e.g. Senior Frontend Engineer"
+                  placeholder="e.g. Senior Aerospace Engineer"
                   value={newProfileTargetRole}
                   onChange={(e) => setNewProfileTargetRole(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-line px-3 py-2 text-sm text-ink focus:border-sky-deep focus:outline-none"
+                  className="mt-1 w-full rounded-xl border border-line bg-white px-3 py-2 text-sm text-ink outline-none focus:border-sky-deep"
                 />
               </div>
-
-              <div className="mt-6 flex items-center justify-end gap-3 pt-2">
+              <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setIsCreateOpen(false)}
-                  className="rounded-full border border-line px-4 py-2 text-xs font-medium text-slate hover:bg-surface-raised"
+                  className="rounded-lg px-4 py-2 text-xs font-medium text-slate hover:bg-surface-raised"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="rounded-full bg-sky-deep px-5 py-2 text-xs font-medium text-white transition-opacity hover:opacity-90"
+                  className="rounded-lg bg-sky-deep px-4 py-2 text-xs font-semibold text-white shadow-sm hover:opacity-95"
                 >
                   Create Profile
                 </button>
@@ -509,10 +504,6 @@ export function ResumeProfileManager({
         <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-ink/40 p-4 backdrop-blur-sm">
           <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
             <h3 className="font-display text-xl text-ink">Edit Profile Details</h3>
-            <p className="mt-1 text-xs text-slate">
-              Update the name and target role metadata for this profile.
-            </p>
-
             <form onSubmit={handleEditSubmit} className="mt-4 space-y-4">
               <div>
                 <label className="block text-xs font-medium text-ink">Profile Name</label>
@@ -521,31 +512,29 @@ export function ResumeProfileManager({
                   required
                   value={editProfileName}
                   onChange={(e) => setEditProfileName(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-line px-3 py-2 text-sm text-ink focus:border-sky-deep focus:outline-none"
+                  className="mt-1 w-full rounded-xl border border-line bg-white px-3 py-2 text-sm text-ink outline-none focus:border-sky-deep"
                 />
               </div>
-
               <div>
                 <label className="block text-xs font-medium text-ink">Target Role</label>
                 <input
                   type="text"
                   value={editProfileTargetRole}
                   onChange={(e) => setEditProfileTargetRole(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-line px-3 py-2 text-sm text-ink focus:border-sky-deep focus:outline-none"
+                  className="mt-1 w-full rounded-xl border border-line bg-white px-3 py-2 text-sm text-ink outline-none focus:border-sky-deep"
                 />
               </div>
-
-              <div className="mt-6 flex items-center justify-end gap-3 pt-2">
+              <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setIsEditModalOpen(false)}
-                  className="rounded-full border border-line px-4 py-2 text-xs font-medium text-slate hover:bg-surface-raised"
+                  className="rounded-lg px-4 py-2 text-xs font-medium text-slate hover:bg-surface-raised"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="rounded-full bg-ink px-5 py-2 text-xs font-medium text-white transition-opacity hover:opacity-90"
+                  className="rounded-lg bg-sky-deep px-4 py-2 text-xs font-semibold text-white shadow-sm hover:opacity-95"
                 >
                   Save Changes
                 </button>

@@ -3,6 +3,7 @@
 import { redirect } from "next/navigation";
 import { cookies } from "next/headers";
 import { createClient } from "@/lib/supabase/server";
+import { prisma } from "@/lib/db";
 import { ONBOARDING_COOKIE } from "@/lib/onboarding";
 
 function readNext(formData?: FormData) {
@@ -42,12 +43,19 @@ export async function signup(formData?: FormData) {
   if (!email || password.length < 8) redirect("/signup?error=invalid_credentials");
 
   const supabase = await createClient();
-  const { error } = await supabase.auth.signUp({
+  const { data, error } = await supabase.auth.signUp({
     email,
     password,
     options: { data: { full_name: String(formData?.get("name") ?? "").trim() } },
   });
   if (error) redirect(`/signup?error=${encodeURIComponent(error.message)}`);
+  if (!data.user) redirect("/signup?error=signup_failed");
+
+  await prisma.user.upsert({
+    where: { id: data.user.id },
+    update: {},
+    create: { id: data.user.id, email },
+  });
 
   const next = readNext(formData);
   if (next) {

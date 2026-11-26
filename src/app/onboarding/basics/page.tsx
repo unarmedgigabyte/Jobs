@@ -13,20 +13,26 @@ export default async function BasicsStepPage() {
     <OnboardingShell
       step={3}
       title="A little more about you"
-      description="Helps us write cover letters that actually sound like you."
+      description="Helps us tailor your job feed and cover letters to your professional focus."
     >
       <form action={saveBasicsStep} className="space-y-5">
         <div>
-          <label className={LABEL}>Phone</label>
-          <input name="phone" defaultValue={draft.phone} className={FIELD} />
-        </div>
-        <div>
           <label className={LABEL}>Current headline or title</label>
-          <input name="headline" placeholder="Senior Product Manager" className={FIELD} />
+          <input
+            name="headline"
+            defaultValue={draft.headline}
+            placeholder="e.g. Senior Aerospace Engineer or Full Stack Developer"
+            className={FIELD}
+          />
         </div>
         <div>
           <label className={LABEL}>LinkedIn or portfolio (optional)</label>
-          <input name="linkedin" placeholder="https://" className={FIELD} />
+          <input
+            name="linkedin"
+            defaultValue={draft.linkedin}
+            placeholder="https://linkedin.com/in/username"
+            className={FIELD}
+          />
         </div>
         <button type="submit" className={CTA_FULL}>
           Continue
