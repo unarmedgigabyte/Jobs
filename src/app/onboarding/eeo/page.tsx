@@ -1,24 +1,42 @@
 import { OnboardingShell } from "@/components/onboarding/OnboardingShell";
 import { finishOnboarding } from "@/lib/onboarding-actions";
+import { readOnboardingDraft } from "@/lib/onboarding-service";
 import { LABEL, SELECT_FIELD } from "@/lib/field-styles";
 import { CTA_FULL } from "@/lib/cta-styles";
 
 // Standard voluntary equal-opportunity self-identification questions —
-// the same category every major ATS (Greenhouse, Workday, iCIMS, etc.)
-// asks for compliance reporting. Every field defaults to "Prefer not to
-// say" and answering never affects the application, matching how real
-// EEO self-ID forms are legally required to be framed.
-export default function EeoStepPage() {
+// stored encrypted in an isolated `eeo_responses` table separate from
+// ordinary profile and job-browsing queries.
+export default async function EeoStepPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ error?: string }>;
+}) {
+  const [{ error }, draft] = await Promise.all([searchParams, readOnboardingDraft()]);
+
   return (
     <OnboardingShell
       step={5}
       title="A few last questions"
-      description="Some employers ask for this to meet equal-opportunity reporting requirements. Every question here is voluntary and won't affect your applications."
+      description="Voluntary EEO self-identification is stored encrypted in an isolated store for future autofill and can be cleared anytime."
     >
       <form action={finishOnboarding} className="space-y-5">
+        {error && (
+          <div
+            role="alert"
+            className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800"
+          >
+            <p className="font-semibold">Could not complete onboarding</p>
+            <p className="mt-1">{error}</p>
+            <p className="mt-1 text-rose-700">
+              Your Onboarding Draft has been preserved so you can try again.
+            </p>
+          </div>
+        )}
+
         <div>
           <label className={LABEL}>Gender</label>
-          <select name="gender" className={SELECT_FIELD} defaultValue="">
+          <select name="gender" className={SELECT_FIELD} defaultValue={draft.gender ?? ""}>
             <option value="">Prefer not to say</option>
             <option>Male</option>
             <option>Female</option>
@@ -27,7 +45,11 @@ export default function EeoStepPage() {
         </div>
         <div>
           <label className={LABEL}>Race / ethnicity</label>
-          <select name="raceEthnicity" className={SELECT_FIELD} defaultValue="">
+          <select
+            name="raceEthnicity"
+            className={SELECT_FIELD}
+            defaultValue={draft.raceEthnicity ?? ""}
+          >
             <option value="">Prefer not to say</option>
             <option>American Indian or Alaska Native</option>
             <option>Asian</option>
@@ -40,7 +62,11 @@ export default function EeoStepPage() {
         </div>
         <div>
           <label className={LABEL}>Veteran status</label>
-          <select name="veteranStatus" className={SELECT_FIELD} defaultValue="">
+          <select
+            name="veteranStatus"
+            className={SELECT_FIELD}
+            defaultValue={draft.veteranStatus ?? ""}
+          >
             <option value="">Prefer not to say</option>
             <option>I am not a veteran</option>
             <option>I am a veteran</option>
@@ -49,7 +75,11 @@ export default function EeoStepPage() {
         </div>
         <div>
           <label className={LABEL}>Disability status</label>
-          <select name="disabilityStatus" className={SELECT_FIELD} defaultValue="">
+          <select
+            name="disabilityStatus"
+            className={SELECT_FIELD}
+            defaultValue={draft.disabilityStatus ?? ""}
+          >
             <option value="">Prefer not to say</option>
             <option>Yes, I have a disability</option>
             <option>No, I do not have a disability</option>

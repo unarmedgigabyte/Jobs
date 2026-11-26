@@ -1,0 +1,236 @@
+import { createClient } from "@/lib/supabase/server";
+import type { SupabaseLikeClient } from "@/lib/supabase/client-like";
+import type { Json } from "@/lib/db-types";
+import { decryptFieldOrEmpty, encryptField } from "@/lib/encryption";
+import {
+  normalizeCountryCodeList,
+  normalizeNullableIsoCode,
+} from "@/lib/onboarding";
+
+export class ProfileAuthError extends Error {
+  constructor(message = "Authentication required to manage Candidate Profile.") {
+    super(message);
+    this.name = "ProfileAuthError";
+  }
+}
+
+export class ProfilePersistenceError extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "ProfilePersistenceError";
+  }
+}
+
+export interface ProfileServiceDeps {
+  supabase?: SupabaseLikeClient;
+}
+
+export interface DecryptedCandidateProfile {
+  fullName: string;
+  address: string;
+  city: string;
+  region: string;
+  country: string;
+  phone: string;
+  headline: string;
+  linkedin: string;
+  primaryCitizenship: string;
+  secondaryCitizenship: string;
+  applyScope: "specific" | "worldwide";
+  applyCountries: string[];
+  hideRestrictedCitizenshipJobs: boolean;
+  employmentTypes: string[];
+}
+
+export interface DecryptedEeoResponse {
+  gender: string;
+  raceEthnicity: string;
+  veteranStatus: string;
+  disabilityStatus: string;
+}
+
+export interface CandidateProfileAndEeoView {
+  profile: DecryptedCandidateProfile;
+  eeo: DecryptedEeoResponse;
+}
+
+async function resolveSupabase(deps: ProfileServiceDeps): Promise<SupabaseLikeClient> {
+  if (deps.supabase) return deps.supabase;
+  return (await createClient()) as unknown as SupabaseLikeClient;
+}
+
+function encryptOrNull(value: string): Json | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  return encryptField(trimmed) as unknown as Json;
+}
+
+export async function loadCandidateProfileAndEeo(
+  deps: ProfileServiceDeps = {}
+): Promise<CandidateProfileAndEeoView | null> {
+  const supabase = await resolveSupabase(deps);
+  const {
+    data: { user },
+    error: authError,
+  } = await supabase.auth.getUser();
+
+  if (authError || !user) return null;
+
+  const [profileRes, eeoRes] = await Promise.all([
+    supabase.from("profiles").select("*").eq("user_id", user.id).maybeSingle(),
+    supabase.from("eeo_responses").select("*").eq("user_id", user.id).maybeSingle(),
+  ]);
+
+  if (profileRes.error) {
+    throw new ProfilePersistenceError(
+      `Failed to load Candidate Profile: ${profileRes.error.message}`,
+      { cause: profileRes.error }
+    );
+  }
+  if (eeoRes.error) {
+    throw new ProfilePersistenceError(
+      `Failed to load EEO Response: ${eeoRes.error.message}`,
+      { cause: eeoRes.error }
+    );
+  }
+
+  const profileRow = profileRes.data;
+  const eeoRow = eeoRes.data;
+
+  return {
+    profile: {
+      fullName: profileRow?.full_name ?? "",
+      address: decryptFieldOrEmpty(profileRow?.address_encrypted),
+      city: profileRow?.city ?? "",
+      region: profileRow?.region ?? "",
+      country: profileRow?.country ?? "",
+      phone: decryptFieldOrEmpty(profileRow?.phone_encrypted),
+      headline: profileRow?.headline ?? "",
+      linkedin: profileRow?.linkedin ?? "",
+      primaryCitizenship: profileRow?.primary_citizenship ?? "MX",
+      secondaryCitizenship: profileRow?.secondary_citizenship ?? "",
+      applyScope: profileRow?.apply_scope === "worldwide" ? "worldwide" : "specific",
+      applyCountries:
+        profileRow?.apply_countries && profileRow.apply_countries.length > 0
+          ? profileRow.apply_countries
+          : ["MX"],
+      hideRestrictedCitizenshipJobs: Boolean(profileRow?.hide_restricted_citizenship_jobs),
+      employmentTypes: profileRow?.employment_types ?? [],
+    },
+    eeo: {
+      gender: decryptFieldOrEmpty(eeoRow?.gender_encrypted),
+      raceEthnicity: decryptFieldOrEmpty(eeoRow?.race_ethnicity_encrypted),
+      veteranStatus: decryptFieldOrEmpty(eeoRow?.veteran_status_encrypted),
+      disabilityStatus: decryptFieldOrEmpty(eeoRow?.disability_status_encrypted),
+    },
+  };
+}
+
+export async function updateCandidateProfile(
+  formData: FormData,
+  deps: ProfileServiceDeps = {}
+): Promise<void> {
+  const supabase = await resolveSupabase(deps);
+  const {
+    data: { user },
+    error: authError,
+  } = await supabase.auth.getUser();
+
+  if (authError || !user) {
+    throw new ProfileAuthError();
+  }
+
+  const address = String(formData.get("address") ?? "");
+  const phone = String(formData.get("phone") ?? "");
+  const gender = String(formData.get("gender") ?? "");
+  const raceEthnicity = String(formData.get("raceEthnicity") ?? "");
+  const veteranStatus = String(formData.get("veteranStatus") ?? "");
+  const disabilityStatus = String(formData.get("disabilityStatus") ?? "");
+
+  // Encrypt all non-empty sensitive fields up front so EncryptionConfigError fails loudly
+  // before any partial database writes occur. Blank fields write explicit NULL.
+  const phoneEncrypted = encryptOrNull(phone);
+  const addressEncrypted = encryptOrNull(address);
+  const genderEncrypted = encryptOrNull(gender);
+  const raceEthnicityEncrypted = encryptOrNull(raceEthnicity);
+  const veteranStatusEncrypted = encryptOrNull(veteranStatus);
+  const disabilityStatusEncrypted = encryptOrNull(disabilityStatus);
+
+  // 1. Ensure public.users row exists
+  const { error: userError } = await supabase.from("users").upsert(
+    {
+      id: user.id,
+      email: user.email ?? "",
+    },
+    { onConflict: "id" }
+  );
+  if (userError) {
+    throw new ProfilePersistenceError(
+      `Failed to synchronize user account: ${userError.message}`,
+      { cause: userError }
+    );
+  }
+
+  // Support both new `primaryCitizenship` and legacy `citizenshipStatus` field names
+  const rawPrimaryCitizenship = formData.has("primaryCitizenship")
+    ? String(formData.get("primaryCitizenship") ?? "")
+    : String(formData.get("citizenshipStatus") ?? "");
+  const rawSecondaryCitizenship = String(formData.get("secondaryCitizenship") ?? "");
+  const rawApplyScope = String(formData.get("applyScope") ?? "specific").trim();
+  const applyCountries = normalizeCountryCodeList(
+    String(formData.get("applyCountries") ?? "MX"),
+    ["MX"]
+  );
+  const employmentTypes = formData
+    .getAll("employmentTypes")
+    .map((v) => String(v).trim())
+    .filter(Boolean);
+
+  // 2. Upsert Candidate Profile
+  const { error: profileError } = await supabase.from("profiles").upsert(
+    {
+      user_id: user.id,
+      full_name: String(formData.get("fullName") ?? "").trim() || null,
+      city: String(formData.get("city") ?? "").trim() || null,
+      region: String(formData.get("region") ?? "").trim() || null,
+      country: String(formData.get("country") ?? "").trim() || null,
+      headline: String(formData.get("headline") ?? "").trim() || null,
+      linkedin: String(formData.get("linkedin") ?? "").trim() || null,
+      primary_citizenship: normalizeNullableIsoCode(rawPrimaryCitizenship),
+      secondary_citizenship: normalizeNullableIsoCode(rawSecondaryCitizenship),
+      apply_scope: rawApplyScope === "worldwide" ? "worldwide" : "specific",
+      apply_countries: applyCountries,
+      hide_restricted_citizenship_jobs: formData.get("hideRestrictedCitizenshipJobs") === "on",
+      employment_types: employmentTypes,
+      phone_encrypted: phoneEncrypted,
+      address_encrypted: addressEncrypted,
+    },
+    { onConflict: "user_id" }
+  );
+
+  if (profileError) {
+    throw new ProfilePersistenceError(
+      `Failed to update Candidate Profile: ${profileError.message}`,
+      { cause: profileError }
+    );
+  }
+
+  // 3. Upsert isolated EEO Response
+  const { error: eeoError } = await supabase.from("eeo_responses").upsert(
+    {
+      user_id: user.id,
+      gender_encrypted: genderEncrypted,
+      race_ethnicity_encrypted: raceEthnicityEncrypted,
+      veteran_status_encrypted: veteranStatusEncrypted,
+      disability_status_encrypted: disabilityStatusEncrypted,
+    },
+    { onConflict: "user_id" }
+  );
+
+  if (eeoError) {
+    throw new ProfilePersistenceError(
+      `Failed to update EEO Response: ${eeoError.message}`,
+      { cause: eeoError }
+    );
+  }
+}

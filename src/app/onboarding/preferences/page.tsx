@@ -1,7 +1,7 @@
-"use client";
-
 import { OnboardingShell } from "@/components/onboarding/OnboardingShell";
 import { savePreferencesStep } from "@/lib/onboarding-actions";
+import { readOnboardingDraft } from "@/lib/onboarding-service";
+import { normalizeCountryCodeList } from "@/lib/onboarding";
 import { CountrySelect } from "@/components/onboarding/CountrySelect";
 import { CountryMultiSelect } from "@/components/onboarding/CountryMultiSelect";
 import { LABEL } from "@/lib/field-styles";
@@ -9,14 +9,34 @@ import { CTA_FULL } from "@/lib/cta-styles";
 
 const EMPLOYMENT_TYPES = ["Full-time", "Part-time", "Contract", "Internship"];
 
-export default function PreferencesStepPage() {
+export default async function PreferencesStepPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ error?: string }>;
+}) {
+  const [{ error }, draft] = await Promise.all([searchParams, readOnboardingDraft()]);
+  const selectedTypes =
+    draft.employmentTypes && draft.employmentTypes.length > 0
+      ? draft.employmentTypes
+      : ["Full-time"];
+  const initialCountries = normalizeCountryCodeList(draft.applyCountries, ["MX"]);
+
   return (
     <OnboardingShell
       step={4}
       title="What kind of roles are you after?"
-      description="This shapes what shows up in your feed — you can change it anytime."
+      description="Set your Citizenship and Apply Scope — you can change them anytime in your Candidate Profile."
     >
       <form action={savePreferencesStep} className="space-y-6">
+        {error && (
+          <div
+            role="alert"
+            className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800"
+          >
+            {error}
+          </div>
+        )}
+
         <div>
           <label className={LABEL}>Employment type</label>
           <div className="flex flex-wrap gap-2">
@@ -29,7 +49,7 @@ export default function PreferencesStepPage() {
                   type="checkbox"
                   name="employmentTypes"
                   value={type}
-                  defaultChecked={type === "Full-time"}
+                  defaultChecked={selectedTypes.includes(type)}
                   className="accent-sky"
                 />
                 {type}
@@ -43,30 +63,30 @@ export default function PreferencesStepPage() {
             id="primaryCitizenship"
             name="primaryCitizenship"
             label="Primary citizenship"
-            defaultValue="MX"
+            defaultValue={draft.primaryCitizenship || "MX"}
           />
           <CountrySelect
             id="secondaryCitizenship"
             name="secondaryCitizenship"
             label="Secondary citizenship (optional)"
-            defaultValue=""
+            defaultValue={draft.secondaryCitizenship || ""}
             placeholder="None"
             allowEmpty
           />
         </div>
 
-        {/* Target application countries with flags and letter search (e.g. typing M suggests Mexico, Morocco...) */}
         <CountryMultiSelect
           name="applyCountries"
-          label="Target application countries"
-          initialCountries={["MX"]}
+          label="Apply Scope (target countries)"
+          initialCountries={initialCountries}
         />
 
-        <label className="flex items-start gap-3 text-sm text-ink cursor-pointer">
+        <label className="flex cursor-pointer items-start gap-3 text-sm text-ink">
           <input
             type="checkbox"
             name="hideRestrictedCitizenshipJobs"
-            className="mt-1 accent-sky rounded"
+            defaultChecked={Boolean(draft.hideRestrictedCitizenshipJobs)}
+            className="mt-1 rounded accent-sky"
           />
           <span>Hide roles that require citizenship or work authorization I do not hold</span>
         </label>
