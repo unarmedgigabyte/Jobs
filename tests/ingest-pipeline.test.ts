@@ -721,7 +721,9 @@ test("POST /api/jobs/sync enforces auth (405 GET, 401 anon/bad bearer) and runs 
   const cronBody = await cronRes.json();
   assert.equal(cronBody.success, true);
   assert.equal(cronBody.upserted, 1);
-  assert.deepEqual(cronBody.adaptersRun, ["open-jobs"]);
+  // Layer 2 feeds are also registered by default (#32); unconfigured Layer 3 adapters are skipped.
+  assert.ok(cronBody.adaptersRun.includes("open-jobs"));
+  assert.ok(!cronBody.adaptersRun.includes("adzuna-mx"));
 
   // Signed-in user session (manual Sync Now) -> 200 and updates last_seen_at without duplicating row
   const later = new Date("2026-11-26T16:00:00.000Z");

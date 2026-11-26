@@ -5,6 +5,8 @@ import { createWorkdayAdapter, type WorkdayAdapterConfig } from "./adapters/work
 import { createGreenhouseAdapter, type GreenhouseAdapterConfig } from "./adapters/greenhouse";
 import { createLeverAdapter, type LeverAdapterConfig } from "./adapters/lever";
 import { createSuccessFactorsAdapter, type SuccessFactorsAdapterConfig } from "./adapters/successfactors";
+import { createLayer2Adapters } from "./adapters/latam-feeds";
+import { createLayer3Adapters } from "./adapters/mx-aggregators";
 
 export {
   createOpenJobsAdapter,
@@ -172,6 +174,13 @@ export class AdapterRegistry {
 // Downstream Layers 2 & 3 (#32) and Layer 4 Company Watchlist (#33) register cleanly here.
 export const defaultRegistry = new AdapterRegistry();
 defaultRegistry.register(openJobsAdapter);
+
+// --- BEGIN Layers 2 & 3 (#32) ---
+// Layer 2 zero-auth feeds are always on; Layer 3 aggregators self-disable without API keys.
+for (const adapter of [...createLayer2Adapters(), ...createLayer3Adapters()]) {
+  defaultRegistry.register(adapter);
+}
+// --- END Layers 2 & 3 (#32) ---
 
 // Export convenience functions referencing default registry
 export const registerAdapter = (adapter: JobAdapter) => defaultRegistry.register(adapter);
