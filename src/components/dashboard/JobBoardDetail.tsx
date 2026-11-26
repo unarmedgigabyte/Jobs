@@ -13,6 +13,7 @@ import {
   setActiveProfileId,
 } from "@/lib/resume-storage";
 import { computeMultidimensionalMatchScore } from "@/lib/scoring";
+import { sanitizeJobDescription } from "@/lib/job-description";
 
 export function JobBoardDetail({ job, onBack }: { job: JobPosting; onBack: () => void }) {
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -50,6 +51,7 @@ export function JobBoardDetail({ job, onBack }: { job: JobPosting; onBack: () =>
   };
 
   const isClosed = job.status === "closed";
+  const cleanDescription = sanitizeJobDescription(job.description);
 
   return (
     <>
@@ -83,18 +85,40 @@ export function JobBoardDetail({ job, onBack }: { job: JobPosting; onBack: () =>
         <div className="mt-6 flex items-start gap-4">
           <CompanyBadge company={job.company} />
           <div className="min-w-0 flex-1">
-            <h2 className={`font-display text-2xl ${isClosed ? "text-slate line-through" : "text-ink"}`}>
-              {job.title}
-            </h2>
-            <p className="mt-1 text-sm text-slate">{job.company} · {job.location}</p>
-            <p className="mt-1 text-xs text-slate">Posted {job.postedAt}</p>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className={`font-display text-2xl ${isClosed ? "text-slate line-through" : "text-ink"}`}>
+                {job.title}
+              </h2>
+              {isClosed && (
+                <span className="rounded-full bg-slate/15 px-2.5 py-0.5 text-xs font-semibold text-slate">
+                  [Closed / Expired]
+                </span>
+              )}
+              {job.itarRestricted && (
+                <span className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-2xs font-semibold uppercase tracking-wider text-amber-900">
+                  ITAR / US Person Required
+                </span>
+              )}
+            </div>
+            <p className="mt-1 text-sm text-slate">
+              {job.company} · {job.location}
+              {(job.hub || job.cluster) && (
+                <span className="ml-1.5 font-semibold text-sky-deep">
+                  ({job.hub || job.cluster} Hub)
+                </span>
+              )}
+              {job.remote ? " · Remote" : ""}
+            </p>
+            <p className="mt-1 text-xs text-slate">
+              via {job.source} · posted {job.postedAt}
+            </p>
           </div>
           <MatchDial score={displayScore} />
         </div>
         <div className="mt-8 border-t border-line pt-6">
           <h3 className="text-xs font-medium uppercase tracking-wide text-slate">Full description</h3>
           <div className="prose prose-sm mt-3 max-w-none whitespace-pre-line leading-relaxed text-ink">
-            {job.description || "No description was captured for this listing."}
+            {cleanDescription || "No description was captured for this listing."}
           </div>
         </div>
       </section>
@@ -114,39 +138,6 @@ export function JobBoardDetail({ job, onBack }: { job: JobPosting; onBack: () =>
             </Link>
           </div>
         )}
-
-        <div className="flex items-start gap-4">
-          <CompanyBadge company={job.company} />
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className={`font-display text-2xl ${isClosed ? "text-slate line-through" : "text-ink"}`}>
-                {job.title}
-              </h2>
-              {isClosed && (
-                <span className="rounded-full bg-slate/15 px-2.5 py-0.5 text-xs font-semibold text-slate">
-                  [Closed / Expired]
-                </span>
-              )}
-              {job.itarRestricted && (
-                <span className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-2xs font-semibold uppercase tracking-wider text-amber-900">
-                  ITAR / US Person Required
-                </span>
-              )}
-            </div>
-
-            <p className="mt-1 text-sm text-slate">
-              {job.company} · {job.location}
-              {job.cluster && (
-                <span className="ml-1.5 font-semibold text-sky-deep">({job.cluster} Cluster)</span>
-              )}
-              {job.remote ? " · Remote" : ""}
-            </p>
-            <p className="mt-1 text-xs text-slate">
-              via {job.source} · posted {job.postedAt}
-            </p>
-          </div>
-          <MatchDial score={displayScore} />
-        </div>
 
         {/* Profile Target Selector */}
         {profiles.length > 0 && (
