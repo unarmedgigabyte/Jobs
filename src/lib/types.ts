@@ -40,7 +40,11 @@ export type JobPosting = {
   description?: string;
   /** The real listing on the company's own site/board. */
   url?: string;
-  /** Aerospace or industry regional cluster (e.g., Querétaro, Chihuahua, Mexicali). */
+  /** Regional hub identifier (e.g., cdmx, monterrey, guadalajara, queretaro, remote_mx). */
+  hub?: string;
+  /** Workplace arrangement from canonical job_postings schema. */
+  workplaceType?: "remote" | "hybrid" | "onsite";
+  /** Legacy alias for regional hub (kept for backward compatibility). */
   cluster?: string;
   /** Industry sector slug (e.g. aerospace, automotive, software). */
   sector?: string;

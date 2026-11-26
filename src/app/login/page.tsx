@@ -1,17 +1,30 @@
 import { login, loginWithGoogle } from "@/lib/auth-actions";
 import { AuthCard } from "@/components/marketing/AuthCard";
+import { formatAuthErrorMessage, sanitizeNextPath } from "@/lib/redirect-next";
 
-export default function LoginPage() {
+export default async function LoginPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ next?: string; error?: string }>;
+}) {
+  const { next, error } = await searchParams;
+  const safeNext = sanitizeNextPath(next);
+  const errorMessage = formatAuthErrorMessage(error);
+  const signupHref = safeNext
+    ? `/signup?next=${encodeURIComponent(safeNext)}`
+    : "/signup";
+
   return (
     <AuthCard
       heading="Welcome back"
       subheading="Sign in to continue your job search."
+      error={errorMessage}
       footerText="Don't have an account?"
       footerLinkText="Sign up"
-      footerHref="/signup"
+      footerHref={signupHref}
     >
       <form action={login} className="space-y-3">
-        <input type="hidden" name="next" value="/dashboard" />
+        <input type="hidden" name="next" value={safeNext ?? "/dashboard"} />
         <input
           type="email"
           name="email"
@@ -34,7 +47,11 @@ export default function LoginPage() {
         </button>
       </form>
       <form action={loginWithGoogle} className="mt-3">
-        <button type="submit" className="w-full rounded-full border border-ink/15 px-6 py-3 text-sm font-semibold text-ink hover:bg-surface">
+        {safeNext && <input type="hidden" name="next" value={safeNext} />}
+        <button
+          type="submit"
+          className="w-full rounded-full border border-ink/15 px-6 py-3 text-sm font-semibold text-ink hover:bg-surface"
+        >
           Continue with Google
         </button>
       </form>

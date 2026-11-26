@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 export function AuthCard({
   heading,
   subheading,
+  error,
   children,
   footerText,
   footerLinkText,
@@ -14,6 +15,7 @@ export function AuthCard({
 }: {
   heading: string;
   subheading?: string;
+  error?: string | null;
   children: ReactNode;
   footerText: string;
   footerLinkText: string;
@@ -28,7 +30,16 @@ export function AuthCard({
         <h1 className="mt-6 font-display text-3xl text-ink">{heading}</h1>
         {subheading && <p className="mt-2 text-sm text-slate">{subheading}</p>}
 
-        <div className="mt-8">{children}</div>
+        {error && (
+          <div
+            role="alert"
+            className="mt-5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+          >
+            {error}
+          </div>
+        )}
+
+        <div className="mt-6">{children}</div>
 
         <p className="mt-6 text-center text-sm text-slate">
           {footerText}{" "}

@@ -5,7 +5,13 @@ import { logout } from "@/lib/auth-actions";
 import { useLLMSettings } from "@/lib/llm/storage";
 import { LLMSettingsModal } from "@/components/llm/LLMSettingsModal";
 
-export function TopBar() {
+export function TopBar({
+  userInitial,
+  userName,
+}: {
+  userInitial: string;
+  userName?: string | null;
+}) {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const { settings, isHydrated } = useLLMSettings();
 
@@ -74,9 +80,10 @@ export function TopBar() {
 
           <div
             className="flex h-8 w-8 items-center justify-center rounded-full bg-sky text-sm font-medium text-ink shadow-sm"
-            aria-hidden
+            title={userName ?? undefined}
+            aria-label={userName ? `Signed in as ${userName}` : "User profile"}
           >
-            M
+            {userInitial}
           </div>
         </div>
       </div>
