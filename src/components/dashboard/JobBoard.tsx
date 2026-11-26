@@ -1,123 +1,206 @@
 "use client";
 
 import { useState, useMemo, useEffect } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { JobBoardCard } from "./JobBoardCard";
 import { JobBoardDetail } from "./JobBoardDetail";
 import { WindLines } from "./WindLines";
-import type { JobPosting, ResumeProfile } from "@/lib/types";
-import { getSectors, getSectorById, detectCluster } from "@/lib/sectors";
-import { getResumeProfiles, getActiveProfileId, downloadBackupArchive, importBackupArchive } from "@/lib/resume-storage";
-import { computeMultidimensionalMatchScore } from "@/lib/scoring";
+import type { CloudResumeProfile, JobPosting } from "@/lib/types";
+import { getEnabledSectors, getMexicoHubs, getSectorById } from "@/lib/sectors";
+import {
+  fetchResumeProfiles,
+  setActiveCloudResumeProfile,
+  type ResumeProfilesPayload,
+} from "@/lib/resume-profiles-client";
+import {
+  filterAndScoreDashboardJobs,
+  type CandidateDashboardContext,
+} from "@/lib/dashboard-jobs";
 
-export function JobBoard({ jobs }: { jobs: JobPosting[] }) {
+interface JobBoardProps {
+  jobs: JobPosting[];
+  profiles?: CloudResumeProfile[];
+  activeProfile?: CloudResumeProfile | null;
+  candidate?: CandidateDashboardContext | null;
+  onSelectActiveProfile?: (profileId: string) => void | Promise<void>;
+  onProfilesUpdated?: (payload: ResumeProfilesPayload) => void;
+  onSelectionChange?: (hasSelectedJob: boolean) => void;
+}
+
+export function JobBoard({
+  jobs,
+  profiles: propProfiles,
+  activeProfile: propActiveProfile,
+  candidate = null,
+  onSelectActiveProfile,
+  onProfilesUpdated,
+  onSelectionChange,
+}: JobBoardProps) {
+  const router = useRouter();
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [activeSector, setActiveSector] = useState<string>("aerospace");
-  const [activeCluster, setActiveCluster] = useState<string>("all");
+  const [activeSector, setActiveSector] = useState<string>("all");
+  const [activeHub, setActiveHub] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [filterItarOnly, setFilterItarOnly] = useState<boolean>(false);
   const [filterActiveOnly, setFilterActiveOnly] = useState<boolean>(false);
-  const [activeProfile, setActiveProfile] = useState<ResumeProfile | null>(null);
-  const [isBackupModalOpen, setIsBackupModalOpen] = useState<boolean>(false);
-  const [importStatus, setImportStatus] = useState<string | null>(null);
+  const [localProfiles, setLocalProfiles] = useState<CloudResumeProfile[]>(propProfiles ?? []);
+  const [localActiveProfileId, setLocalActiveProfileId] = useState<string | null>(
+    propActiveProfile?.id ?? null
+  );
   const [sortByMatch, setSortByMatch] = useState<boolean>(false);
+  const [isSyncing, setIsSyncing] = useState<boolean>(false);
+  const [syncFeedback, setSyncFeedback] = useState<{
+    kind: "success" | "error";
+    message: string;
+  } | null>(null);
 
-  const sectors = getSectors();
-  const currentSectorDef = getSectorById(activeSector) || sectors[0];
+  const enabledSectors = getEnabledSectors();
+  const mexicoHubs = getMexicoHubs();
+  const activeSectorLabel =
+    activeSector === "all"
+      ? "All Sectors"
+      : getSectorById(activeSector)?.name ?? activeSector;
 
+  // Fallback cloud fetch only when JobBoard is mounted without parent-managed profiles
   useEffect(() => {
-    const profiles = getResumeProfiles();
-    const activeId = getActiveProfileId();
-    const found = profiles.find((p) => p.id === activeId) || profiles[0] || null;
-    setActiveProfile(found);
-  }, []);
-
-  // Compute live match score for all jobs against active CV
-  const scoredJobs = useMemo(() => {
-    return jobs.map((job) => {
-      const cluster = job.cluster || detectCluster(job.location, job.sector || activeSector);
-      if (!activeProfile) {
-        return { ...job, cluster };
-      }
-      const breakdown = computeMultidimensionalMatchScore(activeProfile, job);
-      return {
-        ...job,
-        cluster,
-        matchScore: breakdown.overall,
-        multidimensionalScore: breakdown,
-      };
-    });
-  }, [jobs, activeProfile, activeSector]);
-
-  // Filter jobs by sector, cluster, search query, itar, and active status
-  const filteredJobs = useMemo(() => {
-    return scoredJobs.filter((job) => {
-      // Sector filter
-      if (job.sector && job.sector.toLowerCase() !== activeSector.toLowerCase()) {
-        return false;
-      }
-
-      // Cluster filter
-      if (activeCluster !== "all") {
-        const clusterDef = currentSectorDef.clusters.find((c) => c.id === activeCluster);
-        if (clusterDef) {
-          const jobCluster = (job.cluster || "").toLowerCase();
-          const targetCluster = clusterDef.name.toLowerCase();
-          if (!jobCluster.includes(targetCluster) && !targetCluster.includes(jobCluster)) {
-            const textToScan = `${job.location} ${job.title} ${job.description || ""}`.toLowerCase();
-            const hasKeyword = clusterDef.keywords?.some((kw) => textToScan.includes(kw.toLowerCase()));
-            if (!hasKeyword) return false;
-          }
-        }
-      }
-
-      // ITAR restriction filter
-      if (filterItarOnly && !job.itarRestricted) {
-        return false;
-      }
-
-      // Active status filter
-      if (filterActiveOnly && job.status === "closed") {
-        return false;
-      }
-
-      // Search Query
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
-        const matchesQuery =
-          job.title.toLowerCase().includes(q) ||
-          job.company.toLowerCase().includes(q) ||
-          job.location.toLowerCase().includes(q) ||
-          (job.description && job.description.toLowerCase().includes(q));
-        if (!matchesQuery) return false;
-      }
-
-      return true;
-    }).sort((a, b) => {
-      if (sortByMatch) {
-        return b.matchScore - a.matchScore;
-      }
-      return 0; // maintain default date order
-    });
-  }, [scoredJobs, activeSector, activeCluster, currentSectorDef, filterItarOnly, filterActiveOnly, searchQuery, sortByMatch]);
-
-  const selected = scoredJobs.find((job) => job.id === selectedId) ?? null;
-
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-      const content = ev.target?.result as string;
-      const res = importBackupArchive(content);
-      if (res.success) {
-        setImportStatus(`Successfully restored ${res.profileCount} profiles & ${res.applicationCount} applications!`);
-        const profiles = getResumeProfiles();
-        setActiveProfile(profiles[0] || null);
-      } else {
-        setImportStatus(`Error: ${res.error}`);
-      }
+    if (propProfiles !== undefined) return;
+    let cancelled = false;
+    fetchResumeProfiles()
+      .then((payload) => {
+        if (cancelled) return;
+        setLocalProfiles(payload.profiles);
+        setLocalActiveProfileId(payload.activeProfileId);
+      })
+      .catch(() => {
+        // Ignore if unauthenticated or offline
+      });
+    return () => {
+      cancelled = true;
     };
-    reader.readAsText(file);
+  }, [propProfiles]);
+
+  const profiles = propProfiles ?? localProfiles;
+  const activeProfile =
+    propActiveProfile !== undefined
+      ? propActiveProfile
+      : profiles.find((p) => p.id === localActiveProfileId) ??
+        profiles.find((p) => p.isActive) ??
+        profiles[0] ??
+        null;
+
+  const handleSelectActiveProfile = async (profileId: string) => {
+    if (onSelectActiveProfile) {
+      await onSelectActiveProfile(profileId);
+      return;
+    }
+    setLocalActiveProfileId(profileId);
+    const payload = await setActiveCloudResumeProfile(profileId);
+    setLocalProfiles(payload.profiles);
+    setLocalActiveProfileId(payload.activeProfileId);
+  };
+
+  const handleProfilesUpdated = (payload: ResumeProfilesPayload) => {
+    if (onProfilesUpdated) {
+      onProfilesUpdated(payload);
+      return;
+    }
+    setLocalProfiles(payload.profiles);
+    setLocalActiveProfileId(payload.activeProfileId);
+  };
+
+  const handleSyncNow = async () => {
+    if (isSyncing) return;
+    setIsSyncing(true);
+    setSyncFeedback(null);
+    try {
+      const response = await fetch("/api/jobs/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sector: activeSector !== "all" ? activeSector : undefined,
+        }),
+      });
+      const payload = (await response.json().catch(() => null)) as {
+        success?: boolean;
+        upserted?: number;
+        total?: number;
+        removedClosed?: number;
+        staleClosed?: number;
+        error?: string;
+      } | null;
+
+      if (!response.ok || !payload?.success) {
+        throw new Error(payload?.error || `Sync failed (HTTP ${response.status})`);
+      }
+
+      const upserted = payload.upserted ?? payload.total ?? 0;
+      const closed = (payload.removedClosed ?? 0) + (payload.staleClosed ?? 0);
+      setSyncFeedback({
+        kind: "success",
+        message:
+          closed > 0
+            ? `Synced ${upserted} Job Postings (${closed} closed).`
+            : `Synced ${upserted} Job Postings.`,
+      });
+      router.refresh();
+    } catch (err) {
+      setSyncFeedback({
+        kind: "error",
+        message: err instanceof Error ? err.message : "Failed to sync Job Postings.",
+      });
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  // Compute live 4-axis Match Score & apply strict Sector, unified Hub, Citizenship/ITAR, and Apply Scope filters
+  const filteredJobs = useMemo(
+    () =>
+      filterAndScoreDashboardJobs(jobs, {
+        activeSector,
+        activeHub,
+        searchQuery,
+        filterItarOnly,
+        filterActiveOnly,
+        sortByMatch,
+        activeProfile,
+        candidate,
+      }),
+    [
+      jobs,
+      activeSector,
+      activeHub,
+      searchQuery,
+      filterItarOnly,
+      filterActiveOnly,
+      sortByMatch,
+      activeProfile,
+      candidate,
+    ]
+  );
+
+  // Also keep selected Job Posting dynamically scored against the current Active Resume
+  const selected = useMemo(() => {
+    if (!selectedId) return null;
+    const inFiltered = filteredJobs.find((job) => job.id === selectedId);
+    if (inFiltered) return inFiltered;
+    const raw = jobs.find((job) => job.id === selectedId);
+    if (!raw) return null;
+    const rescored = filterAndScoreDashboardJobs([raw], {
+      activeSector: "all",
+      activeHub: "all",
+      activeProfile,
+      candidate: candidate
+        ? { ...candidate, hideRestrictedCitizenshipJobs: false, applyScope: "worldwide" }
+        : null,
+    });
+    return rescored[0] ?? raw;
+  }, [selectedId, filteredJobs, jobs, activeProfile, candidate]);
+
+  const selectJob = (id: string | null) => {
+    setSelectedId(id);
+    onSelectionChange?.(Boolean(id));
   };
 
   return (
@@ -125,26 +208,51 @@ export function JobBoard({ jobs }: { jobs: JobPosting[] }) {
       {/* Top Header & Mode Bar */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <h1 className="font-display text-2xl text-ink">Aerospace &amp; Tech Job Board</h1>
+          <h1 className="font-display text-2xl text-ink">Job Feed</h1>
           <p className="text-xs text-slate mt-1">
-            Zero-cost, direct ATS ingestion from major employers across Mexico.
-            {activeProfile && (
+            Live Match Scores computed against your cloud Active Resume.
+            {activeProfile ? (
               <span className="ml-1 font-medium text-sky-deep">
                 Scoring against: <strong>{activeProfile.name}</strong>
               </span>
+            ) : (
+              <span className="ml-1 text-slate">
+                No Active Resume yet —{" "}
+                <Link href="/cv-customizer" className="text-sky-deep underline">
+                  create one
+                </Link>
+                .
+              </span>
             )}
           </p>
+          {syncFeedback && (
+            <p
+              role="status"
+              className={`mt-1.5 text-xs font-medium ${
+                syncFeedback.kind === "error" ? "text-red-600" : "text-emerald-700"
+              }`}
+            >
+              {syncFeedback.message}
+            </p>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={() => setIsBackupModalOpen(true)}
-            className="rounded-full border border-line bg-white px-3.5 py-1.5 text-xs font-semibold text-slate shadow-2xs transition-colors hover:bg-surface hover:text-ink flex items-center gap-1.5"
-            title="1-Click JSON Backup & Restore for complete data portability"
+            type="button"
+            onClick={handleSyncNow}
+            disabled={isSyncing}
+            className="rounded-full border border-line bg-white px-3.5 py-1.5 text-xs font-semibold text-sky-deep shadow-2xs transition-colors hover:bg-sky-soft disabled:opacity-60 flex items-center gap-1.5"
           >
-            <span>📦</span>
-            <span>Backup / Restore</span>
+            {isSyncing ? "Syncing..." : "Sync Now"}
           </button>
+
+          <Link
+            href="/cv-customizer"
+            className="rounded-full border border-line bg-white px-3.5 py-1.5 text-xs font-semibold text-slate shadow-2xs transition-colors hover:bg-surface hover:text-ink flex items-center gap-1.5"
+          >
+            Resume Profiles
+          </Link>
 
           <div className="flex items-center gap-1 rounded-full bg-white p-1 shadow-sm shadow-ink/5 border border-line">
             <button
@@ -161,54 +269,49 @@ export function JobBoard({ jobs }: { jobs: JobPosting[] }) {
                 sortByMatch ? "bg-sky-soft text-sky-deep" : "text-slate hover:text-ink"
               }`}
             >
-              Recommended (Jobright Match)
+              Best Match Score
             </button>
           </div>
         </div>
       </div>
 
-      {/* Sector Tabs */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-line pb-3">
-        <span className="text-xs font-semibold uppercase tracking-wider text-slate mr-2">
-          Sector:
-        </span>
-        {sectors.map((sec) => (
-          <button
-            key={sec.id}
-            onClick={() => {
-              setActiveSector(sec.id);
-              setActiveCluster("all");
-            }}
-            className={`rounded-full px-4 py-1.5 text-xs font-semibold transition-all ${
-              activeSector === sec.id
-                ? "bg-ink text-white shadow-sm"
-                : "bg-surface text-slate border border-line hover:border-slate/40"
-            }`}
-          >
-            {sec.name}
-          </button>
-        ))}
-      </div>
-
-      {/* Regional Cluster Pills & Filters */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-surface p-4 rounded-2xl border border-line">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-xs font-semibold uppercase tracking-wider text-slate mr-1.5">
-            Regional Hubs:
-          </span>
-          {currentSectorDef.clusters.map((cluster) => (
-            <button
-              key={cluster.id}
-              onClick={() => setActiveCluster(cluster.id)}
-              className={`rounded-full px-3 py-1 text-xs font-medium transition-all ${
-                activeCluster === cluster.id
-                  ? "bg-sky-deep text-white shadow-2xs font-semibold"
-                  : "bg-white text-slate border border-line hover:border-sky-soft"
-              }`}
+      {/* Strict Sector & Unified Mexico Hub filter selectors */}
+      <div className="flex flex-col gap-4 rounded-2xl border border-line bg-surface p-4 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate">
+            Sector
+            <select
+              aria-label="Sector"
+              value={activeSector}
+              onChange={(e) => {
+                setActiveSector(e.target.value);
+              }}
+              className="rounded-xl border border-line bg-white px-3 py-2 text-xs font-medium normal-case tracking-normal text-ink focus:border-sky-deep focus:outline-none"
             >
-              {cluster.name}
-            </button>
-          ))}
+              <option value="all">All Sectors</option>
+              {enabledSectors.map((sec) => (
+                <option key={sec.id} value={sec.id}>
+                  {sec.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate">
+            Hub
+            <select
+              aria-label="Hub"
+              value={activeHub}
+              onChange={(e) => setActiveHub(e.target.value)}
+              className="rounded-xl border border-line bg-white px-3 py-2 text-xs font-medium normal-case tracking-normal text-ink focus:border-sky-deep focus:outline-none"
+            >
+              <option value="all">All Hubs</option>
+              {mexicoHubs.map((hub) => (
+                <option key={hub.id} value={hub.id}>
+                  {hub.name}
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
 
         {/* Search and Boolean Filters */}
@@ -220,6 +323,10 @@ export function JobBoard({ jobs }: { jobs: JobPosting[] }) {
             onChange={(e) => setSearchQuery(e.target.value)}
             className="rounded-full border border-line bg-white px-4 py-1.5 text-xs text-ink placeholder:text-slate/60 focus:border-sky-deep focus:outline-none w-full sm:w-64"
           />
+
+          <Link href="/dashboard/add-job" className="text-xs font-medium text-sky-deep underline">
+            + Add a job manually
+          </Link>
 
           <label className="flex items-center gap-1.5 text-xs text-slate cursor-pointer font-medium select-none">
             <input
@@ -245,92 +352,34 @@ export function JobBoard({ jobs }: { jobs: JobPosting[] }) {
 
       {/* Main Content Area */}
       {selected ? (
-        <JobBoardDetail job={selected} onBack={() => setSelectedId(null)} />
+        <JobBoardDetail
+          job={selected}
+          onBack={() => selectJob(null)}
+          profiles={profiles}
+          activeProfile={activeProfile}
+          candidate={candidate}
+          onSelectActiveProfile={handleSelectActiveProfile}
+          onProfilesUpdated={handleProfilesUpdated}
+        />
       ) : filteredJobs.length === 0 ? (
         <div className="rounded-2xl bg-white py-16 text-center shadow-md shadow-ink/5 border border-line">
           <WindLines className="mx-auto mb-4 h-8 w-32 text-sky" />
-          <p className="font-display text-lg text-ink">No matching roles found.</p>
+          <p className="font-display text-lg text-ink">No matching Job Postings found.</p>
           <p className="mt-2 text-sm text-slate">
-            Try selecting "All Hubs" or clearing search filters to see all available postings.
+            Try selecting &ldquo;All Hubs&rdquo;, &ldquo;All Sectors&rdquo;, or clearing search filters to see all available Job Postings.
           </p>
         </div>
       ) : (
         <div className="space-y-3 overflow-y-auto">
           <div className="text-xs text-slate font-medium px-1">
-            Showing <strong>{filteredJobs.length}</strong> opportunities across {currentSectorDef.name}
+            Showing <strong>{filteredJobs.length}</strong> Job Postings across{" "}
+            {activeSectorLabel}
           </div>
           {filteredJobs.map((job) => (
-            <JobBoardCard key={job.id} job={job} onSelect={() => setSelectedId(job.id)} />
+            <JobBoardCard key={job.id} job={job} onSelect={() => selectJob(job.id)} />
           ))}
-        </div>
-      )}
-
-      {/* Backup & Portability Modal */}
-      {isBackupModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 backdrop-blur-xs p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl border border-line space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="font-display text-lg text-ink flex items-center gap-2">
-                <span>📦</span>
-                <span>1-Click Backup &amp; Restore</span>
-              </h3>
-              <button
-                onClick={() => {
-                  setIsBackupModalOpen(false);
-                  setImportStatus(null);
-                }}
-                className="text-slate hover:text-ink text-sm font-semibold"
-              >
-                ✕
-              </button>
-            </div>
-
-            <p className="text-xs text-slate leading-relaxed">
-              Export all your resume profiles, tailored CV iterations, and application pipeline history into a single portable JSON file. No account or server required.
-            </p>
-
-            {importStatus && (
-              <div className="rounded-xl bg-surface p-3 text-xs font-medium text-ink border border-line">
-                {importStatus}
-              </div>
-            )}
-
-            <div className="space-y-3 pt-2">
-              <button
-                onClick={downloadBackupArchive}
-                className="w-full rounded-xl bg-sky-deep px-4 py-2.5 text-xs font-semibold text-white shadow-sm hover:opacity-90 transition-opacity"
-              >
-                Download JSON Backup Archive (.json)
-              </button>
-
-              <div className="relative">
-                <label className="flex w-full cursor-pointer items-center justify-center rounded-xl border border-dashed border-slate/40 bg-surface px-4 py-3 text-xs font-medium text-slate hover:border-sky-deep hover:text-ink transition-colors">
-                  <span>Restore from JSON File</span>
-                  <input
-                    type="file"
-                    accept=".json"
-                    onChange={handleFileUpload}
-                    className="hidden"
-                  />
-                </label>
-              </div>
-            </div>
-
-            <div className="pt-2 text-center">
-              <button
-                onClick={() => {
-                  setIsBackupModalOpen(false);
-                  setImportStatus(null);
-                }}
-                className="text-xs font-medium text-slate hover:text-ink underline"
-              >
-                Done
-              </button>
-            </div>
-          </div>
         </div>
       )}
     </div>
   );
 }
-

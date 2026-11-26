@@ -1,0 +1,590 @@
+import type { TableInsert, TableRow, TableUpdate } from "@/lib/db-types";
+import { parseCvTextWithHeuristics } from "@/lib/cv-parser";
+import { createClient } from "@/lib/supabase/server";
+import type { CloudResumeProfile } from "@/lib/types";
+
+export const MAX_RESUME_PROFILES = 5;
+export const DEFAULT_TARGET_ROLE = "Data & Tech Specialist";
+export const RESUME_PROFILE_CAP_MESSAGE =
+  "You already have the maximum of 5 Resume Profiles. Delete or edit an existing Resume Profile before creating a new one.";
+
+export class ResumeProfileAuthError extends Error {
+  constructor(message = "Authentication required to manage Resume Profiles.") {
+    super(message);
+    this.name = "ResumeProfileAuthError";
+  }
+}
+
+export class ResumeProfileValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ResumeProfileValidationError";
+  }
+}
+
+export class ResumeProfileNotFoundError extends Error {
+  constructor(message = "Resume Profile not found.") {
+    super(message);
+    this.name = "ResumeProfileNotFoundError";
+  }
+}
+
+export class ResumeProfileCapError extends Error {
+  readonly code = "RESUME_PROFILE_LIMIT_REACHED";
+
+  constructor(message = RESUME_PROFILE_CAP_MESSAGE) {
+    super(message);
+    this.name = "ResumeProfileCapError";
+  }
+}
+
+export class ResumeProfilePersistenceError extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "ResumeProfilePersistenceError";
+  }
+}
+
+export interface SupabaseErrorLike {
+  code?: string;
+  message: string;
+  details?: string | null;
+  hint?: string | null;
+}
+
+export interface SupabaseResultLike<T> {
+  data: T | null;
+  error: SupabaseErrorLike | null;
+}
+
+export interface ResumeProfilesQueryBuilder extends PromiseLike<SupabaseResultLike<TableRow<"resume_profiles">[]>> {
+  eq(column: string, value: unknown): ResumeProfilesQueryBuilder;
+  order(
+    column: string,
+    options?: { ascending?: boolean; nullsFirst?: boolean }
+  ): ResumeProfilesQueryBuilder;
+  limit(count: number): ResumeProfilesQueryBuilder;
+  select(columns?: string): ResumeProfilesQueryBuilder;
+  single(): PromiseLike<SupabaseResultLike<TableRow<"resume_profiles">>>;
+  maybeSingle(): PromiseLike<SupabaseResultLike<TableRow<"resume_profiles">>>;
+}
+
+export interface ResumeProfilesSupabaseClient {
+  auth: {
+    getUser: () => Promise<{
+      data: { user: { id: string; email?: string | null } | null };
+      error: unknown;
+    }>;
+  };
+  from(table: "users"): {
+    upsert(
+      values: TableInsert<"users"> | TableInsert<"users">[],
+      options?: { onConflict?: string }
+    ): PromiseLike<SupabaseResultLike<unknown>>;
+  };
+  from(table: "resume_profiles"): {
+    select(columns?: string): ResumeProfilesQueryBuilder;
+    insert(
+      values: TableInsert<"resume_profiles"> | TableInsert<"resume_profiles">[]
+    ): {
+      select(columns?: string): {
+        single(): PromiseLike<SupabaseResultLike<TableRow<"resume_profiles">>>;
+      };
+    };
+    update(values: TableUpdate<"resume_profiles">): ResumeProfilesQueryBuilder;
+    delete(): ResumeProfilesQueryBuilder;
+  };
+}
+
+export interface ResumeProfilesDeps {
+  supabase?: ResumeProfilesSupabaseClient;
+}
+
+export interface ResumeProfileListResult {
+  profiles: CloudResumeProfile[];
+  activeProfileId: string | null;
+}
+
+export function mapRowToResumeProfile(
+  row: TableRow<"resume_profiles">
+): CloudResumeProfile {
+  return {
+    id: row.id,
+    name: row.name,
+    targetRole: row.target_role,
+    content: row.content,
+    parsedSkills: Array.isArray(row.parsed_skills) ? row.parsed_skills : [],
+    isActive: Boolean(row.is_active),
+    isMaster: Boolean(row.is_master),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export async function resolveResumeProfilesSupabase(
+  deps: ResumeProfilesDeps = {}
+): Promise<ResumeProfilesSupabaseClient> {
+  if (deps.supabase) return deps.supabase;
+  return (await createClient()) as unknown as ResumeProfilesSupabaseClient;
+}
+
+export async function requireResumeProfilesUser(
+  supabase: ResumeProfilesSupabaseClient
+): Promise<{ id: string; email?: string | null }> {
+  const {
+    data: { user },
+    error,
+  } = await supabase.auth.getUser();
+  if (error || !user) {
+    throw new ResumeProfileAuthError();
+  }
+  return user;
+}
+
+export interface CreateResumeProfileInput {
+  name: string;
+  targetRole?: string;
+  content?: string;
+  parsedSkills?: string[];
+  isActive?: boolean;
+  isMaster?: boolean;
+}
+
+export function isResumeProfileCapError(
+  error: SupabaseErrorLike | null | undefined
+): boolean {
+  if (!error) return false;
+  const msg = (error.message ?? "").toLowerCase();
+  return (
+    error.code === "23514" &&
+    (msg.includes("more than 5 resume profiles") || msg.includes("resume_profile"))
+  );
+}
+
+export function buildDefaultResumeContent(
+  name: string,
+  targetRole: string
+): string {
+  const safeName = name.trim() || "Untitled Resume";
+  const safeRole = targetRole.trim() || DEFAULT_TARGET_ROLE;
+  return `# ${safeName}
+**Email:** your.email@example.com | **Phone:** +52 00 0000 0000 | **Location:** Mexico
+
+---
+
+## Professional Summary
+Brief 2-3 sentence summary highlighting your experience for ${safeRole} roles and measurable results.
+
+---
+
+## Technical Skills
+- **Core Stack:** SQL, Python, Analytics, Cloud Tools
+
+---
+
+## Professional Experience
+
+### Role Title | Company Name
+*City, Mexico | 2023 - Present*
+- Delivered measurable impact aligned with ${safeRole}.
+
+---
+
+## Education
+- **Degree** — University Name (Year)
+`;
+}
+
+function sanitizeSkillsList(skills: string[]): string[] {
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  for (const raw of skills) {
+    if (typeof raw !== "string") continue;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      normalized.push(trimmed);
+    }
+  }
+  return normalized;
+}
+
+function resolveParsedSkills(content: string, explicitSkills?: string[]): string[] {
+  if (Array.isArray(explicitSkills)) {
+    return sanitizeSkillsList(explicitSkills);
+  }
+  if (!content.trim()) return [];
+  return sanitizeSkillsList(parseCvTextWithHeuristics(content).skills);
+}
+
+async function ensurePublicUserRow(
+  supabase: ResumeProfilesSupabaseClient,
+  user: { id: string; email?: string | null }
+): Promise<void> {
+  const { error } = await supabase.from("users").upsert(
+    {
+      id: user.id,
+      email: user.email ?? "",
+    },
+    { onConflict: "id" }
+  );
+  if (error) {
+    throw new ResumeProfilePersistenceError(
+      `Failed to synchronize user account: ${error.message}`,
+      { cause: error }
+    );
+  }
+}
+
+export async function listResumeProfiles(
+  deps: ResumeProfilesDeps = {}
+): Promise<ResumeProfileListResult> {
+  const supabase = await resolveResumeProfilesSupabase(deps);
+  const user = await requireResumeProfilesUser(supabase);
+
+  const { data, error } = await supabase
+    .from("resume_profiles")
+    .select("*")
+    .eq("user_id", user.id)
+    .order("is_active", { ascending: false })
+    .order("updated_at", { ascending: false })
+    .order("created_at", { ascending: false });
+
+  if (error) {
+    throw new ResumeProfilePersistenceError(
+      `Failed to load Resume Profiles: ${error.message}`,
+      { cause: error }
+    );
+  }
+
+  const profiles = (data ?? []).map(mapRowToResumeProfile);
+  const active = profiles.find((profile) => profile.isActive) ?? profiles[0] ?? null;
+
+  return {
+    profiles,
+    activeProfileId: active ? active.id : null,
+  };
+}
+
+export async function createResumeProfileRecord(
+  input: CreateResumeProfileInput,
+  deps: ResumeProfilesDeps = {}
+): Promise<CloudResumeProfile> {
+  const supabase = await resolveResumeProfilesSupabase(deps);
+  const user = await requireResumeProfilesUser(supabase);
+
+  const name = typeof input.name === "string" ? input.name.trim() : "";
+  if (!name) {
+    throw new ResumeProfileValidationError("Resume Profile name is required.");
+  }
+  if (name.length > 120) {
+    throw new ResumeProfileValidationError(
+      "Resume Profile name must be 120 characters or fewer."
+    );
+  }
+
+  const targetRole =
+    typeof input.targetRole === "string" && input.targetRole.trim()
+      ? input.targetRole.trim()
+      : DEFAULT_TARGET_ROLE;
+  const content =
+    typeof input.content === "string"
+      ? input.content
+      : buildDefaultResumeContent(name, targetRole);
+  const parsedSkills = resolveParsedSkills(content, input.parsedSkills);
+
+  await ensurePublicUserRow(supabase, user);
+
+  // Check whether the user already has an Active Resume so their first profile is always Active.
+  const { data: activeRows, error: activeCheckError } = await supabase
+    .from("resume_profiles")
+    .select("id")
+    .eq("user_id", user.id)
+    .eq("is_active", true)
+    .limit(1);
+
+  if (activeCheckError) {
+    throw new ResumeProfilePersistenceError(
+      `Failed to check Active Resume state: ${activeCheckError.message}`,
+      { cause: activeCheckError }
+    );
+  }
+
+  const hasActive = (activeRows?.length ?? 0) > 0;
+  const shouldActivate = hasActive ? Boolean(input.isActive) : true;
+
+  const { data, error } = await supabase
+    .from("resume_profiles")
+    .insert({
+      user_id: user.id,
+      name,
+      target_role: targetRole,
+      content,
+      parsed_skills: parsedSkills,
+      is_active: shouldActivate,
+      is_master: input.isMaster ?? !hasActive,
+    })
+    .select("*")
+    .single();
+
+  if (error) {
+    if (isResumeProfileCapError(error)) {
+      throw new ResumeProfileCapError();
+    }
+    throw new ResumeProfilePersistenceError(
+      `Failed to create Resume Profile: ${error.message}`,
+      { cause: error }
+    );
+  }
+
+  if (!data) {
+    throw new ResumeProfilePersistenceError(
+      "Resume Profile creation returned no data."
+    );
+  }
+
+  return mapRowToResumeProfile(data);
+}
+
+export interface UpdateResumeProfileInput {
+  name?: string;
+  targetRole?: string;
+  content?: string;
+  parsedSkills?: string[];
+  isActive?: boolean;
+  isMaster?: boolean;
+}
+
+export async function getResumeProfileRecord(
+  id: string,
+  deps: ResumeProfilesDeps = {}
+): Promise<CloudResumeProfile> {
+  const supabase = await resolveResumeProfilesSupabase(deps);
+  const user = await requireResumeProfilesUser(supabase);
+
+  const trimmedId = id.trim();
+  if (!trimmedId) {
+    throw new ResumeProfileValidationError("Resume Profile id is required.");
+  }
+
+  const { data, error } = await supabase
+    .from("resume_profiles")
+    .select("*")
+    .eq("id", trimmedId)
+    .eq("user_id", user.id)
+    .maybeSingle();
+
+  if (error) {
+    throw new ResumeProfilePersistenceError(
+      `Failed to load Resume Profile: ${error.message}`,
+      { cause: error }
+    );
+  }
+
+  if (!data) {
+    throw new ResumeProfileNotFoundError();
+  }
+
+  return mapRowToResumeProfile(data);
+}
+
+export async function updateResumeProfileRecord(
+  id: string,
+  input: UpdateResumeProfileInput,
+  deps: ResumeProfilesDeps = {}
+): Promise<CloudResumeProfile> {
+  const supabase = await resolveResumeProfilesSupabase(deps);
+  const user = await requireResumeProfilesUser(supabase);
+
+  const trimmedId = id.trim();
+  if (!trimmedId) {
+    throw new ResumeProfileValidationError("Resume Profile id is required.");
+  }
+
+  if (input.isActive === false) {
+    throw new ResumeProfileValidationError(
+      "Exactly one Resume Profile must remain your Active Resume. Activate another Resume Profile instead."
+    );
+  }
+
+  const patch: TableUpdate<"resume_profiles"> = {};
+
+  if (input.name !== undefined) {
+    const trimmedName = input.name.trim();
+    if (!trimmedName) {
+      throw new ResumeProfileValidationError("Resume Profile name cannot be empty.");
+    }
+    if (trimmedName.length > 120) {
+      throw new ResumeProfileValidationError(
+        "Resume Profile name must be 120 characters or fewer."
+      );
+    }
+    patch.name = trimmedName;
+  }
+
+  if (input.targetRole !== undefined) {
+    const trimmedRole = input.targetRole.trim();
+    patch.target_role = trimmedRole || DEFAULT_TARGET_ROLE;
+  }
+
+  if (input.content !== undefined) {
+    patch.content = input.content;
+    if (input.parsedSkills === undefined) {
+      patch.parsed_skills = resolveParsedSkills(input.content);
+    }
+  }
+
+  if (input.parsedSkills !== undefined) {
+    patch.parsed_skills = sanitizeSkillsList(input.parsedSkills);
+  }
+
+  if (input.isActive === true) {
+    patch.is_active = true;
+  }
+
+  if (input.isMaster !== undefined) {
+    patch.is_master = Boolean(input.isMaster);
+  }
+
+  if (Object.keys(patch).length === 0) {
+    throw new ResumeProfileValidationError(
+      "Provide at least one field to update on the Resume Profile."
+    );
+  }
+
+  const { data, error } = await supabase
+    .from("resume_profiles")
+    .update(patch)
+    .eq("id", trimmedId)
+    .eq("user_id", user.id)
+    .select("*")
+    .maybeSingle();
+
+  if (error) {
+    throw new ResumeProfilePersistenceError(
+      `Failed to update Resume Profile: ${error.message}`,
+      { cause: error }
+    );
+  }
+
+  if (!data) {
+    throw new ResumeProfileNotFoundError();
+  }
+
+  return mapRowToResumeProfile(data);
+}
+
+export async function duplicateResumeProfileRecord(
+  sourceId: string,
+  options: { name?: string; isActive?: boolean } = {},
+  deps: ResumeProfilesDeps = {}
+): Promise<CloudResumeProfile> {
+  const supabase = await resolveResumeProfilesSupabase(deps);
+  const source = await getResumeProfileRecord(sourceId, { supabase });
+
+  const baseName = options.name?.trim() || `${source.name} (Copy)`;
+  const truncatedName = baseName.slice(0, 120);
+
+  return createResumeProfileRecord(
+    {
+      name: truncatedName,
+      targetRole: source.targetRole,
+      content: source.content,
+      parsedSkills: source.parsedSkills,
+      isActive: options.isActive ?? false,
+      isMaster: false,
+    },
+    { supabase }
+  );
+}
+
+export async function setActiveResumeProfileRecord(
+  id: string,
+  deps: ResumeProfilesDeps = {}
+): Promise<CloudResumeProfile> {
+  return updateResumeProfileRecord(id, { isActive: true }, deps);
+}
+
+export interface DeleteResumeProfileResult {
+  deletedId: string;
+  profiles: CloudResumeProfile[];
+  activeProfileId: string | null;
+}
+
+export async function deleteResumeProfileRecord(
+  id: string,
+  deps: ResumeProfilesDeps = {}
+): Promise<DeleteResumeProfileResult> {
+  const supabase = await resolveResumeProfilesSupabase(deps);
+  const user = await requireResumeProfilesUser(supabase);
+
+  const trimmedId = id.trim();
+  if (!trimmedId) {
+    throw new ResumeProfileValidationError("Resume Profile id is required.");
+  }
+
+  const { data: deletedRow, error: deleteError } = await supabase
+    .from("resume_profiles")
+    .delete()
+    .eq("id", trimmedId)
+    .eq("user_id", user.id)
+    .select("*")
+    .maybeSingle();
+
+  if (deleteError) {
+    throw new ResumeProfilePersistenceError(
+      `Failed to delete Resume Profile: ${deleteError.message}`,
+      { cause: deleteError }
+    );
+  }
+
+  if (!deletedRow) {
+    throw new ResumeProfileNotFoundError();
+  }
+
+  // If the deleted Resume Profile was the Active Resume, promote the most recently updated
+  // remaining Resume Profile so the user always has an Active Resume when at least one exists.
+  if (deletedRow.is_active) {
+    const { data: remaining, error: remainingError } = await supabase
+      .from("resume_profiles")
+      .select("id")
+      .eq("user_id", user.id)
+      .order("updated_at", { ascending: false })
+      .order("created_at", { ascending: false })
+      .limit(1);
+
+    if (remainingError) {
+      throw new ResumeProfilePersistenceError(
+        `Failed to find remaining Resume Profile to promote: ${remainingError.message}`,
+        { cause: remainingError }
+      );
+    }
+
+    const nextActiveId = remaining?.[0]?.id;
+    if (nextActiveId) {
+      const { error: promoteError } = await supabase
+        .from("resume_profiles")
+        .update({ is_active: true })
+        .eq("id", nextActiveId)
+        .eq("user_id", user.id)
+        .select("*")
+        .maybeSingle();
+
+      if (promoteError) {
+        throw new ResumeProfilePersistenceError(
+          `Failed to promote next Active Resume: ${promoteError.message}`,
+          { cause: promoteError }
+        );
+      }
+    }
+  }
+
+  const list = await listResumeProfiles({ supabase });
+  return {
+    deletedId: trimmedId,
+    profiles: list.profiles,
+    activeProfileId: list.activeProfileId,
+  };
+}

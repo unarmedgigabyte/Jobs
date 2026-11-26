@@ -32,8 +32,12 @@ backend/node_modules/
 backend/dist/
 backend/.env
 
-# Local settings / editor
-.claude/settings.local.json
+# Local settings / editor / AI tool folders
+.agents/
+.claude/
+.cursor/
+.devin/
+.vscode/
 
 # Local documentation and tickets (do not push to git repo tree)
 docs/

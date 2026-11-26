@@ -1,71 +1,143 @@
 "use client";
 
-import { useEffect, useState } from "react";
 import Link from "next/link";
+import type { CloudResumeProfile } from "@/lib/types";
 import { WindLines } from "./WindLines";
-import { getResumeProfiles, getActiveProfileId, SAMPLE_PROFILES } from "@/lib/resume-storage";
-import type { ResumeProfile } from "@/lib/types";
 
-export function CvPanel() {
-  const [activeProfile, setActiveProfile] = useState<ResumeProfile>(SAMPLE_PROFILES[0]);
-  const [profilesCount, setProfilesCount] = useState<number>(SAMPLE_PROFILES.length);
+interface CvPanelProps {
+  fullName: string | null;
+  skills?: string[];
+  profiles?: CloudResumeProfile[];
+  activeProfile?: CloudResumeProfile | null;
+  isSwitching?: boolean;
+  switchError?: string | null;
+  onSelectActiveProfile?: (profileId: string) => void | Promise<void>;
+}
 
-  useEffect(() => {
-    const profiles = getResumeProfiles();
-    const activeId = getActiveProfileId();
-    const found = profiles.find((p) => p.id === activeId) || profiles[0] || SAMPLE_PROFILES[0];
-    setActiveProfile(found);
-    setProfilesCount(profiles.length);
-  }, []);
+export function CvPanel({
+  fullName,
+  skills,
+  profiles = [],
+  activeProfile = null,
+  isSwitching = false,
+  switchError = null,
+  onSelectActiveProfile,
+}: CvPanelProps) {
+  const effectiveSkills = activeProfile?.parsedSkills ?? skills ?? [];
+  const hasCv = activeProfile !== null || fullName !== null;
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex items-baseline justify-between">
-        <h2 className="font-display text-lg text-ink">Your CV Profile</h2>
-        <span className="text-xs text-slate">{profilesCount} profiles stored</span>
+      <div className="flex items-center justify-between">
+        <h2 className="font-display text-lg text-ink">Active Resume</h2>
+        <Link
+          href="/cv-customizer"
+          className="text-xs font-medium text-sky-deep hover:underline"
+        >
+          Manage ({profiles.length}/5)
+        </Link>
       </div>
 
       <div className="mt-4 rounded-2xl bg-white p-5 shadow-md shadow-ink/5">
         <WindLines className="mb-3 h-6 w-full text-sky" />
-        <p className="font-display text-base font-semibold text-ink">{activeProfile.name}</p>
-        <p className="mt-1 text-xs text-slate">Target: {activeProfile.targetRole}</p>
+        {activeProfile ? (
+          <>
+            <div className="flex items-center justify-between gap-2">
+              <p className="font-display text-base text-ink">{activeProfile.name}</p>
+              <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                Active
+              </span>
+            </div>
+            <p className="mt-0.5 text-xs text-slate">{activeProfile.targetRole}</p>
 
-        <div className="mt-4 rounded-xl bg-surface-raised p-3">
-          <p className="line-clamp-3 font-mono text-[11px] leading-relaxed text-slate">
-            {activeProfile.content.replace(/[#*`_]/g, "").slice(0, 150)}...
-          </p>
-        </div>
+            {profiles.length > 1 && onSelectActiveProfile && (
+              <div className="mt-3">
+                <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate">
+                  Switch Active Resume
+                </label>
+                <select
+                  aria-label="Active Resume"
+                  value={activeProfile.id}
+                  disabled={isSwitching}
+                  onChange={(e) => void onSelectActiveProfile(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-line bg-white px-2.5 py-1.5 text-xs font-medium text-ink focus:border-sky-deep focus:outline-none disabled:opacity-50"
+                >
+                  {profiles.map((profile) => (
+                    <option key={profile.id} value={profile.id}>
+                      {profile.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
-        <Link
-          href="/cv-customizer"
-          className="mt-5 block w-full rounded-full border border-sky-deep px-4 py-2 text-center text-sm font-medium text-sky-deep transition-colors hover:bg-sky-soft"
-        >
-          Open Markdown Editor
-        </Link>
+            {switchError && (
+              <p role="alert" className="mt-2 text-xs text-red-600">
+                {switchError}
+              </p>
+            )}
+
+            {effectiveSkills.length > 0 && (
+              <div className="mt-3 flex flex-wrap gap-1.5">
+                {effectiveSkills.slice(0, 12).map((skill) => (
+                  <span
+                    key={skill}
+                    className="rounded-full bg-sky-soft px-2 py-0.5 text-xs text-sky-deep"
+                  >
+                    {skill}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <Link
+              href={`/cv-customizer?profileId=${encodeURIComponent(activeProfile.id)}`}
+              className="mt-4 inline-block rounded-full border border-sky-deep/40 px-4 py-1.5 text-xs font-semibold text-sky-deep transition-colors hover:bg-sky-soft"
+            >
+              Edit Resume Profile →
+            </Link>
+          </>
+        ) : hasCv ? (
+          <>
+            <p className="font-display text-base text-ink">{fullName}</p>
+            <p className="mt-1 text-xs text-slate">
+              Create or upload a Resume Profile to unlock live Match Scores.
+            </p>
+            <Link
+              href="/cv-customizer"
+              className="mt-3 inline-block rounded-full border border-sky-deep px-4 py-2 text-sm font-medium text-sky-deep transition-colors hover:bg-sky-soft"
+            >
+              Create Resume Profile
+            </Link>
+          </>
+        ) : (
+          <>
+            <p className="font-display text-base text-ink">No Resume Profile yet</p>
+            <Link
+              href="/onboarding/resume"
+              className="mt-3 inline-block rounded-full border border-sky-deep px-4 py-2 text-sm font-medium text-sky-deep transition-colors hover:bg-sky-soft"
+            >
+              Add your CV
+            </Link>
+          </>
+        )}
       </div>
 
       <div className="mt-4 rounded-2xl bg-white p-5 shadow-md shadow-ink/5">
         <h3 className="text-xs font-medium uppercase tracking-wide text-slate">
-          Multi-Role Management
+          Live Match Scoring
         </h3>
         <p className="mt-2 text-sm text-slate">
-          Switch between your specialized profiles (e.g. Operations, Mechanical Engineering) or
-          create new ones tailored for target industries.
+          Match Scores update automatically whenever you edit or switch your Active Resume.
         </p>
-        <Link
-          href="/cv-customizer"
-          className="mt-3 inline-block text-xs font-medium text-sky-deep hover:underline"
-        >
-          Manage profiles &rarr;
-        </Link>
       </div>
 
       <div className="mt-4 rounded-2xl bg-white p-5 shadow-md shadow-ink/5">
         <h3 className="text-xs font-medium uppercase tracking-wide text-slate">
-          Export &amp; Print
+          Resume Library
         </h3>
         <p className="mt-2 text-sm text-slate">
-          Export formatted .md files or generate clean, print-friendly PDFs directly from your browser.
+          Keep up to 5 role-specific Resume Profiles synced in your account for instant tailoring.
         </p>
       </div>
     </div>

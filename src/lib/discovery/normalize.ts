@@ -1,38 +1,483 @@
 import type { RawJob } from "./types";
 import type { JobPosting } from "@/lib/types";
-import { detectCluster, detectItarRestrictions, extractYearsOfExperience } from "@/lib/sectors";
+import type { TableInsert } from "@/lib/db-types";
+import {
+  classifyJobSectorAndHub,
+  detectItarRestrictions,
+  extractYearsOfExperience,
+  normalizeSectorId,
+} from "@/lib/sectors";
+import { hasSkillToken, stripDiacritics } from "@/lib/skill-match";
+import { sanitizeJobDescription } from "@/lib/job-description";
+import { canonicalizeSourceUrl } from "./url";
+import { computeFreshnessVerdict } from "./freshness";
+import { detectWorkplaceType, isMexicoLocation, isMexicoOrLatamEligible } from "./location";
 
-// Turns a RawJob (whatever shape an adapter produced) into the
-// JobPosting shape the frontend already knows how to render — the same
-// contract /api/jobs has always returned, real data or mock.
+const INGEST_SKILLS_CATALOG = [
+  // Data & Analytics (active sector: data)
+  "SQL",
+  "Python",
+  "R",
+  "Power BI",
+  "Tableau",
+  "Looker",
+  "Looker Studio",
+  "Excel",
+  "dbt",
+  "ETL",
+  "ELT",
+  "BigQuery",
+  "Snowflake",
+  "Redshift",
+  "Databricks",
+  "Airflow",
+  "Spark",
+  "PySpark",
+  "Kafka",
+  "Pandas",
+  "NumPy",
+  "DAX",
+  "SQL Server",
+  "Metabase",
+  "Qlik",
+  "Fivetran",
+  "Airbyte",
+  "Data Warehouse",
+  "Data Modeling",
+  "Machine Learning",
+  "A/B Testing",
+  "Statistics",
+  "Google Analytics",
+
+  // Software & Tech (active sector: tech)
+  "TypeScript",
+  "JavaScript",
+  "React",
+  "Next.js",
+  "Vue.js",
+  "Angular",
+  "Node.js",
+  "FastAPI",
+  "Django",
+  "Flask",
+  "Java",
+  "Spring Boot",
+  "C++",
+  "C#",
+  ".NET",
+  "Go",
+  "Rust",
+  "Scala",
+  "Kotlin",
+  "Swift",
+  "Ruby",
+  "PHP",
+  "PostgreSQL",
+  "MySQL",
+  "MongoDB",
+  "Redis",
+  "Elasticsearch",
+  "GraphQL",
+  "REST API",
+  "Microservices",
+  "Docker",
+  "Kubernetes",
+  "Terraform",
+  "AWS",
+  "GCP",
+  "Azure",
+  "CI/CD",
+  "Linux",
+  "Git",
+];
+
+const ISO2_RE = /^[A-Z]{2}$/;
+
+const COUNTRY_NAME_TO_ISO2: Record<string, string> = {
+  mexico: "MX",
+  mx: "MX",
+  "united states": "US",
+  "united states of america": "US",
+  usa: "US",
+  us: "US",
+  canada: "CA",
+  ca: "CA",
+  colombia: "CO",
+  co: "CO",
+  argentina: "AR",
+  ar: "AR",
+  brazil: "BR",
+  brasil: "BR",
+  br: "BR",
+  chile: "CL",
+  cl: "CL",
+  peru: "PE",
+  pe: "PE",
+  spain: "ES",
+  espana: "ES",
+  es: "ES",
+  "united kingdom": "GB",
+  uk: "GB",
+  gb: "GB",
+  england: "GB",
+  germany: "DE",
+  deutschland: "DE",
+  de: "DE",
+  france: "FR",
+  fr: "FR",
+  india: "IN",
+  in: "IN",
+  australia: "AU",
+  au: "AU",
+  uruguay: "UY",
+  uy: "UY",
+  "costa rica": "CR",
+  cr: "CR",
+  netherlands: "NL",
+  nl: "NL",
+  ireland: "IE",
+  ie: "IE",
+  singapore: "SG",
+  sg: "SG",
+  japan: "JP",
+  jp: "JP",
+  portugal: "PT",
+  pt: "PT",
+  poland: "PL",
+  pl: "PL",
+  italy: "IT",
+  it: "IT",
+  switzerland: "CH",
+  ch: "CH",
+};
+
+const LOCATION_COUNTRY_PATTERNS: Array<{ code: string; pattern: RegExp }> = [
+  // US "New Mexico" must be checked before generic Mexico checks
+  { code: "US", pattern: /\bnew\s+mexico\b/i },
+  {
+    code: "US",
+    pattern:
+      /\b(?:united\s+states|u\.s\.a?\.?|usa|san\s+francisco|new\s+york|austin|seattle|boston|chicago|los\s+angeles|denver|atlanta|miami|dallas|houston|silicon\s+valley|palo\s+alto|mountain\s+view|menlo\s+park|san\s+jose,\s*ca)\b/i,
+  },
+  {
+    code: "US",
+    pattern:
+      /(?:,|\(|\/|-)\s*(?:us|usa|al|ak|az|ar|ca|co|ct|de|dc|fl|ga|hi|id|il|in|ia|ks|ky|la|me|md|ma|mi|mn|ms|mo|mt|ne|nv|nh|nj|nm|ny|nc|nd|oh|ok|or|pa|ri|sc|sd|tn|tx|ut|vt|va|wa|wv|wi|wy)(?:\b|\))/i,
+  },
+  { code: "BR", pattern: /\b(?:brazil|brasil|sao\s+paulo|rio\s+de\s+janeiro|belo\s+horizonte|curitiba|florianopolis)\b/i },
+  { code: "GB", pattern: /\b(?:united\s+kingdom|england|scotland|wales|london|manchester|edinburgh|bristol)\b|(?:,|\(|\/|-)\s*uk(?:\b|\))/i },
+  { code: "CA", pattern: /\b(?:canada|toronto|vancouver|montreal|ottawa|calgary|waterloo)\b/i },
+  { code: "DE", pattern: /\b(?:germany|deutschland|berlin|munich|munchen|hamburg|frankfurt)\b/i },
+  { code: "FR", pattern: /\b(?:france|paris|lyon|toulouse|marseille)\b/i },
+  { code: "ES", pattern: /\b(?:spain|espana|madrid|barcelona|valencia|seville|sevilla)\b/i },
+  { code: "CO", pattern: /\b(?:colombia|bogota|medellin|cali|barranquilla)\b/i },
+  { code: "AR", pattern: /\b(?:argentina|buenos\s+aires|cordoba|rosario|mendoza)\b/i },
+  { code: "CL", pattern: /\b(?:chile|santiago,\s*chile|valparaiso)\b/i },
+  { code: "PE", pattern: /\b(?:peru|lima,\s*peru)\b/i },
+  { code: "UY", pattern: /\b(?:uruguay|montevideo)\b/i },
+  { code: "CR", pattern: /\b(?:costa\s+rica)\b/i },
+  { code: "IN", pattern: /\b(?:india|bengaluru|bangalore|hyderabad|mumbai|pune|delhi|gurgaon|noida)\b/i },
+  { code: "AU", pattern: /\b(?:australia|sydney|melbourne|brisbane|perth)\b/i },
+  { code: "NL", pattern: /\b(?:netherlands|amsterdam|rotterdam|utrecht)\b/i },
+  { code: "IE", pattern: /\b(?:ireland|dublin|cork)\b/i },
+  { code: "SG", pattern: /\b(?:singapore)\b/i },
+  { code: "JP", pattern: /\b(?:japan|tokyo|osaka)\b/i },
+  { code: "PT", pattern: /\b(?:portugal|lisbon|lisboa|porto)\b/i },
+  { code: "PL", pattern: /\b(?:poland|warsaw|krakow|wroclaw)\b/i },
+  { code: "IT", pattern: /\b(?:italy|italia|milan|milano|rome|roma)\b/i },
+  { code: "CH", pattern: /\b(?:switzerland|zurich|geneva|basel)\b/i },
+];
+
+function inferCountryCodeFromText(raw?: string | null): string | null {
+  if (!raw) return null;
+  const cleaned = stripDiacritics(raw).trim();
+  if (!cleaned) return null;
+
+  const lower = cleaned.toLowerCase();
+  if (lower === "global" || lower === "worldwide" || lower === "anywhere" || lower === "remote") {
+    return null;
+  }
+
+  const exactMapped = COUNTRY_NAME_TO_ISO2[lower];
+  if (exactMapped) return exactMapped;
+
+  if (ISO2_RE.test(cleaned.toUpperCase())) {
+    const upper = cleaned.toUpperCase();
+    return upper === "UK" ? "GB" : upper;
+  }
+
+  // Check New Mexico before Mexico location check
+  if (/\bnew\s+mexico\b/i.test(cleaned)) {
+    return "US";
+  }
+
+  if (isMexicoLocation(cleaned)) {
+    return "MX";
+  }
+
+  for (const entry of LOCATION_COUNTRY_PATTERNS) {
+    if (entry.pattern.test(cleaned)) {
+      return entry.code;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Normalizes a country code, country name, or location string to an uppercase
+ * ISO-2 code, inferring non-Mexico countries accurately instead of blindly
+ * defaulting clearly foreign locations to "MX".
+ */
+export function normalizeCountryCode(
+  raw?: string | null,
+  location?: string | null
+): string {
+  const rawCountry = inferCountryCodeFromText(raw);
+  const locationCountry = inferCountryCodeFromText(location);
+
+  if (locationCountry) {
+    if (!rawCountry) return locationCountry;
+    if (
+      rawCountry === "MX" &&
+      locationCountry !== "MX" &&
+      !isMexicoOrLatamEligible({ location }).eligible
+    ) {
+      return locationCountry;
+    }
+  }
+
+  if (rawCountry) return rawCountry;
+  return "MX";
+}
+
+/**
+ * Extracts boundary-safe technical skills from a Job Posting's title, description,
+ * and optional upstream skills list.
+ */
+export function extractJobRequiredSkills(
+  text: string,
+  upstreamSkills?: string[] | null
+): string[] {
+  const seen = new Map<string, string>();
+
+  for (const skill of upstreamSkills ?? []) {
+    const trimmed = skill.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (!seen.has(key)) seen.set(key, trimmed);
+  }
+
+  for (const skill of INGEST_SKILLS_CATALOG) {
+    if (hasSkillToken(text, skill)) {
+      const key = skill.toLowerCase();
+      if (!seen.has(key)) seen.set(key, skill);
+    }
+  }
+
+  return Array.from(seen.values());
+}
+
+export function normalizeIsoTimestamp(
+  value?: string | null,
+  fallbackIso?: string
+): string {
+  if (value) {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed)) {
+      return new Date(parsed).toISOString();
+    }
+  }
+  return fallbackIso ?? new Date().toISOString();
+}
+
+export interface NormalizeDbJobOptions {
+  source: string;
+  now?: Date;
+  enabledSectorsOnly?: boolean;
+  fallbackSector?: string;
+  existingFirstSeenAt?: string | null;
+  existingPostedAt?: string | null;
+  existingId?: string | null;
+}
+
+/**
+ * Normalizes a RawJob from any Ingest Pipeline layer into a canonical Supabase
+ * `job_postings` Insert payload. Returns `null` when URL is missing or when
+ * `enabledSectorsOnly` is true and the posting does not match an active Sector.
+ */
+export function normalizeToDbJobPosting(
+  job: RawJob,
+  options: NormalizeDbJobOptions
+): TableInsert<"job_postings"> | null {
+  const sourceUrl = canonicalizeSourceUrl(job.url);
+  if (!sourceUrl) return null;
+
+  const title = (job.title ?? "").trim();
+  if (!title) return null;
+
+  const company = (job.company ?? "").trim() || "Unknown Company";
+  const location = (job.location ?? "").trim() || "Mexico";
+  const rawContent = job.content ?? "";
+  const cleanedDescription = sanitizeJobDescription(rawContent);
+  const fullText = `${title} ${location} ${cleanedDescription}`;
+  const workplaceType =
+    job.workplaceType ?? detectWorkplaceType(location, title, cleanedDescription);
+
+  const requiredSkills = extractJobRequiredSkills(fullText, job.requiredSkills);
+  const enabledOnly = options.enabledSectorsOnly ?? true;
+  const { sector: classifiedSector, hub } = classifyJobSectorAndHub(
+    {
+      title,
+      description: cleanedDescription,
+      requiredSkills,
+      hintSector: job.sector,
+      location,
+      workplaceType,
+    },
+    { enabledOnly }
+  );
+
+  const sector =
+    classifiedSector ??
+    (!enabledOnly
+      ? normalizeSectorId(job.sector) ??
+        normalizeSectorId(options.fallbackSector) ??
+        options.fallbackSector ??
+        null
+      : null);
+
+  if (!sector) {
+    return null;
+  }
+
+  const now = options.now ?? new Date();
+  const nowIso = now.toISOString();
+  const postedAt = normalizeIsoTimestamp(job.postedAt, nowIso);
+
+  // Preserve the earliest observed first_seen_at across repeated sightings
+  const candidateFirstSeenIso = job.firstSeenAt
+    ? normalizeIsoTimestamp(job.firstSeenAt, nowIso)
+    : null;
+  let firstSeenAt = nowIso;
+  if (options.existingFirstSeenAt && candidateFirstSeenIso) {
+    firstSeenAt =
+      Date.parse(candidateFirstSeenIso) < Date.parse(options.existingFirstSeenAt)
+        ? candidateFirstSeenIso
+        : options.existingFirstSeenAt;
+  } else if (options.existingFirstSeenAt) {
+    firstSeenAt = options.existingFirstSeenAt;
+  } else if (candidateFirstSeenIso) {
+    firstSeenAt = candidateFirstSeenIso;
+  }
+
+  const freshnessVerdict = computeFreshnessVerdict({
+    firstSeenAt,
+    lastSeenAt: nowIso,
+    postedAt,
+    previousPostedAt: options.existingPostedAt ?? null,
+    upstreamVerdict: job.freshnessVerdict ?? null,
+    now,
+  });
+
+  const itarRestricted = detectItarRestrictions(fullText);
+  const experienceYears = extractYearsOfExperience(fullText);
+  const countryCode = normalizeCountryCode(job.country, location);
+  const requiresCitizenship = Array.isArray(job.requiresCitizenship)
+    ? job.requiresCitizenship
+        .map((c) => c.trim().toUpperCase())
+        .filter((c) => ISO2_RE.test(c))
+    : itarRestricted
+      ? ["US"]
+      : [];
+
+  const row: TableInsert<"job_postings"> = {
+    source: job.source?.trim() || options.source,
+    source_url: sourceUrl,
+    title,
+    company,
+    location,
+    country_code: countryCode,
+    sector,
+    hub,
+    workplace_type: workplaceType,
+    employment_type: job.employmentType ?? null,
+    requires_citizenship: requiresCitizenship,
+    itar_restricted: itarRestricted,
+    required_skills: requiredSkills,
+    experience_years: experienceYears,
+    raw_text: cleanedDescription || rawContent || title,
+    status: "active",
+    posted_at: postedAt,
+    first_seen_at: firstSeenAt,
+    last_seen_at: nowIso,
+    freshness_verdict: freshnessVerdict,
+  };
+
+  if (options.existingId) {
+    row.id = options.existingId;
+  } else if (job.externalKey) {
+    row.id = job.externalKey;
+  }
+
+  return row;
+}
+
+/**
+ * Turns a RawJob into the frontend JobPosting view shape.
+ */
 export function normalizeToJobPosting(job: RawJob, source: string): JobPosting {
   const location = job.location ?? "Not specified";
-  const sector = job.sector ?? "aerospace";
   const content = job.content ?? "";
-  const fullText = `${job.title} ${location} ${content}`;
+  const cleanedDescription = sanitizeJobDescription(content);
+  const fullText = `${job.title} ${location} ${cleanedDescription}`;
+  const workplaceType =
+    job.workplaceType ?? detectWorkplaceType(location, job.title, cleanedDescription);
+  const requiredSkills = extractJobRequiredSkills(fullText, job.requiredSkills);
+  const { sector, hub } = classifyJobSectorAndHub(
+    {
+      title: job.title,
+      description: cleanedDescription,
+      requiredSkills,
+      hintSector: job.sector,
+      location,
+      workplaceType,
+    },
+    { enabledOnly: false }
+  );
 
-  const cluster = detectCluster(location, sector);
+  const canonicalSector = sector ?? normalizeSectorId(job.sector) ?? "tech";
   const itarRestricted = detectItarRestrictions(fullText);
   const experienceYears = extractYearsOfExperience(fullText) ?? undefined;
+  const canonicalUrl = canonicalizeSourceUrl(job.url) || job.url;
 
   return {
-    id: `${source}_${job.id}`,
+    id: job.externalKey ?? `${source}_${job.id}`,
     title: job.title,
     company: job.company,
     location,
-    remote: location.toLowerCase().includes("remote"),
-    source,
+    countryCode: normalizeCountryCode(job.country, location),
+    remote: workplaceType === "remote",
+    workplaceType,
+    source: job.source ?? source,
     postedAt: job.postedAt ?? "date unknown",
     matchScore: 0,
     keySkillsMatched: [],
-    keySkillsMissing: [],
-    description: job.content ?? undefined,
-    url: job.url,
-    cluster,
-    sector,
+    keySkillsMissing: requiredSkills,
+    requiredSkills,
+    description: cleanedDescription || undefined,
+    url: canonicalUrl,
+    hub,
+    cluster: hub,
+    sector: canonicalSector,
     itarRestricted,
     status: "active",
+    freshnessVerdict:
+      job.freshnessVerdict ??
+      computeFreshnessVerdict({
+        firstSeenAt: job.firstSeenAt,
+        postedAt: job.postedAt,
+      }),
     experienceYears,
   };
 }
-

@@ -1,7 +1,11 @@
-// Shared types for the discovery engine. Deliberately modeled after
-// open-jobs' AtsFetcher pattern (one interface, one implementation per
-// ATS platform) and pinloop's structured-row philosophy: every adapter
-// hands back the same shape, however different the source's own API is.
+import type { FreshnessVerdict, WorkplaceType } from "@/lib/db-types";
+
+// Shared types for the four-layer Ingest Pipeline (ADR-0002).
+// Every adapter across Layers 1–4 produces normalized RawJob records and optional
+// upstream removal signals so core persistence, deduplication, Freshness Verdicts,
+// and 30-day stale cleanup stay centralized in pipeline.ts.
+
+export type IngestLayer = 1 | 2 | 3 | 4;
 
 export type RawJob = {
   /** The ID the source itself uses — unique within that source, not globally. */
@@ -17,10 +21,33 @@ export type RawJob = {
   content: string | null;
   sector?: string;
   country?: string;
+  /** Optional canonical source identifier override (defaults to adapter id). */
+  source?: string;
+  /** Optional deterministic primary key override for new rows (e.g. "open-jobs:<key>"). */
+  externalKey?: string;
+  /** Optional workplace arrangement hint from upstream feed. */
+  workplaceType?: WorkplaceType;
+  /** Optional employment type label (e.g. "Full-time", "Contract"). */
+  employmentType?: string | null;
+  /** Optional upstream first-seen ISO timestamp (e.g. from open-jobs). */
+  firstSeenAt?: string | null;
+  /** Optional upstream Freshness Verdict hint. */
+  freshnessVerdict?: FreshnessVerdict;
+  /** Optional explicit required skills from upstream feed. */
+  requiredSkills?: string[];
+  /** Optional explicit ISO-2 citizenship codes required by the posting. */
+  requiresCitizenship?: string[];
 };
 
 export type FetchResult =
-  | { status: "ok"; jobs: RawJob[] }
+  | {
+      status: "ok";
+      jobs: RawJob[];
+      /** Upstream removed URLs (raw or canonical) to transition to status = "closed". */
+      removedUrls?: string[];
+      /** Upstream removed deterministic IDs (e.g. "open-jobs:<key>") to transition to status = "closed". */
+      removedIds?: string[];
+    }
   | { status: "gone" } // source slug/tenant doesn't exist (404) — company registry entry is stale
   | { status: "error"; message: string };
 
@@ -32,6 +59,10 @@ export type JobFilter = {
   query?: string;
   limit?: number;
   requireEntryLevel?: boolean;
+  /** Optional injectable fetch transport for offline/deterministic boundary tests. */
+  fetchImpl?: typeof fetch;
+  /** Optional reference clock for deterministic Freshness Verdict computation. */
+  now?: Date;
 };
 
 export interface JobAdapter {
@@ -39,6 +70,10 @@ export interface JobAdapter {
   readonly name: string;
   readonly sector: string;
   readonly country: string;
+  /** Ingest Pipeline layer (1=open-jobs, 2=LATAM/remote, 3=MX aggregators, 4=Company Watchlist ATS). */
+  readonly layer?: IngestLayer;
+  /** Whether the adapter runs by default in scheduled syncs (defaults to true). */
+  readonly enabled?: boolean;
   fetchJobs(filter?: JobFilter): Promise<FetchResult>;
 }
 
@@ -54,11 +89,10 @@ export interface AtsAdapter {
 // "tenant"/"site" pair).
 export type CompanyEntry = {
   company: string;
-  adapter: "greenhouse" | "lever" | "workday" | "safran-drupal";
+  adapter: "greenhouse" | "lever" | "workday" | "safran-drupal" | "successfactors" | "ashby";
   params: Record<string, string>;
   /** True if this entry's params have been checked against the live source. Unverified entries are still fetched, just flagged in the coverage report. */
   verified: boolean;
   sector?: string;
   country?: string;
 };
-

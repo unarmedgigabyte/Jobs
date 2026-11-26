@@ -1,21 +1,8 @@
-import { readFileSync, existsSync } from "fs";
-import { join } from "path";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { ResumeProfileManager } from "@/components/cv/ResumeProfileManager";
-import type { JobPosting, CvDiffEntry } from "@/lib/types";
-
-function getJobById(jobId?: string): JobPosting | undefined {
-  if (!jobId) return undefined;
-  const path = join(process.cwd(), "data", "jobs.json");
-  if (!existsSync(path)) return undefined;
-  try {
-    const raw = JSON.parse(readFileSync(path, "utf-8"));
-    const jobs: JobPosting[] = Array.isArray(raw.jobs) ? raw.jobs : [];
-    return jobs.find((j) => j.id === jobId);
-  } catch {
-    return undefined;
-  }
-}
+import { getPublicJobById } from "@/lib/public-jobs";
+import { listResumeProfiles, ResumeProfileAuthError } from "@/lib/resume-profiles";
+import type { CloudResumeProfile } from "@/lib/types";
 
 export default async function CvCustomizerPage({
   searchParams,
@@ -24,17 +11,33 @@ export default async function CvCustomizerPage({
 }) {
   const params = await searchParams;
   const jobId = params?.jobId;
-  const targetJob = getJobById(jobId);
+  const requestedProfileId = params?.profileId;
+
+  const [targetJob, resumeLibrary] = await Promise.all([
+    jobId ? getPublicJobById(jobId) : Promise.resolve(null),
+    listResumeProfiles().catch((error): {
+      profiles: CloudResumeProfile[];
+      activeProfileId: string | null;
+    } => {
+      if (!(error instanceof ResumeProfileAuthError)) {
+        console.warn("Could not preload cloud Resume Profiles:", error);
+      }
+      return { profiles: [], activeProfileId: null };
+    }),
+  ]);
 
   return (
     <>
       <PageHeader
-        title="Resume profiles &amp; editor"
-        description="Manage multi-role CV profiles, edit markdown in real time with live preview, and export to PDF or markdown."
+        title="Resume Profiles &amp; Editor"
+        description="Manage up to 5 cloud Resume Profiles, inline-edit on the paper canvas, select your Active Resume, and export ATS Vector PDFs."
       />
       <ResumeProfileManager
+        initialProfiles={resumeLibrary.profiles}
+        initialActiveProfileId={resumeLibrary.activeProfileId}
+        initialSelectedProfileId={requestedProfileId}
         initialJobId={jobId}
-        targetJob={targetJob}
+        targetJob={targetJob ?? undefined}
         jobTitle={targetJob?.title || (jobId ? "Target Role" : undefined)}
       />
     </>

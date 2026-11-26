@@ -1,88 +1,67 @@
 "use server";
 
-import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { ONBOARDING_COOKIE, parseDraft, type OnboardingDraft } from "@/lib/onboarding";
+import {
+  completeOnboarding,
+  OnboardingAuthError,
+  saveBasicsStepDraft,
+  saveNameStepDraft,
+  savePreferencesStepDraft,
+  saveResumeStepDraft,
+} from "@/lib/onboarding-service";
 
-// PLACEHOLDER PERSISTENCE: onboarding answers accumulate in a short-
-// lived, httpOnly cookie across steps rather than a real database — fine
-// for demoing the flow end to end, but step 5 collects EEO self-
-// identification data (race, gender, veteran/disability status), which
-// is genuinely sensitive and needs proper encrypted server-side storage
-// (security framework, architecture doc §2.1) before this goes anywhere
-// near real users. See prisma/schema.prisma's EeoResponse model, kept
-// deliberately separate from Profile for the same reason — swap this
-// cookie for a real PATCH /api/profile call before launch.
-
-async function readDraft(): Promise<OnboardingDraft> {
-  const cookieStore = await cookies();
-  return parseDraft(cookieStore.get(ONBOARDING_COOKIE)?.value);
-}
-
-async function writeDraft(draft: OnboardingDraft) {
-  const cookieStore = await cookies();
-  cookieStore.set(ONBOARDING_COOKIE, JSON.stringify(draft), {
-    httpOnly: true,
-    sameSite: "lax",
-    path: "/",
-  });
+function redirectOnError(stepPath: string, error: unknown): never {
+  if (error instanceof OnboardingAuthError) {
+    redirect("/login?error=session_expired");
+  }
+  const message =
+    error instanceof Error ? error.message : "An unexpected error occurred while saving.";
+  redirect(`${stepPath}?error=${encodeURIComponent(message)}`);
 }
 
 export async function saveResumeStep(formData: FormData) {
-  const draft = await readDraft();
-  draft.fullName = String(formData.get("fullName") ?? draft.fullName ?? "");
-  draft.email = String(formData.get("email") ?? draft.email ?? "");
-  draft.phone = String(formData.get("phone") ?? draft.phone ?? "");
-  draft.location = String(formData.get("location") ?? draft.location ?? "");
-  await writeDraft(draft);
+  try {
+    await saveResumeStepDraft(formData);
+  } catch (error) {
+    redirectOnError("/onboarding/resume", error);
+  }
   redirect("/onboarding/name");
 }
 
 export async function saveNameStep(formData: FormData) {
-  const draft = await readDraft();
-  draft.fullName = String(formData.get("fullName") ?? "");
-  draft.address = String(formData.get("address") ?? "");
-  draft.city = String(formData.get("city") ?? "");
-  draft.region = String(formData.get("region") ?? "");
-  draft.country = String(formData.get("country") ?? "");
-  await writeDraft(draft);
+  try {
+    await saveNameStepDraft(formData);
+  } catch (error) {
+    redirectOnError("/onboarding/name", error);
+  }
   redirect("/onboarding/basics");
 }
 
 export async function saveBasicsStep(formData: FormData) {
-  const draft = await readDraft();
-  draft.phone = String(formData.get("phone") ?? draft.phone ?? "");
-  draft.headline = String(formData.get("headline") ?? "");
-  draft.linkedin = String(formData.get("linkedin") ?? "");
-  await writeDraft(draft);
+  try {
+    await saveBasicsStepDraft(formData);
+  } catch (error) {
+    redirectOnError("/onboarding/basics", error);
+  }
   redirect("/onboarding/preferences");
 }
 
 export async function savePreferencesStep(formData: FormData) {
-  const draft = await readDraft();
-  draft.employmentTypes = formData.getAll("employmentTypes").map(String);
-  draft.citizenshipStatus = String(formData.get("citizenshipStatus") ?? "");
-  draft.hideRestrictedCitizenshipJobs = formData.get("hideRestrictedCitizenshipJobs") === "on";
-  draft.applyScope = (formData.get("applyScope") as "worldwide" | "specific") ?? "worldwide";
-  draft.applyCountries = String(formData.get("applyCountries") ?? "");
-  await writeDraft(draft);
+  try {
+    await savePreferencesStepDraft(formData);
+  } catch (error) {
+    redirectOnError("/onboarding/preferences", error);
+  }
   redirect("/onboarding/eeo");
 }
 
 export async function finishOnboarding(formData: FormData) {
-  const draft = await readDraft();
-  draft.gender = String(formData.get("gender") ?? "");
-  draft.raceEthnicity = String(formData.get("raceEthnicity") ?? "");
-  draft.veteranStatus = String(formData.get("veteranStatus") ?? "");
-  draft.disabilityStatus = String(formData.get("disabilityStatus") ?? "");
-
-  // TODO: this is where the assembled draft should be persisted via a
-  // real PATCH /api/profile (Postgres-backed) call instead of just being
-  // read back out of a cookie that's about to be deleted.
-  const next = draft.next;
-
-  const cookieStore = await cookies();
-  cookieStore.delete(ONBOARDING_COOKIE);
-
-  redirect(next ? `/cv-customizer?jobId=${next}` : "/dashboard");
+  let redirectTo = "/dashboard";
+  try {
+    const result = await completeOnboarding(formData);
+    redirectTo = result.redirectTo;
+  } catch (error) {
+    redirectOnError("/onboarding/eeo", error);
+  }
+  redirect(redirectTo);
 }

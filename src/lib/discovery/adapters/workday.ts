@@ -1,4 +1,11 @@
 import type { AtsAdapter, CompanyEntry, FetchResult, JobAdapter, JobFilter, RawJob } from "../types";
+import {
+  ATS_MAX_CONCURRENCY,
+  ATS_MAX_PAGES,
+  atsFetch,
+  mapWithConcurrency,
+  matchesAtsLocationFilter,
+} from "./ats-http";
 
 // Workday's internal CXS (Candidate Experience System) endpoint. This
 // is UNDOCUMENTED but genuinely public — it's the same JSON endpoint
@@ -44,6 +51,7 @@ export class WorkdayJobAdapter implements JobAdapter {
   readonly name: string;
   readonly sector: string;
   readonly country: string;
+  readonly layer = 4 as const;
   readonly tenant: string;
   readonly site: string;
   readonly dataCenter: string;
@@ -64,13 +72,13 @@ export class WorkdayJobAdapter implements JobAdapter {
     }
 
     const base = `https://${this.tenant}.${this.dataCenter}.myworkdayjobs.com/wday/cxs/${this.tenant}/${this.site}`;
-    const all: WdJobPosting[] = [];
-    let offset = 0;
+    const matched: WdJobPosting[] = [];
     const searchText = filter?.query || filter?.title || "";
 
     try {
-      for (;;) {
-        const res = await fetch(`${base}/jobs`, {
+      for (let page = 0; page < ATS_MAX_PAGES; page += 1) {
+        const offset = page * PAGE_SIZE;
+        const res = await atsFetch(filter?.fetchImpl, `${base}/jobs`, {
           method: "POST",
           headers: { "content-type": "application/json", "user-agent": "flowfru-discovery/0.1" },
           body: JSON.stringify({ appliedFacets: {}, limit: PAGE_SIZE, offset, searchText }),
@@ -80,29 +88,36 @@ export class WorkdayJobAdapter implements JobAdapter {
 
         const body = (await res.json()) as WdListResponse;
         if (!body.jobPostings || body.jobPostings.length === 0) break;
-        all.push(...body.jobPostings);
-        offset += PAGE_SIZE;
-        if (offset >= body.total || (filter?.limit && all.length >= filter.limit)) break;
+
+        // Location filter runs per page, and the limit is evaluated against the
+        // filtered set, so matching roles on later pages are never dropped.
+        for (const posting of body.jobPostings) {
+          if (
+            matchesAtsLocationFilter({
+              filterLocation: filter?.location,
+              locationText: posting.locationsText,
+              title: posting.title,
+              url: posting.externalPath,
+            })
+          ) {
+            matched.push(posting);
+          }
+        }
+        if (offset + PAGE_SIZE >= body.total || (filter?.limit && matched.length >= filter.limit)) break;
       }
     } catch (err) {
       return { status: "error", message: (err as Error).message };
     }
 
-    const filteredPostings = all.filter((posting) => {
-      if (filter?.location) {
-        const loc = (posting.locationsText || "").toLowerCase();
-        if (!loc.includes(filter.location.toLowerCase())) return false;
-      }
-      return true;
-    });
+    const targetList = filter?.limit ? matched.slice(0, filter.limit) : matched;
 
-    const targetList = filter?.limit ? filteredPostings.slice(0, filter.limit) : filteredPostings;
-
-    const jobs: RawJob[] = await Promise.all(
-      targetList.map(async (posting) => {
+    const jobs: RawJob[] = await mapWithConcurrency(
+      targetList,
+      ATS_MAX_CONCURRENCY,
+      async (posting) => {
         let description: string | null = null;
         try {
-          const detailRes = await fetch(`${base}/job${posting.externalPath}`, {
+          const detailRes = await atsFetch(filter?.fetchImpl, `${base}/job${posting.externalPath}`, {
             headers: { "user-agent": "flowfru-discovery/0.1" },
           });
           if (detailRes.ok) {
@@ -110,7 +125,7 @@ export class WorkdayJobAdapter implements JobAdapter {
             description = detail.jobPostingInfo?.jobDescription ?? null;
           }
         } catch {
-          // ignore single posting detail failure
+          // ignore single posting detail failure (including timeouts)
         }
 
         return {
@@ -125,7 +140,7 @@ export class WorkdayJobAdapter implements JobAdapter {
           sector: this.sector,
           country: this.country,
         };
-      })
+      }
     );
 
     return { status: "ok", jobs };

@@ -13,7 +13,7 @@ export type MultidimensionalScoreBreakdown = {
   experienceTimeline: {
     score: number; // 0-100 (25% weight)
     requiredYears: number;
-    candidateYears: number;
+    candidateYears: number | null;
     details: string;
   };
   educationCertifications: {
@@ -21,6 +21,8 @@ export type MultidimensionalScoreBreakdown = {
     matchedCredentials: string[];
     details: string;
   };
+  itarCleared?: boolean;
+  itarDetails?: string;
 };
 
 export type JobPosting = {
@@ -31,24 +33,36 @@ export type JobPosting = {
   remote: boolean;
   source: string;
   postedAt: string;
-  matchScore: number; // 0-100, produced by the LLM orchestration layer; 0 means "not scored yet"
+  matchScore: number; // 0-100 dynamic Match Score computed against Active Resume; 0 means "not scored yet"
   keySkillsMatched: string[];
   keySkillsMissing: string[];
+  /** Raw required skills extracted from the posting before resume comparison. */
+  requiredSkills?: string[];
   /** Full job description (HTML or plain text) — shown when a listing expands. */
   description?: string;
   /** The real listing on the company's own site/board. */
   url?: string;
-  /** Aerospace or industry regional cluster (e.g., Querétaro, Chihuahua, Mexicali). */
+  /** ISO-2 country code from canonical job_postings schema (defaults to "MX"). */
+  countryCode?: string;
+  /** Regional Hub identifier (e.g., remote_mx_latam, cdmx, monterrey, guadalajara, queretaro, other_mx). */
+  hub?: string;
+  /** Workplace arrangement from canonical job_postings schema. */
+  workplaceType?: "remote" | "hybrid" | "onsite";
+  /** Legacy alias for regional Hub (kept for backward compatibility). */
   cluster?: string;
-  /** Industry sector slug (e.g. aerospace, automotive, software). */
+  /** Industry Sector slug (e.g. data, tech, aerospace, automotive). */
   sector?: string;
+  /** Explicit ISO-2 citizenship codes required by the posting, if any. */
+  requiresCitizenship?: string[];
   /** True if job mentions ITAR, US Person, or security clearance requirements. */
   itarRestricted?: boolean;
-  /** Liveness status: active or soft-expired. */
+  /** Liveness status: active or closed. */
   status?: "active" | "closed";
+  /** Freshness Verdict from Ingest Pipeline (fresh | stale | restamped | ghost). */
+  freshnessVerdict?: "fresh" | "stale" | "restamped" | "ghost";
   /** Required years of experience extracted from JD. */
   experienceYears?: number;
-  /** Multidimensional Jobright-aligned match breakdown. */
+  /** Dynamic 4-axis Score Breakdown computed against Active Resume. */
   multidimensionalScore?: MultidimensionalScoreBreakdown;
 };
 
@@ -73,30 +87,28 @@ export type ResumeProfile = {
   targetRole: string;
   content: string;
   updatedAt: string;
+  parsedSkills?: string[];
+  isActive?: boolean;
+  isMaster?: boolean;
+  createdAt?: string;
 };
 
-export type ApplicationStage = "prospect" | "applied" | "screening" | "interview" | "offer" | "rejected" | "withdrawn";
-
-export type ApplicationRecord = {
+export type CloudResumeProfile = {
   id: string;
-  jobId: string;
-  jobTitle: string;
-  company: string;
-  location: string;
-  appliedDate: string;
-  stage: ApplicationStage;
-  resumeProfileId?: string;
-  resumeProfileName?: string;
-  notes?: string;
-  lastFollowUpDate?: string;
-  needsFollowUp?: boolean;
+  name: string;
+  targetRole: string;
+  content: string;
+  parsedSkills: string[];
+  isActive: boolean;
+  isMaster: boolean;
+  createdAt: string;
+  updatedAt: string;
 };
 
 export type BackupArchive = {
   version: string;
   exportedAt: string;
   profiles: ResumeProfile[];
-  applications?: ApplicationRecord[];
   searchPreferences?: {
     sector: string;
     cluster: string;

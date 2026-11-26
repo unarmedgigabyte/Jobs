@@ -2,39 +2,33 @@
 
 import { useState } from "react";
 import { logout } from "@/lib/auth-actions";
-import { useLLMSettings } from "@/lib/llm/storage";
+import { useByokStatus } from "@/lib/llm/byok-client";
 import { LLMSettingsModal } from "@/components/llm/LLMSettingsModal";
 
-export function TopBar() {
+export function TopBar({
+  userInitial,
+  userName,
+}: {
+  userInitial: string;
+  userName?: string | null;
+}) {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  const { settings, isHydrated } = useLLMSettings();
+  const { status, isLoaded } = useByokStatus();
 
   const getProviderBadge = () => {
-    if (!isHydrated) {
-      return { label: "AI Settings", icon: "✨", isByok: false };
+    if (!isLoaded) {
+      return { label: "BYOK Key", icon: "🔑", isConfigured: false };
     }
-    switch (settings.activeProvider) {
+    if (!status.configured || !status.activeProvider) {
+      return { label: "BYOK Key Settings", icon: "🔑", isConfigured: false };
+    }
+    switch (status.activeProvider) {
       case "anthropic":
-        return {
-          label: "Claude",
-          icon: "🤖",
-          isByok: Boolean(settings.anthropic.apiKey),
-        };
+        return { label: "Claude", icon: "🤖", isConfigured: true };
       case "openai":
-        return {
-          label: "ChatGPT",
-          icon: "⚡",
-          isByok: Boolean(settings.openai.apiKey),
-        };
+        return { label: "ChatGPT", icon: "⚡", isConfigured: true };
       case "gemini":
-        return {
-          label: "Gemini",
-          icon: "💎",
-          isByok: Boolean(settings.gemini.apiKey),
-        };
-      case "manual":
-      default:
-        return { label: "Free Prompt Mode", icon: "📋", isByok: false };
+        return { label: "Gemini", icon: "💎", isConfigured: true };
     }
   };
 
@@ -46,37 +40,41 @@ export function TopBar() {
         <p className="text-sm text-slate">Good to see you back.</p>
 
         <div className="flex items-center gap-3 md:gap-4">
-          {/* BYOK / AI Settings Pill Button */}
+          {/* Encrypted BYOK Settings Pill Button */}
           <button
             type="button"
             onClick={() => setIsSettingsOpen(true)}
             className="flex items-center gap-1.5 rounded-full border border-sky-deep/20 bg-white px-3 py-1.5 text-xs font-medium text-ink shadow-sm transition-all hover:border-sky-deep/50 hover:bg-sky-soft/40"
-            title="Configure BYOK API keys & AI models"
+            title="Configure encrypted BYOK Key & allowlisted AI models"
           >
             <span>{badge.icon}</span>
             <span className="hidden sm:inline font-semibold">{badge.label}</span>
-            {badge.isByok ? (
-              <span className="rounded bg-sky-soft px-1.5 py-0.2 text-[10px] font-semibold text-sky-deep">
+            {badge.isConfigured ? (
+              <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
                 BYOK
               </span>
             ) : (
-              <span className="rounded bg-slate/10 px-1.5 py-0.2 text-[10px] text-slate">
-                Zero-Cost
+              <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
+                Setup
               </span>
             )}
           </button>
 
           <form action={logout}>
-            <button type="submit" className="text-sm text-slate hover:text-ink transition-colors">
+            <button
+              type="submit"
+              className="text-sm text-slate hover:text-ink transition-colors"
+            >
               Sign out
             </button>
           </form>
 
           <div
             className="flex h-8 w-8 items-center justify-center rounded-full bg-sky text-sm font-medium text-ink shadow-sm"
-            aria-hidden
+            title={userName ?? undefined}
+            aria-label={userName ? `Signed in as ${userName}` : "User profile"}
           >
-            M
+            {userInitial}
           </div>
         </div>
       </div>

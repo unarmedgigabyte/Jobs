@@ -1,25 +1,42 @@
 import { OnboardingShell } from "@/components/onboarding/OnboardingShell";
 import { savePreferencesStep } from "@/lib/onboarding-actions";
-import { LABEL, SELECT_FIELD } from "@/lib/field-styles";
+import { readOnboardingDraft } from "@/lib/onboarding-service";
+import { normalizeCountryCodeList } from "@/lib/onboarding";
+import { CountrySelect } from "@/components/onboarding/CountrySelect";
+import { CountryMultiSelect } from "@/components/onboarding/CountryMultiSelect";
+import { LABEL } from "@/lib/field-styles";
 import { CTA_FULL } from "@/lib/cta-styles";
 
 const EMPLOYMENT_TYPES = ["Full-time", "Part-time", "Contract", "Internship"];
-const CITIZENSHIP_OPTIONS = [
-  "U.S. citizen",
-  "Permanent resident / Green card holder",
-  "Visa holder (e.g. H-1B, OPT)",
-  "Not a U.S. citizen",
-  "Prefer not to say",
-];
 
-export default function PreferencesStepPage() {
+export default async function PreferencesStepPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ error?: string }>;
+}) {
+  const [{ error }, draft] = await Promise.all([searchParams, readOnboardingDraft()]);
+  const selectedTypes =
+    draft.employmentTypes && draft.employmentTypes.length > 0
+      ? draft.employmentTypes
+      : ["Full-time"];
+  const initialCountries = normalizeCountryCodeList(draft.applyCountries, ["MX"]);
+
   return (
     <OnboardingShell
       step={4}
       title="What kind of roles are you after?"
-      description="This shapes what shows up in your feed — you can change it anytime."
+      description="Set your Citizenship and Apply Scope — you can change them anytime in your Candidate Profile."
     >
       <form action={savePreferencesStep} className="space-y-6">
+        {error && (
+          <div
+            role="alert"
+            className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800"
+          >
+            {error}
+          </div>
+        )}
+
         <div>
           <label className={LABEL}>Employment type</label>
           <div className="flex flex-wrap gap-2">
@@ -28,47 +45,51 @@ export default function PreferencesStepPage() {
                 key={type}
                 className="flex items-center gap-2 rounded-full border border-ink/15 px-4 py-2 text-sm text-ink has-[:checked]:border-sky-deep has-[:checked]:bg-sky-soft"
               >
-                <input type="checkbox" name="employmentTypes" value={type} className="accent-sky" />
+                <input
+                  type="checkbox"
+                  name="employmentTypes"
+                  value={type}
+                  defaultChecked={selectedTypes.includes(type)}
+                  className="accent-sky"
+                />
                 {type}
               </label>
             ))}
           </div>
         </div>
 
-        <div>
-          <label className={LABEL}>Citizenship / work authorization status</label>
-          <select name="citizenshipStatus" className={SELECT_FIELD} defaultValue={CITIZENSHIP_OPTIONS[0]}>
-            {CITIZENSHIP_OPTIONS.map((opt) => (
-              <option key={opt} value={opt}>
-                {opt}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <label className="flex items-start gap-3 text-sm text-ink">
-          <input type="checkbox" name="hideRestrictedCitizenshipJobs" className="mt-1 accent-sky" />
-          <span>Hide roles that require a citizenship or work authorization I don&apos;t hold</span>
-        </label>
-
-        <div>
-          <label className={LABEL}>Where do you want to apply?</label>
-          <div className="space-y-2">
-            <label className="flex items-center gap-2 text-sm text-ink">
-              <input type="radio" name="applyScope" value="worldwide" defaultChecked className="accent-sky" />
-              Worldwide — show me everything
-            </label>
-            <label className="flex items-center gap-2 text-sm text-ink">
-              <input type="radio" name="applyScope" value="specific" className="accent-sky" />
-              Specific countries
-            </label>
-          </div>
-          <input
-            name="applyCountries"
-            placeholder="e.g. United States, Canada, Netherlands"
-            className="mt-2 w-full rounded-xl border border-ink/15 px-4 py-3 text-sm text-ink placeholder:text-slate focus:border-sky-deep focus:outline-none"
+        <div className="grid gap-4 sm:grid-cols-2">
+          <CountrySelect
+            id="primaryCitizenship"
+            name="primaryCitizenship"
+            label="Primary citizenship"
+            defaultValue={draft.primaryCitizenship || "MX"}
+          />
+          <CountrySelect
+            id="secondaryCitizenship"
+            name="secondaryCitizenship"
+            label="Secondary citizenship (optional)"
+            defaultValue={draft.secondaryCitizenship || ""}
+            placeholder="None"
+            allowEmpty
           />
         </div>
+
+        <CountryMultiSelect
+          name="applyCountries"
+          label="Apply Scope"
+          initialCountries={initialCountries}
+        />
+
+        <label className="flex cursor-pointer items-start gap-3 text-sm text-ink">
+          <input
+            type="checkbox"
+            name="hideRestrictedCitizenshipJobs"
+            defaultChecked={Boolean(draft.hideRestrictedCitizenshipJobs)}
+            className="mt-1 rounded accent-sky"
+          />
+          <span>Hide roles that require citizenship or work authorization I do not hold</span>
+        </label>
 
         <button type="submit" className={CTA_FULL}>
           Continue

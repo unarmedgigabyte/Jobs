@@ -1,0 +1,103 @@
+# FlowFRU
+
+Job discovery, resume matching, and AI-assisted resume tailoring workspace focused on Mexico Data & Analytics and Tech roles, structured to expand to additional sectors and countries over time.
+
+## Language
+
+### Jobs & Discovery
+
+**Job Posting**:
+A single open role available for discovery, scoring, and resume tailoring, whether collected automatically from an external source or added as a **Manual Job Entry**.
+_Avoid_: Listing, opening, vacancy, job card
+
+**Sector**:
+A top-level industry category that groups **Job Postings** and drives filtering; currently active for Data & Analytics and Software & Tech, with Aerospace & Defense and Automotive & EV defined as dormant sectors ready to activate later.
+_Avoid_: Industry, vertical, track
+
+**Hub**:
+A geographic region or remote work bucket within a country (such as Remote Mexico/LatAm, CDMX, Monterrey, Guadalajara, or Querétaro) used to filter **Job Postings**.
+_Avoid_: Cluster, metro, city bucket
+
+**Freshness Verdict**:
+A status assigned to a **Job Posting** based on how long it has been observed and whether it is still present at its source: Fresh, Stale, Re-stamped, or Ghost.
+_Avoid_: Liveness, age tag, staleness flag
+
+**Ingest Pipeline**:
+The scheduled and on-demand process that collects **Job Postings** from the global career-site feed, regional and remote job feeds, broad aggregator APIs, and the **Company Watchlist**, deduplicates them, and marks vanished roles closed.
+_Avoid_: Sync job, scraper, crawler
+
+**ATS (Applicant Tracking System)**:
+The hiring software an employer uses to publish **Job Postings** and receive candidate applications.
+_Avoid_: Career portal, HR system
+
+**ATS Adapter**:
+A vendor-specific connector that reads **Job Postings** directly from an employer's **ATS**.
+_Avoid_: Scraper, spider, board fetcher
+
+**Company Watchlist**:
+A curated list of specific target employers polled directly via **ATS Adapters**, independent of broad job feeds.
+_Avoid_: Company registry, board list
+
+**Manual Job Entry**:
+A **Job Posting** added directly by a candidate pasting a role's title, company, link, and description text so it can be scored and tailored alongside automatically ingested roles.
+_Avoid_: Community listing, scraped URL, job submission
+
+**ITAR Restriction**:
+A flag on a **Job Posting** indicating the role requires specific nationality, export-control eligibility, or security clearance.
+_Avoid_: Clearance tag, citizenship lock
+
+### Candidate & Resumes
+
+**Candidate Profile**:
+A signed-in user's personal identity, contact details, **Citizenship**, **Apply Scope**, and work preferences, kept ready for job filtering and future application autofill.
+_Avoid_: Account, user settings, bio
+
+**EEO Response**:
+Voluntary demographic self-identification (gender, race or ethnicity, veteran status, and disability status) stored strictly isolated from the **Candidate Profile** for future application autofill and clearable at any time.
+_Avoid_: Demographics, compliance form, diversity fields
+
+**Citizenship**:
+A candidate's primary nationality and optional secondary nationality, used to evaluate **ITAR Restrictions** and cross-border role eligibility.
+_Avoid_: Nationality, passport, work auth
+
+**Apply Scope**:
+The set of countries in which a candidate wants to discover **Job Postings**, defaulting to Mexico.
+_Avoid_: Target countries, geo filter
+
+**Onboarding Draft**:
+Temporary state saved while a new user progresses through initial setup before their **Candidate Profile**, **EEO Response**, and first **Resume Profile** are finalized.
+_Avoid_: Wizard state, signup cookie
+
+**Resume Profile**:
+One of up to five saved, editable CV variants belonging to a candidate, with exactly one marked as the **Active Resume** for scoring against **Job Postings**.
+_Avoid_: CV draft, resume file, master doc
+
+**Active Resume**:
+The single **Resume Profile** currently selected to compute **Match Scores** across the job feed.
+_Avoid_: Default CV, primary resume
+
+### Matching & Tailoring
+
+**Match Score**:
+A 0–100 rating computed dynamically for a specific pair of **Active Resume** and **Job Posting** across four weighted dimensions: Title/Seniority (25%), Technical Skills (35%), Experience Timeline (25%), and Education/Certifications (15%).
+_Avoid_: Compatibility, fit rating, static job score
+
+**Score Breakdown**:
+The per-dimension explanation behind a **Match Score**, showing why a **Resume Profile** scored high or low against a **Job Posting**.
+_Avoid_: Multidimensional breakdown, score card
+
+**Tailoring Session**:
+An interactive workflow where a candidate selects missing skills via a **Keyword Checklist** and triggers AI rewriting of their **Resume Profile** bullets to align phrasing with a target **Job Posting**.
+_Avoid_: Tailoring call, CV optimization, prompt run
+
+**Keyword Checklist**:
+The list of recommended skills and terms extracted from a **Job Posting** that are missing from the candidate's **Resume Profile**; the candidate ticks only the keywords they genuinely possess before AI rewriting runs.
+_Avoid_: Missing keywords, skill tags
+
+**BYOK Key**:
+A user-supplied AI provider API key stored encrypted on the candidate's account to power **Tailoring Sessions** directly under their own provider billing.
+_Avoid_: LLM settings, free tier key, provider token
+
+**ATS Vector PDF**:
+A clean, selectable-text PDF generated directly from a tailored **Resume Profile** with a customizable filename, formatted for reliable parsing by employer **ATS** software.
+_Avoid_: Export file, print view, resume snapshot

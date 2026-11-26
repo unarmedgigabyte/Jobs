@@ -1,9 +1,16 @@
 import { CompanyBadge } from "./CompanyBadge";
 import { MatchDial } from "@/components/jobs/MatchDial";
+import { FreshnessBadge } from "@/components/jobs/FreshnessBadge";
+import { getHubName, getSectorById } from "@/lib/sectors";
 import type { JobPosting } from "@/lib/types";
 
 export function JobBoardCard({ job, onSelect }: { job: JobPosting; onSelect: () => void }) {
   const isClosed = job.status === "closed";
+  const hubDisplayName = getHubName(job.hub || job.cluster);
+  const sectorDisplayName = job.sector
+    ? getSectorById(job.sector)?.name ?? job.sector
+    : null;
+  const itarCleared = job.multidimensionalScore?.itarCleared;
 
   return (
     <button
@@ -23,26 +30,40 @@ export function JobBoardCard({ job, onSelect }: { job: JobPosting; onSelect: () 
               [Closed / Expired]
             </span>
           )}
-          {job.itarRestricted && (
-            <span className="rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-2xs font-semibold uppercase tracking-wider text-amber-900" title="Restricted Citizenship / ITAR Export Control">
-              ITAR / US Person
-            </span>
-          )}
+          <FreshnessBadge verdict={job.freshnessVerdict} />
+          {job.itarRestricted &&
+            (itarCleared ? (
+              <span
+                className="rounded-full border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-2xs font-semibold uppercase tracking-wider text-emerald-800"
+                title="Candidate meets US Person / ITAR eligibility"
+              >
+                ITAR Eligible
+              </span>
+            ) : (
+              <span
+                className="rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-2xs font-semibold uppercase tracking-wider text-amber-900"
+                title="Restricted Citizenship / ITAR Export Control"
+              >
+                ITAR / US Person
+              </span>
+            ))}
         </div>
 
         <p className="mt-1 text-sm text-slate">
           {job.company} · {job.location}
-          {job.cluster && job.cluster !== "Mexico / Other Hub" && (
-            <span className="ml-1.5 font-medium text-sky-deep">({job.cluster} Hub)</span>
+          {hubDisplayName && (
+            <span className="ml-1.5 font-medium text-sky-deep">({hubDisplayName})</span>
           )}
         </p>
 
         <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs text-slate">
-          <span className="rounded-md bg-surface px-2 py-0.5 text-2xs text-slate font-medium">
-            via {job.source}
-          </span>
+          {sectorDisplayName && (
+            <span className="rounded-md bg-sky-soft/60 px-2 py-0.5 text-2xs font-medium text-sky-deep">
+              {sectorDisplayName}
+            </span>
+          )}
           {job.experienceYears && (
-            <span className="rounded-md bg-sky-soft/60 px-2 py-0.5 text-2xs text-sky-deep font-medium">
+            <span className="rounded-md bg-surface px-2 py-0.5 text-2xs font-medium text-slate">
               {job.experienceYears}+ yrs exp
             </span>
           )}
@@ -53,4 +74,3 @@ export function JobBoardCard({ job, onSelect }: { job: JobPosting; onSelect: () 
     </button>
   );
 }
-

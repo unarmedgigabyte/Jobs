@@ -1,50 +1,235 @@
 {
+  "hubs": [
+    {
+      "id": "remote_mx_latam",
+      "name": "Remote (Mexico/LatAm)",
+      "countryCode": "MX",
+      "keywords": [
+        "remote",
+        "remoto",
+        "teletrabajo",
+        "work from home",
+        "wfh",
+        "anywhere",
+        "latam",
+        "latin america",
+        "america latina",
+        "américa latina"
+      ],
+      "aliases": ["remote", "remote_mx", "remote (mexico/latam)", "latam_remote"]
+    },
+    {
+      "id": "cdmx",
+      "name": "CDMX",
+      "countryCode": "MX",
+      "keywords": [
+        "cdmx",
+        "ciudad de mexico",
+        "ciudad de méxico",
+        "mexico city",
+        "distrito federal",
+        "d.f.",
+        "polanco",
+        "santa fe",
+        "estado de mexico",
+        "estado de méxico",
+        "edomex",
+        "toluca",
+        "cuautitlan",
+        "cuautitlán",
+        "naucalpan",
+        "tlalnepantla"
+      ],
+      "aliases": ["cdmx_central", "central", "mexico city", "ciudad de mexico"]
+    },
+    {
+      "id": "monterrey",
+      "name": "Monterrey",
+      "countryCode": "MX",
+      "keywords": [
+        "monterrey",
+        "mty",
+        "san pedro garza",
+        "san pedro",
+        "nuevo leon",
+        "nuevo león",
+        "apodaca",
+        "san nicolas",
+        "san nicolás",
+        "guadalupe",
+        "santa catarina",
+        "saltillo",
+        "ramos arizpe"
+      ],
+      "aliases": ["nuevo_leon", "nuevo león", "nuevo leon / saltillo", "mty"]
+    },
+    {
+      "id": "guadalajara",
+      "name": "Guadalajara",
+      "countryCode": "MX",
+      "keywords": [
+        "guadalajara",
+        "gdl",
+        "zapopan",
+        "jalisco",
+        "tlaquepaque",
+        "tlajomulco"
+      ],
+      "aliases": ["gdl", "jalisco"]
+    },
+    {
+      "id": "queretaro",
+      "name": "Querétaro",
+      "countryCode": "MX",
+      "keywords": [
+        "queretaro",
+        "querétaro",
+        "qro",
+        "el marques",
+        "el marqués",
+        "corregidora",
+        "colon",
+        "colón"
+      ],
+      "aliases": ["qro", "querétaro", "queretaro"]
+    },
+    {
+      "id": "other_mx",
+      "name": "Other Mexico",
+      "countryCode": "MX",
+      "keywords": [
+        "mexico",
+        "méxico",
+        "puebla",
+        "tlaxcala",
+        "tijuana",
+        "mexicali",
+        "ensenada",
+        "baja california",
+        "chihuahua",
+        "juarez",
+        "juárez",
+        "hermosillo",
+        "sonora",
+        "merida",
+        "mérida",
+        "yucatan",
+        "yucatán",
+        "guanajuato",
+        "silao",
+        "leon",
+        "león",
+        "irapuato",
+        "celaya",
+        "aguascalientes",
+        "san luis potosi",
+        "san luis potosí",
+        "cancun",
+        "cancún",
+        "veracruz",
+        "oaxaca",
+        "morelia",
+        "bajio",
+        "bajío"
+      ],
+      "aliases": [
+        "mexico / other hub",
+        "other mexico",
+        "bajio",
+        "puebla",
+        "chihuahua",
+        "baja_california",
+        "sonora",
+        "guanajuato"
+      ]
+    }
+  ],
   "sectors": [
+    {
+      "id": "data",
+      "name": "Data & Analytics",
+      "enabled": true,
+      "description": "Data analysis, business intelligence, analytics engineering, data engineering, and machine learning roles in Mexico and LatAm.",
+      "defaultCountry": "MX",
+      "hubIds": [
+        "remote_mx_latam",
+        "cdmx",
+        "monterrey",
+        "guadalajara",
+        "queretaro",
+        "other_mx"
+      ],
+      "defaultKeywords": [
+        "sql",
+        "python",
+        "power bi",
+        "tableau",
+        "looker",
+        "excel",
+        "dbt",
+        "etl",
+        "bigquery",
+        "snowflake",
+        "airflow",
+        "spark",
+        "analytics",
+        "data warehouse",
+        "pyspark",
+        "databricks",
+        "dax",
+        "pandas",
+        "bi"
+      ]
+    },
+    {
+      "id": "tech",
+      "name": "Software & Tech",
+      "enabled": true,
+      "description": "Full-stack, backend, frontend, cloud, platform, mobile, DevOps, and QA engineering roles in Mexico and LatAm.",
+      "defaultCountry": "MX",
+      "hubIds": [
+        "remote_mx_latam",
+        "cdmx",
+        "monterrey",
+        "guadalajara",
+        "queretaro",
+        "other_mx"
+      ],
+      "defaultKeywords": [
+        "typescript",
+        "javascript",
+        "react",
+        "next.js",
+        "node.js",
+        "python",
+        "java",
+        "go",
+        "c#",
+        "c++",
+        ".net",
+        "aws",
+        "gcp",
+        "azure",
+        "docker",
+        "kubernetes",
+        "sql",
+        "postgresql",
+        "graphql",
+        "rest api",
+        "system design"
+      ]
+    },
     {
       "id": "aerospace",
       "name": "Aerospace & Defense",
+      "enabled": false,
       "description": "Aerostructures, propulsion, MRO, avionics, and precision machining in Mexico.",
-      "defaultCountry": "Mexico",
-      "clusters": [
-        {
-          "id": "all",
-          "name": "All Hubs"
-        },
-        {
-          "id": "queretaro",
-          "name": "Querétaro",
-          "keywords": ["queretaro", "querétaro", "qro", "el marques", "colon"]
-        },
-        {
-          "id": "chihuahua",
-          "name": "Chihuahua",
-          "keywords": ["chihuahua", "cuauhtemoc", "delicias", "juarez", "juárez"]
-        },
-        {
-          "id": "baja_california",
-          "name": "Baja California",
-          "keywords": ["mexicali", "tijuana", "ensenada", "tecate", "baja california"]
-        },
-        {
-          "id": "sonora",
-          "name": "Sonora",
-          "keywords": ["hermosillo", "guaymas", "nogales", "empalme", "sonora"]
-        },
-        {
-          "id": "nuevo_leon",
-          "name": "Nuevo León",
-          "keywords": ["monterrey", "apodaca", "san nicolas", "guadalupe", "nuevo leon", "nuevo león"]
-        },
-        {
-          "id": "cdmx_central",
-          "name": "CDMX & Central",
-          "keywords": ["cdmx", "ciudad de mexico", "ciudad de méxico", "mexico city", "toluca", "estado de mexico", "edomex"]
-        },
-        {
-          "id": "guanajuato",
-          "name": "Guanajuato",
-          "keywords": ["guanajuato", "silao", "leon", "león", "irapuato", "celaya", "puerto interior"]
-        }
+      "defaultCountry": "MX",
+      "hubIds": [
+        "queretaro",
+        "monterrey",
+        "cdmx",
+        "other_mx"
       ],
       "defaultKeywords": [
         "aerospace",
@@ -62,33 +247,14 @@
     {
       "id": "automotive",
       "name": "Automotive & EV",
+      "enabled": false,
       "description": "OEM assembly, powertrain, tier-1 stamping, and automotive electronics in Mexico.",
-      "defaultCountry": "Mexico",
-      "clusters": [
-        {
-          "id": "all",
-          "name": "All Hubs"
-        },
-        {
-          "id": "nuevo_leon",
-          "name": "Nuevo León / Saltillo",
-          "keywords": ["monterrey", "saltillo", "ramos arizpe", "apodaca", "santa catarina"]
-        },
-        {
-          "id": "bajio",
-          "name": "El Bajío",
-          "keywords": ["guanajuato", "silao", "aguascalientes", "san luis potosi", "san luis potosí", "queretaro"]
-        },
-        {
-          "id": "puebla",
-          "name": "Puebla & Tlaxcala",
-          "keywords": ["puebla", "tlaxcala", "san jose chiapa"]
-        },
-        {
-          "id": "central",
-          "name": "Edomex & Central",
-          "keywords": ["toluca", "cuautitlan", "cuautitlán", "cdmx"]
-        }
+      "defaultCountry": "MX",
+      "hubIds": [
+        "monterrey",
+        "queretaro",
+        "cdmx",
+        "other_mx"
       ],
       "defaultKeywords": [
         "automotive",
@@ -100,48 +266,6 @@
         "powertrain",
         "ev",
         "tier-1"
-      ]
-    },
-    {
-      "id": "software",
-      "name": "Software & Tech",
-      "description": "Cloud, full-stack engineering, AI/ML, and tech hubs in Mexico and LatAm.",
-      "defaultCountry": "Mexico",
-      "clusters": [
-        {
-          "id": "all",
-          "name": "All Locations"
-        },
-        {
-          "id": "remote",
-          "name": "Remote (Mexico/LatAm)",
-          "keywords": ["remote", "remoto", "teletrabajo"]
-        },
-        {
-          "id": "cdmx",
-          "name": "CDMX",
-          "keywords": ["cdmx", "ciudad de mexico", "ciudad de méxico", "mexico city"]
-        },
-        {
-          "id": "guadalajara",
-          "name": "Guadalajara",
-          "keywords": ["guadalajara", "zapopan", "jalisco"]
-        },
-        {
-          "id": "monterrey",
-          "name": "Monterrey",
-          "keywords": ["monterrey", "san pedro", "nuevo leon"]
-        }
-      ],
-      "defaultKeywords": [
-        "typescript",
-        "react",
-        "next.js",
-        "python",
-        "node.js",
-        "aws",
-        "sql",
-        "system design"
       ]
     }
   ]

@@ -1,0 +1,894 @@
+"use client";
+
+import React, { useEffect, useMemo, useState } from "react";
+import type {
+  CloudResumeProfile,
+  CvDiffEntry,
+  JobPosting,
+  ResumeProfile,
+} from "@/lib/types";
+import {
+  applyDiffsToResumeContent,
+  buildKeywordChecklist,
+  mergeAndSaveProfile,
+  runTailoringSession,
+  type TailoredBulletDiff,
+  type TailoringAnalysisResult,
+} from "@/lib/llm/tailoring-engine";
+import {
+  MAX_RESUME_PROFILES,
+  ResumeProfileApiError,
+  fetchResumeProfiles,
+  setActiveCloudResumeProfile,
+} from "@/lib/resume-profiles-client";
+import { useByokStatus } from "@/lib/llm/byok-client";
+import { LLMSettingsModal } from "@/components/llm/LLMSettingsModal";
+import { PaperResumeCanvas } from "./PaperResumeCanvas";
+
+export interface TailoringSessionWorkspaceProps {
+  job: Partial<JobPosting>;
+  profiles?: CloudResumeProfile[];
+  activeProfile?: ResumeProfile | null;
+  initialProfileId?: string;
+  initialDiffEntries?: CvDiffEntry[];
+  onProfileSaved?: (updatedProfile: CloudResumeProfile) => void;
+  onClose?: () => void;
+  showCloseButton?: boolean;
+}
+
+export function TailoringSessionWorkspace({
+  job,
+  profiles: propProfiles,
+  activeProfile: propActiveProfile,
+  initialProfileId,
+  initialDiffEntries = [],
+  onProfileSaved,
+  onClose,
+  showCloseButton = false,
+}: TailoringSessionWorkspaceProps) {
+  const [profiles, setProfiles] = useState<CloudResumeProfile[]>(propProfiles ?? []);
+  const [selectedProfileId, setSelectedProfileId] = useState<string>(
+    initialProfileId ?? propActiveProfile?.id ?? propProfiles?.[0]?.id ?? ""
+  );
+  const [selectedKeywords, setSelectedKeywords] = useState<string[]>([]);
+  const [focusNotes, setFocusNotes] = useState("");
+  const [analysis, setAnalysis] = useState<TailoringAnalysisResult | null>(null);
+  const [canvasContentOverride, setCanvasContentOverride] = useState<string | null>(null);
+  const [showPaperPreview, setShowPaperPreview] = useState(false);
+
+  const [isTailoring, setIsTailoring] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [saveSuccess, setSaveSuccess] = useState<string | null>(null);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+
+  // Per-bullet inline editing state
+  const [editingDiffId, setEditingDiffId] = useState<string | null>(null);
+  const [editText, setEditText] = useState("");
+
+  // Save target state
+  const [saveAsNewProfile, setSaveAsNewProfile] = useState(false);
+  const [newProfileName, setNewProfileName] = useState("");
+
+  const { status: byokStatus, isConfigured: isByokConfigured } = useByokStatus();
+
+  // Keep profiles synchronized with props or fetch from Supabase API
+  useEffect(() => {
+    if (propProfiles) {
+      setProfiles(propProfiles);
+      setSelectedProfileId((prev) => {
+        if (prev && propProfiles.some((p) => p.id === prev)) return prev;
+        return (
+          initialProfileId ??
+          propActiveProfile?.id ??
+          propProfiles.find((p) => p.isActive)?.id ??
+          propProfiles[0]?.id ??
+          ""
+        );
+      });
+      return;
+    }
+
+    let cancelled = false;
+    fetchResumeProfiles()
+      .then((payload) => {
+        if (cancelled) return;
+        setProfiles(payload.profiles);
+        setSelectedProfileId((prev) => {
+          if (prev && payload.profiles.some((p) => p.id === prev)) return prev;
+          return (
+            initialProfileId ??
+            propActiveProfile?.id ??
+            payload.activeProfileId ??
+            payload.profiles[0]?.id ??
+            ""
+          );
+        });
+      })
+      .catch(() => {
+        // Handled cleanly if unauthenticated or unavailable
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [propProfiles, propActiveProfile?.id, initialProfileId]);
+
+  const currentProfile: ResumeProfile | null = useMemo(() => {
+    if (profiles.length > 0) {
+      return (
+        profiles.find((p) => p.id === selectedProfileId) ??
+        (propActiveProfile
+          ? profiles.find((p) => p.id === propActiveProfile.id)
+          : undefined) ??
+        profiles[0]
+      );
+    }
+    return propActiveProfile ?? null;
+  }, [profiles, selectedProfileId, propActiveProfile]);
+
+  // Extract recommended missing keywords via token-boundary matcher (hasSkillToken)
+  const checklist = useMemo(() => {
+    if (!currentProfile) {
+      return {
+        allKeywords: [],
+        presentKeywords: [],
+        missingKeywords: [],
+        coverageScore: 0,
+      };
+    }
+    return buildKeywordChecklist(currentProfile, job);
+  }, [currentProfile, job]);
+
+  // Reset unchecked Keyword Checklist and previous session diffs when profile or job changes
+  useEffect(() => {
+    setSelectedKeywords([]);
+    setCanvasContentOverride(null);
+    setSaveSuccess(null);
+    setError(null);
+    setEditingDiffId(null);
+
+    if (initialDiffEntries.length > 0 && currentProfile) {
+      setAnalysis({
+        matchScore: checklist.coverageScore,
+        presentKeywords: checklist.presentKeywords,
+        missingKeywords: checklist.missingKeywords,
+        selectedKeywords: [],
+        strengths: [],
+        bulletModifications: initialDiffEntries.map((d, idx) => ({
+          id: d.id || `diff_${idx + 1}`,
+          section: d.section || "Experience",
+          original: d.original,
+          rewritten: d.rewritten,
+          reason: d.reason,
+          accepted: false,
+        })),
+        jobTitle: job.title,
+        company: job.company,
+      });
+    } else {
+      setAnalysis(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentProfile?.id, job.id, job.title, job.company]);
+
+  const atProfileCap = profiles.length >= MAX_RESUME_PROFILES;
+
+  const defaultNewProfileName = currentProfile
+    ? `${currentProfile.name} (${job.company || job.title || "Tailored"})`
+    : "Tailored Resume";
+
+  const acceptedDiffs = useMemo(
+    () => (analysis?.bulletModifications ?? []).filter((b) => b.accepted),
+    [analysis]
+  );
+
+  const previewMarkdown = useMemo(() => {
+    if (!currentProfile) return "";
+    if (canvasContentOverride !== null) return canvasContentOverride;
+    return applyDiffsToResumeContent(currentProfile.content, acceptedDiffs);
+  }, [currentProfile, canvasContentOverride, acceptedDiffs]);
+
+  const handleProfileChange = async (profileId: string) => {
+    setSelectedProfileId(profileId);
+    try {
+      const payload = await setActiveCloudResumeProfile(profileId);
+      setProfiles(payload.profiles);
+    } catch {
+      // Switching view locally still works if activation fails transiently
+    }
+  };
+
+  const handleToggleKeyword = (keyword: string) => {
+    setSelectedKeywords((prev) =>
+      prev.includes(keyword)
+        ? prev.filter((k) => k !== keyword)
+        : [...prev, keyword]
+    );
+  };
+
+  const handleRunTailoring = async () => {
+    if (!currentProfile) return;
+
+    if (!isByokConfigured) {
+      setIsSettingsOpen(true);
+      return;
+    }
+
+    setIsTailoring(true);
+    setError(null);
+    setSaveSuccess(null);
+    setCanvasContentOverride(null);
+
+    try {
+      const result = await runTailoringSession({
+        profile: currentProfile,
+        job,
+        selectedKeywords,
+        additionalNotes: focusNotes.trim() || undefined,
+      });
+
+      const diffsWithDefaultAccept = result.bulletModifications.map((b) => ({
+        ...b,
+        accepted: true,
+      }));
+
+      setAnalysis({
+        ...result,
+        bulletModifications: diffsWithDefaultAccept,
+      });
+
+      if (diffsWithDefaultAccept.length === 0) {
+        setError(
+          "The model returned no structured bullet edits. Try adding a brief focus note or re-running Tailoring."
+        );
+      }
+    } catch (err: unknown) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Failed to run AI Tailoring Session."
+      );
+    } finally {
+      setIsTailoring(false);
+    }
+  };
+
+  const handleToggleAccept = (diffId: string) => {
+    if (!analysis) return;
+    setCanvasContentOverride(null);
+    setAnalysis({
+      ...analysis,
+      bulletModifications: analysis.bulletModifications.map((b) =>
+        b.id === diffId ? { ...b, accepted: !b.accepted } : b
+      ),
+    });
+  };
+
+  const handleAcceptAll = () => {
+    if (!analysis) return;
+    setCanvasContentOverride(null);
+    setAnalysis({
+      ...analysis,
+      bulletModifications: analysis.bulletModifications.map((b) => ({
+        ...b,
+        accepted: true,
+      })),
+    });
+  };
+
+  const handleRejectAll = () => {
+    if (!analysis) return;
+    setCanvasContentOverride(null);
+    setAnalysis({
+      ...analysis,
+      bulletModifications: analysis.bulletModifications.map((b) => ({
+        ...b,
+        accepted: false,
+      })),
+    });
+  };
+
+  const handleStartEdit = (diff: TailoredBulletDiff) => {
+    setEditingDiffId(diff.id);
+    setEditText(diff.rewritten);
+  };
+
+  const handleSaveEdit = (diffId: string) => {
+    if (!analysis) return;
+    const trimmed = editText.trim();
+    if (!trimmed) return;
+    setCanvasContentOverride(null);
+    setAnalysis({
+      ...analysis,
+      bulletModifications: analysis.bulletModifications.map((b) =>
+        b.id === diffId
+          ? { ...b, rewritten: trimmed, edited: true, accepted: true }
+          : b
+      ),
+    });
+    setEditingDiffId(null);
+    setEditText("");
+  };
+
+  const handleSaveToResumeProfile = async () => {
+    if (!currentProfile) return;
+    if (acceptedDiffs.length === 0 && canvasContentOverride === null) return;
+
+    if (saveAsNewProfile && atProfileCap) {
+      setError(
+        `You already have ${MAX_RESUME_PROFILES}/${MAX_RESUME_PROFILES} Resume Profiles. Uncheck "Save as new Resume Profile" to update the current Resume Profile, or delete an existing profile first.`
+      );
+      return;
+    }
+
+    setIsSaving(true);
+    setError(null);
+    setSaveSuccess(null);
+
+    try {
+      const saved = await mergeAndSaveProfile({
+        originalProfile: currentProfile,
+        acceptedDiffs,
+        overrideContent: canvasContentOverride ?? undefined,
+        jobTitle: job.title,
+        company: job.company,
+        asNewProfile: saveAsNewProfile,
+        customName: saveAsNewProfile
+          ? newProfileName.trim() || defaultNewProfileName
+          : undefined,
+      });
+
+      const refreshed = await fetchResumeProfiles().catch(() => null);
+      if (refreshed) {
+        setProfiles(refreshed.profiles);
+      }
+      setSelectedProfileId(saved.id);
+      setCanvasContentOverride(null);
+      setSaveSuccess(
+        saveAsNewProfile
+          ? `Saved new Resume Profile "${saved.name}" (${acceptedDiffs.length} tailored bullets).`
+          : `Updated Resume Profile "${saved.name}" (${acceptedDiffs.length} tailored bullets).`
+      );
+      onProfileSaved?.(saved);
+    } catch (err: unknown) {
+      if (err instanceof ResumeProfileApiError && err.status === 409) {
+        setError(err.message);
+      } else {
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Failed to save tailored Resume Profile."
+        );
+      }
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  if (!currentProfile) {
+    return (
+      <div className="rounded-2xl bg-white p-8 text-center text-sm text-slate shadow-md shadow-ink/5">
+        Create or upload a Resume Profile first to start a Tailoring Session for this Job Posting.
+      </div>
+    );
+  }
+
+  const totalDiffs = analysis?.bulletModifications.length ?? 0;
+  const acceptedCount = acceptedDiffs.length;
+  const canSave = acceptedCount > 0 || canvasContentOverride !== null;
+
+  return (
+    <>
+      <div className="rounded-2xl bg-white shadow-md shadow-ink/5 flex flex-col">
+        {/* Header */}
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-line px-6 py-5 md:px-8">
+          <div className="flex items-center gap-3">
+            <span className="flex h-8 w-8 items-center justify-center rounded-full bg-sky-soft text-sky-deep font-semibold">
+              ✨
+            </span>
+            <div>
+              <h2 className="font-display text-xl text-ink">
+                Tailor Resume {job.title ? `for ${job.title}` : ""}
+              </h2>
+              <p className="text-xs text-slate">
+                {job.company || "Target Company"}
+                {job.location ? ` · ${job.location}` : ""} · Grounded strictly in your verified experience
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setIsSettingsOpen(true)}
+              className="rounded-full border border-line bg-surface px-3 py-1.5 text-xs font-medium text-ink hover:border-sky-deep/40 hover:bg-sky-soft/30 transition-colors"
+            >
+              {isByokConfigured && byokStatus.activeProvider
+                ? `BYOK: ${byokStatus.activeProvider} (${byokStatus.activeModel})`
+                : "Configure BYOK Key"}
+            </button>
+
+            {showCloseButton && onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-full p-2 text-slate hover:bg-surface-raised hover:text-ink transition-colors"
+                aria-label="Close Tailoring Session"
+              >
+                <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeWidth={2}
+                    d="M6 18L18 6M6 6l12 12"
+                  />
+                </svg>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Workspace Body */}
+        <div className="space-y-6 p-6 md:p-8">
+          {/* Base Resume Profile selector (when multiple profiles are available) */}
+          {profiles.length > 1 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-surface px-4 py-3">
+              <div className="flex items-center gap-2">
+                <label
+                  htmlFor="tailoring-profile-select"
+                  className="text-xs font-semibold uppercase tracking-wider text-slate"
+                >
+                  Active Resume:
+                </label>
+                <select
+                  id="tailoring-profile-select"
+                  value={currentProfile.id}
+                  onChange={(e) => void handleProfileChange(e.target.value)}
+                  className="rounded-xl border border-line bg-white px-3 py-1.5 text-xs font-medium text-ink shadow-sm focus:border-sky-deep focus:outline-none"
+                >
+                  {profiles.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.targetRole})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <span className="text-xs text-slate">
+                {profiles.length} / {MAX_RESUME_PROFILES} Resume Profiles used
+              </span>
+            </div>
+          )}
+
+          {/* Interactive Keyword Checklist */}
+          <div className="rounded-2xl border border-line bg-surface p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-ink">
+                  Keyword Checklist
+                </h3>
+                <p className="mt-0.5 text-xs text-slate">
+                  Tick only skills and tools you genuinely have. Unchecked keywords are never sent to AI or fabricated.
+                </p>
+              </div>
+              <span className="rounded-full bg-white border border-line px-3 py-1 text-xs font-semibold text-sky-deep">
+                {checklist.coverageScore}% baseline coverage
+              </span>
+            </div>
+
+            {/* Already matched in Active Resume */}
+            <div>
+              <span className="text-xs font-semibold text-emerald-700">
+                ✓ Already in Resume ({checklist.presentKeywords.length})
+              </span>
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {checklist.presentKeywords.length > 0 ? (
+                  checklist.presentKeywords.map((kw) => (
+                    <span
+                      key={kw}
+                      className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-medium text-emerald-800"
+                    >
+                      {kw}
+                    </span>
+                  ))
+                ) : (
+                  <span className="text-xs text-slate italic">
+                    No direct catalog keywords detected in your base Resume Profile yet.
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* Missing keywords — Candidate Opt-In Checkboxes */}
+            <div>
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-amber-800">
+                  Keyword Checklist ({checklist.missingKeywords.length}) —{" "}
+                  <span className="text-sky-deep">
+                    {selectedKeywords.length} ticked
+                  </span>
+                </span>
+                {selectedKeywords.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedKeywords([])}
+                    className="text-xs text-slate hover:text-ink underline"
+                  >
+                    Clear selection
+                  </button>
+                )}
+              </div>
+
+              {checklist.missingKeywords.length > 0 ? (
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {checklist.missingKeywords.map((kw) => {
+                    const checked = selectedKeywords.includes(kw);
+                    return (
+                      <label
+                        key={kw}
+                        className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors select-none ${
+                          checked
+                            ? "border-sky-deep bg-sky-soft text-sky-deep shadow-2xs"
+                            : "border-amber-300 bg-white text-ink hover:border-sky-deep/50"
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => handleToggleKeyword(kw)}
+                          className="h-3.5 w-3.5 rounded border-line text-sky-deep focus:ring-sky-deep"
+                        />
+                        <span>{kw}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="mt-1.5 text-xs text-emerald-700 italic">
+                  Your Resume Profile already covers all extracted keywords for this Job Posting.
+                </p>
+              )}
+            </div>
+          </div>
+
+          {/* Focus Note + Single "Tailor Resume" Action Bar */}
+          <div className="flex flex-col gap-3 rounded-2xl border border-line bg-surface-raised/60 p-4 sm:flex-row sm:items-center">
+            <div className="min-w-0 flex-1">
+              <label
+                htmlFor="tailoring-focus-notes"
+                className="block text-[11px] font-semibold uppercase tracking-wider text-slate mb-1"
+              >
+                Optional Focus Note
+              </label>
+              <input
+                id="tailoring-focus-notes"
+                type="text"
+                value={focusNotes}
+                onChange={(e) => setFocusNotes(e.target.value)}
+                placeholder="e.g. Emphasize SQL pipeline reliability and stakeholder dashboards"
+                className="w-full rounded-xl border border-line bg-white px-3 py-2 text-xs text-ink outline-none focus:border-sky-deep"
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void handleRunTailoring()}
+              disabled={isTailoring}
+              className="inline-flex shrink-0 items-center justify-center gap-2 rounded-full bg-sky-deep px-6 py-2.5 text-sm font-semibold text-white shadow-sm hover:opacity-90 disabled:opacity-50 transition-all sm:mt-4"
+            >
+              {isTailoring ? (
+                <>
+                  <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white border-t-transparent" />
+                  <span>Tailoring Resume…</span>
+                </>
+              ) : isByokConfigured ? (
+                <span>Tailor Resume</span>
+              ) : (
+                <span>Configure BYOK Key to Tailor</span>
+              )}
+            </button>
+          </div>
+
+          {/* Error Banner */}
+          {error && (
+            <div
+              role="alert"
+              className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-xs text-rose-800 flex items-start justify-between gap-3"
+            >
+              <span>{error}</span>
+              <button
+                type="button"
+                onClick={() => setIsSettingsOpen(true)}
+                className="shrink-0 font-semibold underline hover:text-rose-950"
+              >
+                BYOK Key Settings
+              </button>
+            </div>
+          )}
+
+          {/* Success Banner */}
+          {saveSuccess && (
+            <div
+              role="status"
+              className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-xs font-medium text-emerald-800 flex items-center gap-2"
+            >
+              <span>✓</span>
+              <span>{saveSuccess}</span>
+            </div>
+          )}
+
+          {/* Diff Review + Paper Canvas Preview */}
+          {analysis && totalDiffs > 0 && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-3">
+                <div>
+                  <h3 className="font-display text-base text-ink">
+                    Suggested Bullet Diffs ({acceptedCount} of {totalDiffs} accepted)
+                  </h3>
+                  <p className="text-xs text-slate">
+                    Review, accept, reject, or inline-edit individual bullets before saving.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setShowPaperPreview((prev) => !prev)}
+                    className="rounded-full border border-sky-deep/30 bg-sky-soft/40 px-3 py-1 text-xs font-semibold text-sky-deep hover:bg-sky-soft transition-colors"
+                  >
+                    {showPaperPreview ? "Hide Paper Canvas" : "Edit on Paper Canvas"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleAcceptAll}
+                    className="text-xs font-medium text-sky-deep hover:underline"
+                  >
+                    Accept All
+                  </button>
+                  <span className="text-slate">·</span>
+                  <button
+                    type="button"
+                    onClick={handleRejectAll}
+                    className="text-xs font-medium text-slate hover:text-ink"
+                  >
+                    Reject All
+                  </button>
+                </div>
+              </div>
+
+              {/* Per-bullet Visual Diff Cards */}
+              <div className="space-y-4">
+                {analysis.bulletModifications.map((diff) => {
+                  const isAccepted = Boolean(diff.accepted);
+                  const isEditing = editingDiffId === diff.id;
+
+                  return (
+                    <div
+                      key={diff.id}
+                      className={`rounded-2xl border p-5 transition-all ${
+                        isAccepted
+                          ? "border-emerald-500/40 bg-emerald-50/15"
+                          : "border-line bg-surface hover:border-slate/30"
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between border-b border-line/60 pb-2.5 mb-3.5 gap-2">
+                        <span className="text-xs font-semibold uppercase tracking-wider text-slate">
+                          {diff.section}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          {diff.edited && (
+                            <span className="rounded-full bg-slate/10 px-2 py-0.5 text-[10px] font-medium text-slate">
+                              Edited
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              isEditing ? handleSaveEdit(diff.id) : handleStartEdit(diff)
+                            }
+                            className="rounded-full border border-line bg-white px-2.5 py-1 text-xs font-medium text-slate hover:bg-surface-raised hover:text-ink transition-colors"
+                          >
+                            {isEditing ? "Save Edit" : "Inline Edit"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleAccept(diff.id)}
+                            className={`rounded-full px-3 py-1 text-xs font-medium transition-all ${
+                              isAccepted
+                                ? "bg-emerald-600 text-white"
+                                : "border border-line bg-white text-slate hover:bg-surface-raised hover:text-ink"
+                            }`}
+                          >
+                            {isAccepted ? "✓ Accepted" : "Rejected (Click to Accept)"}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                        <div>
+                          <p className="mb-1 text-xs font-medium text-slate">Original</p>
+                          <p className="rounded-xl bg-rose-50/50 border border-rose-200/50 p-3 text-xs leading-relaxed text-slate line-through decoration-rose-400/70">
+                            {diff.original}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="mb-1 text-xs font-medium text-sky-deep">
+                            Tailored Bullet
+                          </p>
+                          {isEditing ? (
+                            <div className="space-y-2">
+                              <textarea
+                                value={editText}
+                                onChange={(e) => setEditText(e.target.value)}
+                                className="w-full h-24 rounded-xl border border-sky-deep bg-white p-3 text-xs leading-relaxed text-ink focus:outline-none"
+                              />
+                              <div className="flex justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingDiffId(null)}
+                                  className="rounded-full border border-line px-3 py-1 text-xs text-slate hover:bg-surface-raised"
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleSaveEdit(diff.id)}
+                                  className="rounded-full bg-sky-deep px-3 py-1 text-xs font-medium text-white hover:opacity-90"
+                                >
+                                  Apply Edit
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <p className="rounded-xl border border-emerald-300/60 bg-emerald-50/40 p-3 text-xs font-medium leading-relaxed text-ink">
+                              {diff.rewritten}
+                            </p>
+                          )}
+                          <p className="mt-2 text-[11px] italic text-slate">
+                            {diff.reason}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Optional Live Paper Canvas Inline Editor */}
+              {showPaperPreview && (
+                <div className="rounded-2xl border border-line bg-surface-raised/40 p-4 space-y-2">
+                  <div className="flex items-center justify-between text-xs text-slate">
+                    <span className="font-semibold text-ink">
+                      Paper Canvas Preview (click any bullet to inline-edit before saving)
+                    </span>
+                    {canvasContentOverride !== null && (
+                      <button
+                        type="button"
+                        onClick={() => setCanvasContentOverride(null)}
+                        className="text-sky-deep hover:underline"
+                      >
+                        Reset canvas edits to accepted diffs
+                      </button>
+                    )}
+                  </div>
+                  <PaperResumeCanvas
+                    content={previewMarkdown}
+                    diffEntries={acceptedDiffs}
+                    onChange={(nextContent) => setCanvasContentOverride(nextContent)}
+                  />
+                </div>
+              )}
+
+              {/* Save Bar */}
+              <div className="flex flex-col gap-4 border-t border-line pt-5 sm:flex-row sm:items-center sm:justify-between">
+                <div className="space-y-2">
+                  <label className="flex items-center gap-2 text-xs text-slate cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={saveAsNewProfile}
+                      disabled={atProfileCap}
+                      onChange={(e) => {
+                        setSaveAsNewProfile(e.target.checked);
+                        if (e.target.checked && !newProfileName) {
+                          setNewProfileName(defaultNewProfileName);
+                        }
+                      }}
+                      className="rounded border-line text-sky-deep focus:ring-sky-deep disabled:opacity-40"
+                    />
+                    <span>
+                      Save as new Resume Profile ({profiles.length}/{MAX_RESUME_PROFILES} slots)
+                    </span>
+                  </label>
+
+                  {saveAsNewProfile && !atProfileCap && (
+                    <input
+                      type="text"
+                      value={newProfileName}
+                      onChange={(e) => setNewProfileName(e.target.value)}
+                      placeholder={defaultNewProfileName}
+                      className="w-full sm:w-80 rounded-xl border border-line bg-white px-3 py-1.5 text-xs text-ink outline-none focus:border-sky-deep"
+                    />
+                  )}
+
+                  {atProfileCap && (
+                    <p className="text-[11px] text-amber-800">
+                      5/5 Resume Profiles reached — accepted changes will update your current Resume Profile unless you delete an existing slot.
+                    </p>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => void handleSaveToResumeProfile()}
+                  disabled={isSaving || !canSave}
+                  className="inline-flex items-center justify-center gap-2 rounded-full bg-ink px-6 py-2.5 text-xs font-semibold text-white shadow-sm hover:opacity-90 disabled:opacity-50 transition-all"
+                >
+                  {isSaving
+                    ? "Saving to Cloud…"
+                    : saveAsNewProfile
+                      ? `Save as New Resume Profile (${acceptedCount})`
+                      : `Save to Current Resume Profile (${acceptedCount})`}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <LLMSettingsModal
+        isOpen={isSettingsOpen}
+        onClose={() => setIsSettingsOpen(false)}
+      />
+    </>
+  );
+}
+
+export interface TailoringSessionModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  job: Partial<JobPosting>;
+  profiles?: CloudResumeProfile[];
+  initialProfileId?: string;
+  onProfileSaved?: (profile: CloudResumeProfile) => void;
+}
+
+export function TailoringSessionModal({
+  isOpen,
+  onClose,
+  job,
+  profiles,
+  initialProfileId,
+  onProfileSaved,
+}: TailoringSessionModalProps) {
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isOpen, onClose]);
+
+  if (!isOpen) return null;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/50 p-3 sm:p-4 backdrop-blur-sm animate-in fade-in duration-200"
+      onClick={onClose}
+    >
+      <div
+        className="relative max-h-[94vh] w-full max-w-4xl overflow-y-auto rounded-3xl bg-white shadow-2xl shadow-ink/20"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <TailoringSessionWorkspace
+          job={job}
+          profiles={profiles}
+          initialProfileId={initialProfileId}
+          onProfileSaved={onProfileSaved}
+          onClose={onClose}
+          showCloseButton
+        />
+      </div>
+    </div>
+  );
+}

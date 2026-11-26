@@ -1,4 +1,5 @@
 import type { AtsAdapter, CompanyEntry, FetchResult, JobAdapter, JobFilter, RawJob } from "../types";
+import { atsFetch } from "./ats-http";
 
 // Safran's careers site (safran-group.com/jobs) is NOT on Greenhouse,
 // Lever, or Workday — it's a custom career board built on Drupal 10
@@ -41,7 +42,7 @@ export class SafranDrupalJobAdapter implements JobAdapter {
 
     for (let page = 0; page < pageCap; page++) {
       try {
-        const res = await fetch(`${this.baseUrl}/jobs?page=${page}`, {
+        const res = await atsFetch(filter?.fetchImpl, `${this.baseUrl}/jobs?page=${page}`, {
           headers: { "user-agent": "flowfru-discovery/0.1" },
         });
         if (!res.ok) return { status: "error", message: `HTTP ${res.status} on page ${page}` };

@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 export function AuthCard({
   heading,
   subheading,
+  error,
   children,
   footerText,
   footerLinkText,
@@ -14,6 +15,7 @@ export function AuthCard({
 }: {
   heading: string;
   subheading?: string;
+  error?: string | null;
   children: ReactNode;
   footerText: string;
   footerLinkText: string;
@@ -28,28 +30,16 @@ export function AuthCard({
         <h1 className="mt-6 font-display text-3xl text-ink">{heading}</h1>
         {subheading && <p className="mt-2 text-sm text-slate">{subheading}</p>}
 
-        <div className="mt-8 space-y-3">
-          <Link
-            href="/login/continue?provider=google"
-            className="flex w-full items-center justify-center gap-2 rounded-full border border-ink/15 px-6 py-3 text-sm font-medium text-ink transition-colors hover:bg-surface-raised"
+        {error && (
+          <div
+            role="alert"
+            className="mt-5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
           >
-            Continue with Google
-          </Link>
-          <Link
-            href="/login/continue?provider=apple"
-            className="flex w-full items-center justify-center gap-2 rounded-full border border-ink/15 px-6 py-3 text-sm font-medium text-ink transition-colors hover:bg-surface-raised"
-          >
-            Continue with Apple
-          </Link>
-        </div>
+            {error}
+          </div>
+        )}
 
-        <div className="my-6 flex items-center gap-3 text-xs text-slate">
-          <span className="h-px flex-1 bg-ink/10" />
-          or continue with email
-          <span className="h-px flex-1 bg-ink/10" />
-        </div>
-
-        {children}
+        <div className="mt-6">{children}</div>
 
         <p className="mt-6 text-center text-sm text-slate">
           {footerText}{" "}

@@ -1,0 +1,309 @@
+import { NextRequest, NextResponse } from "next/server";
+import type { TableRow } from "@/lib/db-types";
+import { createClient } from "@/lib/supabase/server";
+import { sanitizeJobDescription } from "@/lib/job-description";
+import { classifyJobHub, normalizeHubId, normalizeSectorId } from "@/lib/sectors";
+import type { JobPosting } from "@/lib/types";
+
+export const DEFAULT_PUBLIC_JOBS_LIMIT = 50;
+export const MAX_PUBLIC_JOBS_LIMIT = 200;
+
+export type PublicExperienceLevel = "entry" | "mid" | "senior";
+
+export interface PublicJobsQuery {
+  role?: string | null;
+  title?: string | null;
+  location?: string | null;
+  level?: string | null;
+  limit?: string | number | null;
+  offset?: string | number | null;
+}
+
+export interface PublicJobsResult {
+  jobs: JobPosting[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+/**
+ * Minimal structural Supabase client contract satisfied by both the real
+ * `@supabase/ssr` client and the in-memory Supabase test double.
+ */
+type JobPostingColumn = keyof TableRow<"job_postings">;
+
+export interface JobPostingsSelectQuery {
+  eq(column: JobPostingColumn, value: unknown): JobPostingsSelectQuery;
+  ilike(column: JobPostingColumn, pattern: string): JobPostingsSelectQuery;
+  or(filters: string): JobPostingsSelectQuery;
+  order(
+    column: JobPostingColumn,
+    options?: { ascending?: boolean; nullsFirst?: boolean }
+  ): JobPostingsSelectQuery;
+  range(from: number, to: number): JobPostingsSelectQuery;
+  maybeSingle(): PromiseLike<{
+    data: TableRow<"job_postings"> | null;
+    error: { message: string } | null;
+  }>;
+  then<
+    TResult1 = {
+      data: TableRow<"job_postings">[] | null;
+      error: { message: string } | null;
+      count?: number | null;
+    },
+    TResult2 = never,
+  >(
+    onfulfilled?:
+      | ((value: {
+          data: TableRow<"job_postings">[] | null;
+          error: { message: string } | null;
+          count?: number | null;
+        }) => TResult1 | PromiseLike<TResult1>)
+      | null,
+    onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
+  ): PromiseLike<TResult1 | TResult2>;
+}
+
+export interface PublicJobsSupabaseClient {
+  from(table: "job_postings"): {
+    select(
+      columns?: "*",
+      options?: { count?: "exact" | "planned" | "estimated"; head?: boolean }
+    ): JobPostingsSelectQuery;
+  };
+}
+
+const ENTRY_TITLE_RE =
+  /\b(intern|internship|trainee|junior|jr\.?|entry(?:[\s-]level)?|associate|graduate|new\s+grad|becario|practicante)\b/i;
+const SENIOR_TITLE_RE =
+  /\b(senior|sr\.?|lead|principal|staff|manager|director|head|vp|vice\s+president|architect)\b/i;
+const MID_TITLE_RE = /\b(mid(?:[\s-]level)?|intermediate|semi[\s-]?senior|ssr)\b/i;
+
+export function clampPaginationLimit(
+  rawLimit?: string | number | null,
+  defaultLimit = DEFAULT_PUBLIC_JOBS_LIMIT,
+  maxLimit = MAX_PUBLIC_JOBS_LIMIT
+): number {
+  if (rawLimit === undefined || rawLimit === null) return defaultLimit;
+  if (typeof rawLimit === "string" && rawLimit.trim() === "") return defaultLimit;
+
+  const parsed =
+    typeof rawLimit === "number" ? rawLimit : Number.parseInt(rawLimit, 10);
+  if (!Number.isFinite(parsed)) return defaultLimit;
+  return Math.min(maxLimit, Math.max(1, Math.trunc(parsed)));
+}
+
+export function clampPaginationOffset(rawOffset?: string | number | null): number {
+  if (rawOffset === undefined || rawOffset === null) return 0;
+  if (typeof rawOffset === "string" && rawOffset.trim() === "") return 0;
+
+  const parsed =
+    typeof rawOffset === "number" ? rawOffset : Number.parseInt(rawOffset, 10);
+  if (!Number.isFinite(parsed)) return 0;
+  return Math.max(0, Math.trunc(parsed));
+}
+
+function normalizeLevel(raw?: string | null): PublicExperienceLevel | null {
+  const value = raw?.trim().toLowerCase();
+  if (!value) return null;
+  if (value === "entry" || value === "junior" || value === "intern") return "entry";
+  if (value === "mid" || value === "mid-level" || value === "intermediate") return "mid";
+  if (value === "senior" || value === "sr" || value === "lead") return "senior";
+  return null;
+}
+
+export function matchesExperienceLevel(
+  row: Pick<TableRow<"job_postings">, "title" | "experience_years">,
+  level: PublicExperienceLevel
+): boolean {
+  const title = row.title || "";
+  const years = row.experience_years;
+  const isEntryTitle = ENTRY_TITLE_RE.test(title);
+  const isSeniorTitle = SENIOR_TITLE_RE.test(title);
+  const isMidTitle = MID_TITLE_RE.test(title);
+
+  if (level === "entry") {
+    if (isEntryTitle) return true;
+    if (isSeniorTitle || isMidTitle) return false;
+    return years !== null && years <= 2;
+  }
+
+  if (level === "senior") {
+    if (isSeniorTitle) return true;
+    if (isEntryTitle) return false;
+    return years !== null && years >= 5;
+  }
+
+  // mid
+  if (isMidTitle) return true;
+  if (isEntryTitle || isSeniorTitle) return false;
+  if (years !== null) return years >= 3 && years <= 4;
+  return true;
+}
+
+function sanitizeFilterToken(raw: string): string {
+  // Strip PostgREST `.or(...)` syntax delimiters and wildcards from user search input
+  return raw.trim().replace(/[,()%_*\\]/g, " ").replace(/\s+/g, " ").trim();
+}
+
+export function mapJobPostingRow(row: TableRow<"job_postings">): JobPosting {
+  const requiredSkills = Array.isArray(row.required_skills) ? row.required_skills : [];
+  const canonicalHub =
+    normalizeHubId(row.hub) ?? classifyJobHub(row.location, row.workplace_type);
+  const normalizedSector = normalizeSectorId(row.sector) ?? (row.sector?.trim() || undefined);
+
+  return {
+    id: row.id,
+    title: row.title,
+    company: row.company,
+    location: row.location,
+    countryCode: row.country_code || "MX",
+    remote: row.workplace_type === "remote",
+    workplaceType: row.workplace_type,
+    source: row.source,
+    postedAt: row.posted_at,
+    matchScore: 0,
+    keySkillsMatched: [],
+    keySkillsMissing: requiredSkills,
+    requiredSkills,
+    description: sanitizeJobDescription(row.raw_text),
+    url: row.source_url,
+    hub: canonicalHub,
+    cluster: canonicalHub,
+    sector: normalizedSector,
+    requiresCitizenship: Array.isArray(row.requires_citizenship)
+      ? row.requires_citizenship
+      : [],
+    itarRestricted: row.itar_restricted,
+    status: row.status,
+    freshnessVerdict: row.freshness_verdict,
+    experienceYears: row.experience_years ?? undefined,
+  };
+}
+
+export async function queryPublicJobs(
+  filters: PublicJobsQuery = {},
+  supabaseClient?: PublicJobsSupabaseClient
+): Promise<PublicJobsResult> {
+  const supabase: PublicJobsSupabaseClient =
+    supabaseClient ?? ((await createClient()) as unknown as PublicJobsSupabaseClient);
+  const limit = clampPaginationLimit(filters.limit);
+  const offset = clampPaginationOffset(filters.offset);
+
+  const roleRaw = (filters.role?.trim() || filters.title?.trim() || "").trim();
+  const locationRaw = (filters.location?.trim() || "").trim();
+  const level = normalizeLevel(filters.level);
+
+  let query = supabase
+    .from("job_postings")
+    .select("*", { count: "exact" })
+    .eq("status", "active");
+
+  if (roleRaw) {
+    const safeRole = sanitizeFilterToken(roleRaw);
+    if (safeRole) {
+      query = query.ilike("title", `%${safeRole}%`);
+    }
+  }
+
+  if (locationRaw) {
+    const safeLocation = sanitizeFilterToken(locationRaw);
+    if (safeLocation) {
+      const clauses = [
+        `location.ilike.%${safeLocation}%`,
+        `hub.ilike.%${safeLocation}%`,
+      ];
+      if (safeLocation.toLowerCase().includes("remote")) {
+        clauses.push("workplace_type.eq.remote");
+      }
+      query = query.or(clauses.join(","));
+    }
+  }
+
+  query = query.order("posted_at", { ascending: false });
+
+  if (!level) {
+    query = query.range(offset, offset + limit - 1);
+    const { data, error, count } = await query;
+    if (error) {
+      throw new Error(`Failed to query public job postings: ${error.message}`);
+    }
+    const rows = data ?? [];
+    return {
+      jobs: rows.map(mapJobPostingRow),
+      total: count ?? rows.length,
+      limit,
+      offset,
+    };
+  }
+
+  const { data, error } = await query;
+  if (error) {
+    throw new Error(`Failed to query public job postings: ${error.message}`);
+  }
+  const filteredRows = (data ?? []).filter((row) =>
+    matchesExperienceLevel(row, level)
+  );
+  const pagedRows = filteredRows.slice(offset, offset + limit);
+
+  return {
+    jobs: pagedRows.map(mapJobPostingRow),
+    total: filteredRows.length,
+    limit,
+    offset,
+  };
+}
+
+export async function getPublicJobById(
+  jobId: string,
+  supabaseClient?: PublicJobsSupabaseClient
+): Promise<JobPosting | null> {
+  const trimmedId = jobId.trim();
+  if (!trimmedId) return null;
+
+  const supabase: PublicJobsSupabaseClient =
+    supabaseClient ?? ((await createClient()) as unknown as PublicJobsSupabaseClient);
+  const { data, error } = await supabase
+    .from("job_postings")
+    .select("*")
+    .eq("id", trimmedId)
+    .eq("status", "active")
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`Failed to load job posting: ${error.message}`);
+  }
+
+  return data ? mapJobPostingRow(data) : null;
+}
+
+export async function handleGetPublicJobs(
+  request: NextRequest,
+  supabase?: PublicJobsSupabaseClient
+): Promise<NextResponse> {
+  try {
+    const { searchParams } = request.nextUrl;
+    const result = await queryPublicJobs(
+      {
+        role: searchParams.get("role"),
+        title: searchParams.get("title"),
+        location: searchParams.get("location"),
+        level: searchParams.get("level"),
+        limit: searchParams.get("limit"),
+        offset: searchParams.get("offset"),
+      },
+      supabase
+    );
+
+    return NextResponse.json(result, { status: 200 });
+  } catch (error) {
+    return NextResponse.json(
+      {
+        jobs: [],
+        total: 0,
+        error: error instanceof Error ? error.message : "Failed to load jobs",
+      },
+      { status: 500 }
+    );
+  }
+}

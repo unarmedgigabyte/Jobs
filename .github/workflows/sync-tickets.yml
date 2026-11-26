@@ -1,0 +1,35 @@
+name: Sync Tickets to GitHub Issues
+
+on:
+  push:
+    paths:
+      - 'docs/wayfinder/tickets/**'
+      - '.github/workflows/sync-tickets.yml'
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  issues: write
+  contents: read
+
+jobs:
+  sync-tickets:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run Ticket Sync Script
+        run: npx tsx scripts/sync-tickets-to-issues.ts
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
