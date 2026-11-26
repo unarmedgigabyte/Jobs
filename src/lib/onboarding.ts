@@ -1,4 +1,5 @@
 import type { Json } from "@/lib/db-types";
+import { sanitizeNextPath } from "@/lib/redirect-next";
 
 // Legacy cookie name kept exported for compatibility while auth handoff transitions
 // to cloud-persisted Onboarding Drafts in Supabase `onboarding_drafts`.
@@ -91,15 +92,11 @@ export function normalizeNullableIsoCode(value: string | null | undefined): stri
 }
 
 export function resolveOnboardingRedirect(next?: string): string {
-  const trimmed = next?.trim();
-  if (!trimmed) return "/dashboard";
-  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
-    return trimmed;
+  const safePath = sanitizeNextPath(next);
+  if (!safePath || safePath === "/onboarding" || safePath.startsWith("/onboarding/")) {
+    return "/dashboard";
   }
-  if (/^[a-zA-Z0-9_-]+$/.test(trimmed)) {
-    return `/cv-customizer?jobId=${encodeURIComponent(trimmed)}`;
-  }
-  return "/dashboard";
+  return safePath;
 }
 
 export function buildResumeMarkdownFromDraft(draft: OnboardingDraft): string {

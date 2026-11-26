@@ -2,6 +2,7 @@ import { createClient } from "@/lib/supabase/server";
 import type { SupabaseLikeClient } from "@/lib/supabase/client-like";
 import type { Json } from "@/lib/db-types";
 import { encryptField } from "@/lib/encryption";
+import { sanitizeNextPath } from "@/lib/redirect-next";
 import {
   buildResumeMarkdownFromDraft,
   normalizeCountryCodeList,
@@ -138,7 +139,7 @@ export async function saveResumeStepDraft(
   const draft = await readOnboardingDraft(deps);
 
   if (formData.has("next")) {
-    const nextVal = String(formData.get("next") ?? "").trim();
+    const nextVal = sanitizeNextPath(String(formData.get("next") ?? ""));
     if (nextVal) draft.next = nextVal;
   }
   if (formData.has("fullName")) {

@@ -14,6 +14,7 @@ import {
   savePreferencesStepDraft,
   saveResumeStepDraft,
 } from "../src/lib/onboarding-service";
+import { resolveOnboardingRedirect } from "../src/lib/onboarding";
 import {
   createInMemorySupabaseStore,
   seedAuthUser,
@@ -259,4 +260,20 @@ test("completeOnboarding surfaces database write errors explicitly and preserves
     assert.equal(store.tables.onboarding_drafts.length, 1);
     assert.equal(store.tables.resume_profiles.length, 0);
   });
+});
+
+test("resolveOnboardingRedirect sanitizes next paths and falls back to /dashboard for unsafe or loop targets", () => {
+  assert.equal(
+    resolveOnboardingRedirect("/cv-customizer?jobId=job-123"),
+    "/cv-customizer?jobId=job-123"
+  );
+  assert.equal(resolveOnboardingRedirect("/jobs"), "/jobs");
+  assert.equal(resolveOnboardingRedirect(undefined), "/dashboard");
+  assert.equal(resolveOnboardingRedirect(""), "/dashboard");
+  assert.equal(resolveOnboardingRedirect("//evil.com"), "/dashboard");
+  assert.equal(resolveOnboardingRedirect("/\\evil.com"), "/dashboard");
+  assert.equal(resolveOnboardingRedirect("https://evil.com/phish"), "/dashboard");
+  assert.equal(resolveOnboardingRedirect("/login?next=/dashboard"), "/dashboard");
+  assert.equal(resolveOnboardingRedirect("/onboarding/eeo"), "/dashboard");
+  assert.equal(resolveOnboardingRedirect("bare-job-id"), "/dashboard");
 });
