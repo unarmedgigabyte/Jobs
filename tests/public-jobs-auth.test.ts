@@ -27,7 +27,7 @@ import {
   handleGetJobSync,
   handlePostJobSync,
 } from "../src/lib/jobs-sync-handler";
-import { handlePostCommunityJob } from "../src/lib/community-job-handler";
+import { handlePostManualJobEntry } from "../src/lib/manual-job-entry-handler";
 import { handleGenerateLlm } from "../src/lib/llm/generate-handler";
 import { handleMiddleware } from "../src/lib/middleware-handler";
 
@@ -604,28 +604,26 @@ test("private API routes enforce Supabase authentication and /api/jobs/sync reje
   assert.equal(userSyncRes.status, 200);
   assert.equal(syncCalls, 2);
 
-  // 3. POST /api/jobs/community enforces Supabase authentication
-  const communityForm = new FormData();
-  communityForm.set("text", "Data Analyst at Clip\nMexico City\nSQL and Python");
-  const anonCommunityRes = await handlePostCommunityJob(
-    new NextRequest("http://localhost:3000/api/jobs/community", {
+  // 3. POST /api/jobs/manual enforces Supabase authentication
+  const manualRequest = () =>
+    new NextRequest("http://localhost:3000/api/jobs/manual", {
       method: "POST",
-      body: communityForm,
-    }),
-    store.asAnon()
-  );
-  assert.equal(anonCommunityRes.status, 401);
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: "Data Analyst",
+        company: "Clip",
+        url: "https://jobs.lever.co/clip/data-analyst",
+        description: "Mexico City role using SQL and Python",
+      }),
+    });
+  const anonManualRes = await handlePostManualJobEntry(manualRequest(), store.asAnon());
+  assert.equal(anonManualRes.status, 401);
 
-  const authedCommunityForm = new FormData();
-  authedCommunityForm.set("text", "Data Analyst at Clip\nMexico City\nSQL and Python");
-  const authedCommunityRes = await handlePostCommunityJob(
-    new NextRequest("http://localhost:3000/api/jobs/community", {
-      method: "POST",
-      body: authedCommunityForm,
-    }),
+  const authedManualRes = await handlePostManualJobEntry(
+    manualRequest(),
     store.asUser(authedUser.id)
   );
-  assert.equal(authedCommunityRes.status, 201);
+  assert.equal(authedManualRes.status, 201);
 
   // 4. POST /api/llm/generate enforces Supabase authentication
   const anonLlmRes = await handleGenerateLlm(

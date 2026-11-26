@@ -1,4 +1,5 @@
 import type { AtsAdapter, CompanyEntry, FetchResult, JobAdapter, JobFilter, RawJob } from "../types";
+import { atsFetch } from "./ats-http";
 
 // Greenhouse's public job-board API — no auth, no API key. Confirmed
 // working pattern (verified against elliottdehn/open-jobs' own
@@ -38,6 +39,7 @@ export class GreenhouseJobAdapter implements JobAdapter {
   readonly name: string;
   readonly sector: string;
   readonly country: string;
+  readonly layer = 4 as const;
   readonly slug: string;
 
   constructor(config: GreenhouseAdapterConfig) {
@@ -53,13 +55,15 @@ export class GreenhouseJobAdapter implements JobAdapter {
 
     const url = `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(this.slug)}/jobs?content=true`;
     try {
-      const res = await fetch(url, {
+      const res = await atsFetch(filter?.fetchImpl, url, {
         headers: { accept: "application/json", "user-agent": "flowfru-discovery/0.1" },
       });
       if (res.status === 404) return { status: "gone" };
       if (!res.ok) return { status: "error", message: `HTTP ${res.status}` };
 
       const body = (await res.json()) as { jobs: GhJob[] };
+      if (!Array.isArray(body.jobs)) return { status: "error", message: "unexpected response shape" };
+      // Location and title filters run before the limit is applied (below).
       let jobs: RawJob[] = body.jobs.map((j) => ({
         id: String(j.id),
         title: j.title,
