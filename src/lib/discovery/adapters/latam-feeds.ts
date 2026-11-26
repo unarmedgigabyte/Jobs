@@ -1,0 +1,291 @@
+import {
+  FeedAdapter,
+  str,
+  toIsoDate,
+  type FeedAdapterConfig,
+  type FeedCandidate,
+  type FeedRequest,
+} from "./feed-base";
+
+// Layer 2 Ingest Pipeline adapters: zero-auth LATAM / remote public feeds (ADR-0002).
+
+type Obj = Record<string, unknown>;
+
+function obj(value: unknown): Obj {
+  return value && typeof value === "object" ? (value as Obj) : {};
+}
+
+function arr(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+function strings(value: unknown): string[] {
+  return arr(value).map(str).filter(Boolean);
+}
+
+function joinLocations(values: string[]): string {
+  return values.join(", ");
+}
+
+/** Get on Board: programming + data/analytics categories. */
+export class GetOnBoardAdapter extends FeedAdapter {
+  readonly id = "getonboard";
+  readonly name = "Get on Board";
+  readonly layer = 2 as const;
+
+  protected requests(): FeedRequest[] {
+    return ["programming", "data-science-analytics"].map((category) => ({
+      url: `https://www.getonbrd.com/api/v0/categories/${category}/jobs?per_page=100&expand=%5B%22company%22%5D`,
+      parse: (payload) =>
+        arr(obj(payload).data).map((item): FeedCandidate => {
+          const a = obj(obj(item).attributes);
+          const company = obj(obj(obj(a.company).data).attributes);
+          const modality = str(a.remote_modality);
+          const countries = strings(a.countries);
+          const remoteZone = str(a.remote_zone);
+          const remote = a.remote === true || modality === "fully_remote" || modality === "remote_local";
+          const zoneText = remoteZone === "latam" || remoteZone === "world" ? "Remote LATAM" : "";
+          const description = [str(a.description), str(a.functions)].filter(Boolean).join("\n");
+          return {
+            id: str(obj(item).id),
+            title: str(a.title),
+            company: str(company.name),
+            location: joinLocations([...countries, ...(remote && zoneText ? [zoneText] : [])]),
+            url: str(obj(obj(item).links).public_url),
+            postedAt: toIsoDate(a.published_at),
+            content: description,
+            workplaceType: modality === "hybrid" ? "hybrid" : remote ? "remote" : undefined,
+          };
+        }),
+    }));
+  }
+}
+
+/** Torre: Mexico/LatAm opportunities search (POST). */
+export class TorreAdapter extends FeedAdapter {
+  readonly id = "torre";
+  readonly name = "Torre";
+  readonly layer = 2 as const;
+
+  protected requests(): FeedRequest[] {
+    return ["Mexico", "Latin America"].map((term) => ({
+      url: "https://torre.ai/api/opportunities/_search/?size=50&lang=en",
+      method: "POST",
+      body: { and: [{ location: { term } }] },
+      parse: (payload) =>
+        arr(obj(payload).results).map((item): FeedCandidate => {
+          const o = obj(item);
+          const locations = strings(o.locations);
+          const remote = o.remote === true;
+          return {
+            id: str(o.id),
+            title: str(o.objective),
+            company: str(obj(arr(o.organizations)[0]).name),
+            location: joinLocations(remote ? [...locations, "Remote LATAM"] : locations),
+            url: str(o.id) ? `https://torre.ai/post/${str(o.id)}` : "",
+            postedAt: toIsoDate(o.created),
+            content: str(o.tagline),
+            employmentType: str(o.type) || null,
+            workplaceType: remote ? "remote" : undefined,
+          };
+        }),
+    }));
+  }
+}
+
+/** RemoteOK: single JSON array; first element is a legal notice. */
+export class RemoteOkAdapter extends FeedAdapter {
+  readonly id = "remoteok";
+  readonly name = "RemoteOK";
+  readonly layer = 2 as const;
+
+  protected requests(): FeedRequest[] {
+    return [
+      {
+        url: "https://remoteok.com/api",
+        parse: (payload) =>
+          arr(payload)
+            .filter((item) => obj(item).position)
+            .map((item): FeedCandidate => {
+              const o = obj(item);
+              return {
+                id: str(o.id),
+                title: str(o.position),
+                company: str(o.company),
+                location: str(o.location) || "Worldwide",
+                url: str(o.url),
+                postedAt: toIsoDate(o.date),
+                content: str(o.description),
+                workplaceType: "remote",
+              };
+            }),
+      },
+    ];
+  }
+}
+
+/** Remotive: software-dev and data categories. */
+export class RemotiveAdapter extends FeedAdapter {
+  readonly id = "remotive";
+  readonly name = "Remotive";
+  readonly layer = 2 as const;
+
+  protected requests(): FeedRequest[] {
+    return ["software-dev", "data"].map((category) => ({
+      url: `https://remotive.com/api/remote-jobs?category=${category}`,
+      parse: (payload) =>
+        arr(obj(payload).jobs).map((item): FeedCandidate => {
+          const o = obj(item);
+          return {
+            id: str(o.id),
+            title: str(o.title),
+            company: str(o.company_name),
+            location: str(o.candidate_required_location),
+            url: str(o.url),
+            postedAt: toIsoDate(o.publication_date),
+            content: str(o.description),
+            employmentType: str(o.job_type) || null,
+            workplaceType: "remote",
+          };
+        }),
+    }));
+  }
+}
+
+/** Himalayas: remote jobs with explicit location restrictions (empty = worldwide). */
+export class HimalayasAdapter extends FeedAdapter {
+  readonly id = "himalayas";
+  readonly name = "Himalayas";
+  readonly layer = 2 as const;
+
+  protected requests(): FeedRequest[] {
+    return [
+      {
+        url: "https://himalayas.app/jobs/api?limit=100",
+        parse: (payload) =>
+          arr(obj(payload).jobs).map((item): FeedCandidate => {
+            const o = obj(item);
+            const restrictions = strings(o.locationRestrictions);
+            return {
+              id: str(o.guid) || str(o.applicationLink),
+              title: str(o.title),
+              company: str(o.companyName),
+              location: restrictions.length ? joinLocations(restrictions) : "Worldwide",
+              url: str(o.applicationLink) || str(o.guid),
+              postedAt: toIsoDate(o.pubDate),
+              content: str(o.description) || str(o.excerpt),
+              employmentType: str(o.employmentType) || null,
+              workplaceType: "remote",
+            };
+          }),
+      },
+    ];
+  }
+}
+
+/** Jobicy: remote jobs with a geo label. */
+export class JobicyAdapter extends FeedAdapter {
+  readonly id = "jobicy";
+  readonly name = "Jobicy";
+  readonly layer = 2 as const;
+
+  protected requests(): FeedRequest[] {
+    return [
+      {
+        url: "https://jobicy.com/api/v2/remote-jobs?count=50",
+        parse: (payload) =>
+          arr(obj(payload).jobs).map((item): FeedCandidate => {
+            const o = obj(item);
+            return {
+              id: str(o.id),
+              title: str(o.jobTitle),
+              company: str(o.companyName),
+              location: str(o.jobGeo),
+              url: str(o.url),
+              postedAt: toIsoDate(o.pubDate),
+              content: str(o.jobDescription) || str(o.jobExcerpt),
+              employmentType: strings(o.jobType).join(", ") || null,
+              workplaceType: "remote",
+            };
+          }),
+      },
+    ];
+  }
+}
+
+function xmlTag(block: string, tag: string): string {
+  const m = block.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)</${tag}>`, "i"));
+  if (!m) return "";
+  return m[1]
+    .replace(/^\s*<!\[CDATA\[([\s\S]*?)\]\]>\s*$/, "$1")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .trim();
+}
+
+/** We Work Remotely: RSS feeds; titles look like "Company: Role". */
+export class WeWorkRemotelyAdapter extends FeedAdapter {
+  readonly id = "weworkremotely";
+  readonly name = "We Work Remotely";
+  readonly layer = 2 as const;
+
+  protected requests(): FeedRequest[] {
+    return ["remote-programming-jobs", "remote-full-stack-programming-jobs"].map((category) => ({
+      url: `https://weworkremotely.com/categories/${category}.rss`,
+      format: "text",
+      parse: (payload) =>
+        (String(payload).match(/<item>[\s\S]*?<\/item>/gi) ?? []).map((block): FeedCandidate => {
+          const rawTitle = xmlTag(block, "title");
+          const idx = rawTitle.indexOf(":");
+          const company = idx > 0 ? rawTitle.slice(0, idx).trim() : "";
+          const title = idx > 0 ? rawTitle.slice(idx + 1).trim() : rawTitle;
+          const url = xmlTag(block, "link") || xmlTag(block, "guid");
+          return {
+            id: xmlTag(block, "guid") || url,
+            title,
+            company,
+            location: xmlTag(block, "region") || "Worldwide",
+            url,
+            postedAt: toIsoDate(xmlTag(block, "pubDate")),
+            content: xmlTag(block, "description"),
+            workplaceType: "remote",
+          };
+        }),
+    }));
+  }
+}
+
+export function createGetOnBoardAdapter(config?: FeedAdapterConfig) {
+  return new GetOnBoardAdapter(config);
+}
+export function createTorreAdapter(config?: FeedAdapterConfig) {
+  return new TorreAdapter(config);
+}
+export function createRemoteOkAdapter(config?: FeedAdapterConfig) {
+  return new RemoteOkAdapter(config);
+}
+export function createRemotiveAdapter(config?: FeedAdapterConfig) {
+  return new RemotiveAdapter(config);
+}
+export function createHimalayasAdapter(config?: FeedAdapterConfig) {
+  return new HimalayasAdapter(config);
+}
+export function createJobicyAdapter(config?: FeedAdapterConfig) {
+  return new JobicyAdapter(config);
+}
+export function createWeWorkRemotelyAdapter(config?: FeedAdapterConfig) {
+  return new WeWorkRemotelyAdapter(config);
+}
+
+export function createLayer2Adapters(config?: FeedAdapterConfig): FeedAdapter[] {
+  return [
+    createGetOnBoardAdapter(config),
+    createTorreAdapter(config),
+    createRemoteOkAdapter(config),
+    createRemotiveAdapter(config),
+    createHimalayasAdapter(config),
+    createJobicyAdapter(config),
+    createWeWorkRemotelyAdapter(config),
+  ];
+}

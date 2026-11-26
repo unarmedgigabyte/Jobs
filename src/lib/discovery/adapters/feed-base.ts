@@ -1,0 +1,208 @@
+import type { WorkplaceType } from "@/lib/db-types";
+import { classifyJobSectorAndHub } from "@/lib/sectors";
+import { computeFreshnessVerdict } from "../freshness";
+import { isMexicoOrLatamEligible } from "../location";
+import type { FetchResult, IngestLayer, JobAdapter, JobFilter, RawJob } from "../types";
+import { canonicalizeSourceUrl } from "../url";
+
+export const FEED_TIMEOUT_MS = 15_000;
+export const FEED_USER_AGENT = "FlowFRU-Ingest/1.0 (+https://flowfru.app)";
+
+/** A source-specific job before shared geo filtering and Sector/Hub classification. */
+export interface FeedCandidate {
+  id: string;
+  title: string;
+  company: string;
+  location: string | null;
+  url: string;
+  postedAt: string | null;
+  content: string | null;
+  employmentType?: string | null;
+  /** Remote-board candidates are remote by definition; location only narrows eligibility. */
+  workplaceType?: WorkplaceType;
+  /** Used when the upstream query was already scoped to Mexico and gives no location. */
+  fallbackLocation?: string;
+}
+
+export interface FeedRequest {
+  url: string;
+  method?: "GET" | "POST";
+  headers?: Record<string, string>;
+  body?: unknown;
+  /** Response body format; defaults to JSON. */
+  format?: "json" | "text";
+  parse: (payload: unknown) => FeedCandidate[];
+}
+
+export interface FeedAdapterConfig {
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+  enabledSectorsOnly?: boolean;
+  now?: () => Date;
+}
+
+export function toIsoDate(value: unknown): string | null {
+  if (value === null || value === undefined || value === "") return null;
+  const date =
+    typeof value === "number"
+      ? new Date(value < 1e12 ? value * 1000 : value)
+      : new Date(String(value));
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+export function str(value: unknown): string {
+  return typeof value === "string" ? value.trim() : typeof value === "number" ? String(value) : "";
+}
+
+async function fetchWithTimeout(
+  fetchImpl: typeof fetch,
+  request: FeedRequest,
+  timeoutMs: number
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort(new DOMException(`Request timed out after ${timeoutMs}ms`, "TimeoutError"));
+  }, timeoutMs);
+  const hasBody = request.body !== undefined;
+  try {
+    return await fetchImpl(request.url, {
+      method: request.method ?? "GET",
+      headers: {
+        "User-Agent": FEED_USER_AGENT,
+        Accept: request.format === "text" ? "application/rss+xml, application/xml, text/xml, */*" : "application/json",
+        ...(hasBody ? { "Content-Type": "application/json" } : {}),
+        ...request.headers,
+      },
+      body: hasBody ? JSON.stringify(request.body) : undefined,
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Shared behavior for Layer 2 and Layer 3 Ingest Pipeline adapters: 15s timeout per
+ * request, per-request error isolation, Mexico/LatAm eligibility, and Sector/Hub
+ * classification. Subclasses only describe their requests and payload mapping.
+ */
+export abstract class FeedAdapter implements JobAdapter {
+  abstract readonly id: string;
+  abstract readonly name: string;
+  abstract readonly layer: IngestLayer;
+  readonly sector = "all";
+  readonly country = "MX";
+
+  protected readonly timeoutMs: number;
+  protected readonly fetchImpl?: typeof fetch;
+  protected readonly enabledSectorsOnly: boolean;
+  protected readonly nowFn: () => Date;
+
+  constructor(config: FeedAdapterConfig = {}) {
+    this.timeoutMs = config.timeoutMs ?? FEED_TIMEOUT_MS;
+    this.fetchImpl = config.fetchImpl;
+    this.enabledSectorsOnly = config.enabledSectorsOnly ?? true;
+    this.nowFn = config.now ?? (() => new Date());
+  }
+
+  get enabled(): boolean {
+    return true;
+  }
+
+  protected abstract requests(filter: JobFilter): FeedRequest[];
+
+  async fetchJobs(filter?: JobFilter): Promise<FetchResult> {
+    if (!this.enabled) return { status: "ok", jobs: [] };
+
+    const fetchImpl = filter?.fetchImpl ?? this.fetchImpl ?? globalThis.fetch;
+    const now = filter?.now ?? this.nowFn();
+    const requests = this.requests(filter ?? {});
+
+    const settled = await Promise.allSettled(
+      requests.map(async (request) => {
+        const res = await fetchWithTimeout(fetchImpl, request, this.timeoutMs);
+        if (!res.ok) throw new Error(`${this.id} HTTP ${res.status}`);
+        const payload = request.format === "text" ? await res.text() : await res.json();
+        return request.parse(payload);
+      })
+    );
+
+    const candidates: FeedCandidate[] = [];
+    const failures: string[] = [];
+    for (const result of settled) {
+      if (result.status === "fulfilled") candidates.push(...result.value);
+      else failures.push((result.reason as Error)?.message || `${this.id} request failed`);
+    }
+
+    const jobs = this.toRawJobs(candidates, filter, now);
+    if (jobs.length === 0 && failures.length > 0) {
+      return { status: "error", message: failures.join("; ") };
+    }
+    return { status: "ok", jobs };
+  }
+
+  private toRawJobs(candidates: FeedCandidate[], filter: JobFilter | undefined, now: Date): RawJob[] {
+    const requestedSector =
+      filter?.sector && filter.sector.trim().toLowerCase() !== "all"
+        ? filter.sector.trim().toLowerCase()
+        : null;
+    const maxJobs =
+      typeof filter?.limit === "number" && filter.limit > 0 ? filter.limit : Number.POSITIVE_INFINITY;
+
+    const jobs: RawJob[] = [];
+    const seen = new Set<string>();
+
+    for (const c of candidates) {
+      if (jobs.length >= maxJobs) break;
+      const title = c.title.trim();
+      const url = c.url.trim();
+      if (!title || !url) continue;
+
+      const canonical = canonicalizeSourceUrl(url) ?? url;
+      if (seen.has(canonical)) continue;
+
+      const location = (c.location ?? "").trim() || c.fallbackLocation || "";
+      const content = c.content ?? "";
+      const geo = isMexicoOrLatamEligible({
+        location,
+        title,
+        description: content,
+        workplaceType: c.workplaceType,
+      });
+      if (!geo.eligible) continue;
+
+      const { sector } = classifyJobSectorAndHub(
+        { title, description: content, location, workplaceType: geo.workplaceType },
+        { enabledOnly: this.enabledSectorsOnly }
+      );
+      if (!sector) continue;
+      if (requestedSector && sector !== requestedSector) continue;
+
+      seen.add(canonical);
+      jobs.push({
+        id: c.id,
+        externalKey: `${this.id}:${c.id}`,
+        source: this.id,
+        title,
+        company: c.company.trim() || "Unknown Company",
+        location,
+        url,
+        departments: [],
+        postedAt: c.postedAt,
+        firstSeenAt: c.postedAt,
+        content,
+        employmentType: c.employmentType ?? null,
+        sector,
+        country: geo.countryCode,
+        workplaceType: geo.workplaceType,
+        freshnessVerdict: computeFreshnessVerdict({
+          firstSeenAt: c.postedAt,
+          lastSeenAt: now,
+          postedAt: c.postedAt,
+          now,
+        }),
+      });
+    }
+    return jobs;
+  }
+}
