@@ -25,6 +25,7 @@ interface JobBoardProps {
   candidate?: CandidateDashboardContext | null;
   onSelectActiveProfile?: (profileId: string) => void | Promise<void>;
   onProfilesUpdated?: (payload: ResumeProfilesPayload) => void;
+  onSelectionChange?: (hasSelectedJob: boolean) => void;
 }
 
 export function JobBoard({
@@ -34,6 +35,7 @@ export function JobBoard({
   candidate = null,
   onSelectActiveProfile,
   onProfilesUpdated,
+  onSelectionChange,
 }: JobBoardProps) {
   const router = useRouter();
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -196,6 +198,11 @@ export function JobBoard({
     return rescored[0] ?? raw;
   }, [selectedId, filteredJobs, jobs, activeProfile, candidate]);
 
+  const selectJob = (id: string | null) => {
+    setSelectedId(id);
+    onSelectionChange?.(Boolean(id));
+  };
+
   return (
     <div className="flex h-full flex-col space-y-6">
       {/* Top Header & Mode Bar */}
@@ -347,7 +354,7 @@ export function JobBoard({
       {selected ? (
         <JobBoardDetail
           job={selected}
-          onBack={() => setSelectedId(null)}
+          onBack={() => selectJob(null)}
           profiles={profiles}
           activeProfile={activeProfile}
           candidate={candidate}
@@ -369,7 +376,7 @@ export function JobBoard({
             {activeSectorLabel}
           </div>
           {filteredJobs.map((job) => (
-            <JobBoardCard key={job.id} job={job} onSelect={() => setSelectedId(job.id)} />
+            <JobBoardCard key={job.id} job={job} onSelect={() => selectJob(job.id)} />
           ))}
         </div>
       )}

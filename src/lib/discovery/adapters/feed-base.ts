@@ -4,8 +4,9 @@ import { computeFreshnessVerdict } from "../freshness";
 import { isMexicoOrLatamEligible } from "../location";
 import type { FetchResult, IngestLayer, JobAdapter, JobFilter, RawJob } from "../types";
 import { canonicalizeSourceUrl } from "../url";
+import { ATS_FETCH_TIMEOUT_MS, ATS_MAX_CONCURRENCY, atsFetch, mapWithConcurrency } from "./ats-http";
 
-export const FEED_TIMEOUT_MS = 15_000;
+export const FEED_TIMEOUT_MS = ATS_FETCH_TIMEOUT_MS;
 export const FEED_USER_AGENT = "FlowFRU-Ingest/1.0 (+https://flowfru.app)";
 
 /** A source-specific job before shared geo filtering and Sector/Hub classification. */
@@ -54,31 +55,30 @@ export function str(value: unknown): string {
   return typeof value === "string" ? value.trim() : typeof value === "number" ? String(value) : "";
 }
 
-async function fetchWithTimeout(
+async function fetchFeedRequest(
   fetchImpl: typeof fetch,
   request: FeedRequest,
   timeoutMs: number
 ): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => {
-    controller.abort(new DOMException(`Request timed out after ${timeoutMs}ms`, "TimeoutError"));
-  }, timeoutMs);
   const hasBody = request.body !== undefined;
-  try {
-    return await fetchImpl(request.url, {
+  return atsFetch(
+    fetchImpl,
+    request.url,
+    {
       method: request.method ?? "GET",
       headers: {
         "User-Agent": FEED_USER_AGENT,
-        Accept: request.format === "text" ? "application/rss+xml, application/xml, text/xml, */*" : "application/json",
+        Accept:
+          request.format === "text"
+            ? "application/rss+xml, application/xml, text/xml, */*"
+            : "application/json",
         ...(hasBody ? { "Content-Type": "application/json" } : {}),
         ...request.headers,
       },
       body: hasBody ? JSON.stringify(request.body) : undefined,
-      signal: controller.signal,
-    });
-  } finally {
-    clearTimeout(timer);
-  }
+    },
+    timeoutMs
+  );
 }
 
 /**
@@ -118,13 +118,23 @@ export abstract class FeedAdapter implements JobAdapter {
     const now = filter?.now ?? this.nowFn();
     const requests = this.requests(filter ?? {});
 
-    const settled = await Promise.allSettled(
-      requests.map(async (request) => {
-        const res = await fetchWithTimeout(fetchImpl, request, this.timeoutMs);
-        if (!res.ok) throw new Error(`${this.id} HTTP ${res.status}`);
-        const payload = request.format === "text" ? await res.text() : await res.json();
-        return request.parse(payload);
-      })
+    const settled = await mapWithConcurrency(
+      requests,
+      ATS_MAX_CONCURRENCY,
+      async (
+        request
+      ): Promise<
+        { status: "fulfilled"; value: FeedCandidate[] } | { status: "rejected"; reason: unknown }
+      > => {
+        try {
+          const res = await fetchFeedRequest(fetchImpl, request, this.timeoutMs);
+          if (!res.ok) throw new Error(`${this.id} HTTP ${res.status}`);
+          const payload = request.format === "text" ? await res.text() : await res.json();
+          return { status: "fulfilled", value: request.parse(payload) };
+        } catch (reason) {
+          return { status: "rejected", reason };
+        }
+      }
     );
 
     const candidates: FeedCandidate[] = [];

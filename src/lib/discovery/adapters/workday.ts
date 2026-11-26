@@ -4,7 +4,7 @@ import {
   ATS_MAX_PAGES,
   atsFetch,
   mapWithConcurrency,
-  matchesLocation,
+  matchesAtsLocationFilter,
 } from "./ats-http";
 
 // Workday's internal CXS (Candidate Experience System) endpoint. This
@@ -92,7 +92,16 @@ export class WorkdayJobAdapter implements JobAdapter {
         // Location filter runs per page, and the limit is evaluated against the
         // filtered set, so matching roles on later pages are never dropped.
         for (const posting of body.jobPostings) {
-          if (matchesLocation(filter?.location, posting.locationsText)) matched.push(posting);
+          if (
+            matchesAtsLocationFilter({
+              filterLocation: filter?.location,
+              locationText: posting.locationsText,
+              title: posting.title,
+              url: posting.externalPath,
+            })
+          ) {
+            matched.push(posting);
+          }
         }
         if (offset + PAGE_SIZE >= body.total || (filter?.limit && matched.length >= filter.limit)) break;
       }

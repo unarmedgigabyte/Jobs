@@ -145,3 +145,62 @@ test("Manual Job Entry deduplicates on canonical URL and never overwrites anothe
   assert.equal(store.tables.job_postings[0].title, "Data Analyst");
   assert.equal(store.tables.job_postings[0].submitted_by_user_id, alice.id);
 });
+
+test("Manual Job Entry accepts unclassified roles without rejecting with 400 and honors optional user-supplied sector", async () => {
+  const store = createInMemorySupabaseStore();
+  const user = seedAuthUser(store, { email: "ops@flowfru.mx", createPublicUser: true });
+  const client = store.asUser(user.id);
+
+  // Role with zero tech/data/aerospace keywords -> falls back safely to "tech"
+  const fallbackRes = await handlePostManualJobEntry(
+    manualRequest({
+      title: "Operations Coordinator",
+      company: "Mercado Local",
+      url: "https://careers.mercadolocal.mx/jobs/ops-1",
+      description: "Coordinate weekly vendor schedules, office logistics, and team calendars in CDMX.",
+      location: "Mexico City, Mexico",
+    }),
+    client
+  );
+  assert.equal(fallbackRes.status, 201);
+  const fallbackBody = await fallbackRes.json();
+  assert.equal(fallbackBody.success, true);
+  assert.equal(fallbackBody.job.sector, "tech");
+
+  // Unclassified role with optional user-supplied sector -> honors supplied sector
+  const hintedRes = await handlePostManualJobEntry(
+    manualRequest({
+      title: "Business Operations Lead",
+      company: "Mercado Local",
+      url: "https://careers.mercadolocal.mx/jobs/ops-2",
+      description: "Lead quarterly planning and stakeholder reviews across regional teams.",
+      location: "Monterrey, Mexico",
+      sector: "data",
+    }),
+    client
+  );
+  assert.equal(hintedRes.status, 201);
+  const hintedBody = await hintedRes.json();
+  assert.equal(hintedBody.success, true);
+  assert.equal(hintedBody.job.sector, "data");
+});
+
+test("Manual Job Entry upserts public.users row for first-time users before inserting job_postings", async () => {
+  const store = createInMemorySupabaseStore();
+  const firstTimeUser = seedAuthUser(store, {
+    email: "firsttime@flowfru.mx",
+    createPublicUser: false,
+  });
+  assert.equal(store.tables.users.length, 0);
+
+  const res = await handlePostManualJobEntry(
+    manualRequest(validEntry),
+    store.asUser(firstTimeUser.id)
+  );
+  assert.equal(res.status, 201);
+  assert.equal(store.tables.users.length, 1);
+  assert.equal(store.tables.users[0].id, firstTimeUser.id);
+  assert.equal(store.tables.users[0].email, "firsttime@flowfru.mx");
+  assert.equal(store.tables.job_postings.length, 1);
+  assert.equal(store.tables.job_postings[0].submitted_by_user_id, firstTimeUser.id);
+});

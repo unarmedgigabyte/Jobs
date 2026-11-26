@@ -8,7 +8,7 @@
     "start": "next start",
     "lint": "next lint",
     "test": "node --import tsx --test tests/**/*.test.ts",
-    "discover": "tsx scripts/fetch-jobs.ts",
+    "discover": "tsx scripts/sync-jobs.ts",
     "sync": "tsx scripts/sync-jobs.ts",
     "sync:issues": "tsx scripts/sync-tickets-to-issues.ts",
     "db:setup": "tsx scripts/setup-supabase-db.ts",

@@ -1,21 +1,34 @@
-// Shared HTTP guardrails for direct ATS Adapters (Company Watchlist, Layer 4).
+// Shared HTTP guardrails for direct ATS Adapters (Company Watchlist, Layer 4)
+// and bounded concurrency across the Ingest Pipeline.
+
+import { isMexicoOrLatamEligible } from "../location";
 
 /** Hard ceiling for a single outbound ATS request. */
 export const ATS_FETCH_TIMEOUT_MS = 15_000;
-/** Maximum number of parallel per-posting detail requests. */
+/** Maximum number of parallel requests / adapters. */
 export const ATS_MAX_CONCURRENCY = 5;
 /** Safety cap on paginated listing requests per company. */
 export const ATS_MAX_PAGES = 50;
 
-/** fetch() with the standard 15s timeout signal attached. */
-export function atsFetch(
+/** fetch() with the standard 15s timeout signal attached and cleaned up on settle. */
+export async function atsFetch(
   fetchImpl: typeof fetch | undefined,
   url: string,
   init: RequestInit = {},
   timeoutMs: number = ATS_FETCH_TIMEOUT_MS
 ): Promise<Response> {
   const doFetch = fetchImpl ?? fetch;
-  return doFetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort(
+      new DOMException(`Request timed out after ${timeoutMs}ms`, "TimeoutError")
+    );
+  }, timeoutMs);
+  try {
+    return await doFetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Maps items with at most `limit` callbacks in flight, preserving input order. */
@@ -50,4 +63,28 @@ export function matchesLocation(
     (locationText ?? "").toLowerCase().includes(wanted) ||
     (url ?? "").toLowerCase().includes(wanted)
   );
+}
+
+/**
+ * Layer 4 ATS location filter:
+ * - When an explicit `filterLocation` is supplied, matches against it.
+ * - Otherwise enforces Mexico / Mexico-LatAm / Worldwide-remote eligibility so
+ *   foreign domestic roles at multinationals are skipped before pagination limits
+ *   and per-job detail fetches.
+ */
+export function matchesAtsLocationFilter(input: {
+  filterLocation?: string;
+  locationText?: string | null;
+  title?: string | null;
+  description?: string | null;
+  url?: string;
+}): boolean {
+  if (input.filterLocation && input.filterLocation.trim()) {
+    return matchesLocation(input.filterLocation, input.locationText, input.url);
+  }
+  return isMexicoOrLatamEligible({
+    location: input.locationText,
+    title: input.title,
+    description: input.description,
+  }).eligible;
 }

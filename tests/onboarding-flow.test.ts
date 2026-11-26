@@ -84,9 +84,16 @@ test("onboarding steps persist large drafts (>4KB) in Supabase onboarding_drafts
     );
 
     // Verify draft persisted in cloud onboarding_drafts table without truncation
+    // and with encrypted phone PII (never plaintext in draft_json)
     assert.equal(store.tables.onboarding_drafts.length, 1);
+    const step1RawJson = store.tables.onboarding_drafts[0].draft_json as Record<string, unknown>;
+    assert.equal(step1RawJson.phone, undefined);
+    assert.ok(isEncryptedField(step1RawJson.phoneEncrypted));
+    assert.ok(!JSON.stringify(step1RawJson).includes("+52 442 555 0198"));
+
     const afterStep1 = await readOnboardingDraft({ supabase });
     assert.equal(afterStep1.fullName, "María José Núñez");
+    assert.equal(afterStep1.phone, "+52 442 555 0198");
     assert.equal(afterStep1.workHistory?.length, 60);
     assert.equal(afterStep1.next, "/cv-customizer?jobId=job-42");
 
@@ -102,6 +109,18 @@ test("onboarding steps persist large drafts (>4KB) in Supabase onboarding_drafts
       }),
       { supabase }
     );
+
+    const step2RawJson = store.tables.onboarding_drafts[0].draft_json as Record<string, unknown>;
+    assert.equal(step2RawJson.phone, undefined);
+    assert.equal(step2RawJson.address, undefined);
+    assert.ok(isEncryptedField(step2RawJson.phoneEncrypted));
+    assert.ok(isEncryptedField(step2RawJson.addressEncrypted));
+    assert.ok(!JSON.stringify(step2RawJson).includes("+52 442 555 0198"));
+    assert.ok(!JSON.stringify(step2RawJson).includes("Av. Constituyentes 123, Querétaro"));
+
+    const afterStep2 = await readOnboardingDraft({ supabase });
+    assert.equal(afterStep2.phone, "+52 442 555 0198");
+    assert.equal(afterStep2.address, "Av. Constituyentes 123, Querétaro");
 
     // Step 3: Basics
     await saveBasicsStepDraft(
@@ -183,12 +202,34 @@ test("onboarding steps persist large drafts (>4KB) in Supabase onboarding_drafts
   });
 });
 
-test("completeOnboarding propagates encryption errors and preserves onboarding draft when ENCRYPTION_MASTER_KEY is missing", async () => {
-  await withMasterKey(undefined, async () => {
-    const store = createInMemorySupabaseStore();
-    const user = seedAuthUser(store, { email: "no-key@example.com", createPublicUser: true });
-    const supabase = store.asUser(user.id);
+test("onboarding drafts and completeOnboarding propagate encryption errors and preserve draft when ENCRYPTION_MASTER_KEY is missing", async () => {
+  const key = randomBytes(32).toString("base64");
+  const store = createInMemorySupabaseStore();
+  const user = seedAuthUser(store, { email: "no-key@example.com", createPublicUser: true });
+  const supabase = store.asUser(user.id);
 
+  // Saving PII to onboarding draft without ENCRYPTION_MASTER_KEY must fail loudly (never store plaintext)
+  await withMasterKey(undefined, async () => {
+    await assert.rejects(
+      () =>
+        saveNameStepDraft(
+          makeFormData({
+            fullName: "Carlos Méndez",
+            phone: "+52 55 9999 0000",
+            address: "Reforma 500",
+            city: "Mexico City",
+            region: "CDMX",
+            country: "Mexico",
+          }),
+          { supabase }
+        ),
+      EncryptionConfigError
+    );
+    assert.equal(store.tables.onboarding_drafts.length, 0);
+  });
+
+  // Save draft validly with a key, then remove key before completing onboarding
+  await withMasterKey(key, async () => {
     await saveNameStepDraft(
       makeFormData({
         fullName: "Carlos Méndez",
@@ -200,7 +241,9 @@ test("completeOnboarding propagates encryption errors and preserves onboarding d
       }),
       { supabase }
     );
+  });
 
+  await withMasterKey(undefined, async () => {
     await assert.rejects(
       () =>
         completeOnboarding(

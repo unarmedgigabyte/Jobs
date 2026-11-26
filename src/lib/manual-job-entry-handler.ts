@@ -21,6 +21,12 @@ type DbResult<T> = PromiseLike<{ data: T; error: { message: string } | null }>;
  * user-scoped (RLS-enforced) client, never the service-role client.
  */
 export interface ManualEntrySupabaseClient extends SessionAuthSupabaseClient {
+  from(table: "users"): {
+    upsert(
+      values: TableInsert<"users">,
+      options?: { onConflict?: string }
+    ): PromiseLike<{ error: { message: string } | null }>;
+  };
   from(table: "job_postings"): {
     select(columns?: string): {
       eq(
@@ -87,11 +93,13 @@ export async function handlePostManualJobEntry(
   const url = readField(body, "url", MAX_URL_LENGTH);
   const description = readField(body, "description", MAX_DESCRIPTION_LENGTH);
   const location = readField(body, "location", MAX_LOCATION_LENGTH);
+  const sector = readField(body, "sector", 50);
 
   if (!title) return json({ success: false, error: "Title is required" }, 400);
   if (!company) return json({ success: false, error: "Company is required" }, 400);
   if (!description) return json({ success: false, error: "Description is required" }, 400);
   if (location === null) return json({ success: false, error: "Location is invalid" }, 400);
+  if (sector === null) return json({ success: false, error: "Sector is invalid" }, 400);
   if (!url || !isHttpUrl(url)) {
     return json({ success: false, error: "A valid http(s) job URL is required" }, 400);
   }
@@ -111,6 +119,14 @@ export async function handlePostManualJobEntry(
     return json({ success: true, duplicate: true, job: mapJobPostingRow(existing) }, 200);
   }
 
+  // Ensure public.users row exists so submitted_by_user_id FK never fails for first-time users.
+  const { error: userUpsertError } = await client
+    .from("users")
+    .upsert({ id: user.id, email: user.email ?? "" }, { onConflict: "id" });
+  if (userUpsertError) {
+    return json({ success: false, error: "Could not save job posting" }, 500);
+  }
+
   const row = normalizeToDbJobPosting(
     {
       id: sourceUrl,
@@ -122,10 +138,12 @@ export async function handlePostManualJobEntry(
       postedAt: null,
       content: description,
       source: "manual",
+      sector: sector || undefined,
     },
     {
       source: "manual",
       enabledSectorsOnly: false,
+      fallbackSector: "tech",
       existingId: existing?.id ?? null,
       existingFirstSeenAt: existing?.first_seen_at ?? null,
       existingPostedAt: existing?.posted_at ?? null,

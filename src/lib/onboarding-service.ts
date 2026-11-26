@@ -1,7 +1,7 @@
 import { createClient } from "@/lib/supabase/server";
 import type { SupabaseLikeClient } from "@/lib/supabase/client-like";
 import type { Json } from "@/lib/db-types";
-import { encryptField } from "@/lib/encryption";
+import { decryptFieldOrEmpty, encryptField } from "@/lib/encryption";
 import { sanitizeNextPath } from "@/lib/redirect-next";
 import {
   buildResumeMarkdownFromDraft,
@@ -10,6 +10,7 @@ import {
   parseDraftJson,
   resolveOnboardingRedirect,
   type OnboardingDraft,
+  type PersistedOnboardingDraft,
 } from "@/lib/onboarding";
 
 export class OnboardingAuthError extends Error {
@@ -28,7 +29,6 @@ export class OnboardingPersistenceError extends Error {
 
 export interface OnboardingServiceDeps {
   supabase?: SupabaseLikeClient;
-  fallbackNext?: string;
 }
 
 async function resolveSupabase(deps: OnboardingServiceDeps): Promise<SupabaseLikeClient> {
@@ -72,6 +72,55 @@ function encryptNullableField(value?: string | null): Json | null {
   return encryptField(trimmed) as unknown as Json;
 }
 
+function serializeDraftForStorage(draft: OnboardingDraft): PersistedOnboardingDraft {
+  const { phone, address, ...rest } = draft;
+  const persisted: PersistedOnboardingDraft = { ...rest };
+  delete (persisted as Record<string, unknown>).phone;
+  delete (persisted as Record<string, unknown>).address;
+  delete persisted.phoneEncrypted;
+  delete persisted.addressEncrypted;
+
+  const trimmedPhone = phone?.trim() ?? "";
+  if (trimmedPhone) {
+    persisted.phoneEncrypted = encryptField(trimmedPhone);
+  }
+
+  const trimmedAddress = address?.trim() ?? "";
+  if (trimmedAddress) {
+    persisted.addressEncrypted = encryptField(trimmedAddress);
+  }
+
+  return persisted;
+}
+
+function hydrateDraftFromStorage(rawJson: Json | null | undefined): OnboardingDraft {
+  const parsed = parseDraftJson(rawJson);
+  const { phoneEncrypted, addressEncrypted, phone: legacyPhone, address: legacyAddress, ...rest } =
+    parsed;
+
+  const hydrated: OnboardingDraft = { ...rest };
+
+  if (phoneEncrypted !== undefined && phoneEncrypted !== null) {
+    const decryptedPhone = decryptFieldOrEmpty(phoneEncrypted);
+    if (decryptedPhone) {
+      hydrated.phone = decryptedPhone;
+    }
+  } else if (typeof legacyPhone === "string" && legacyPhone.trim()) {
+    hydrated.phone = legacyPhone.trim();
+  }
+
+  if (addressEncrypted !== undefined && addressEncrypted !== null) {
+    const decryptedAddress = decryptFieldOrEmpty(addressEncrypted);
+    if (decryptedAddress) {
+      hydrated.address = decryptedAddress;
+    }
+  } else if (typeof legacyAddress === "string" && legacyAddress.trim()) {
+    hydrated.address = legacyAddress.trim();
+  }
+
+  return hydrated;
+}
+
 export async function readOnboardingDraft(
   deps: OnboardingServiceDeps = {}
 ): Promise<OnboardingDraft> {
@@ -82,7 +131,7 @@ export async function readOnboardingDraft(
   } = await supabase.auth.getUser();
 
   if (authError || !user) {
-    return deps.fallbackNext ? { next: deps.fallbackNext } : {};
+    return {};
   }
 
   const { data, error } = await supabase
@@ -98,11 +147,7 @@ export async function readOnboardingDraft(
     );
   }
 
-  const draft = parseDraftJson(data?.draft_json);
-  if (!draft.next && deps.fallbackNext) {
-    draft.next = deps.fallbackNext;
-  }
-  return draft;
+  return hydrateDraftFromStorage(data?.draft_json);
 }
 
 export async function writeOnboardingDraft(
@@ -112,12 +157,16 @@ export async function writeOnboardingDraft(
   const supabase = await resolveSupabase(deps);
   const user = await requireAuthenticatedUser(supabase);
 
+  // Encrypt PII before mutating database so EncryptionConfigError fails loudly
+  // without persisting plaintext contact fields.
+  const persisted = serializeDraftForStorage(draft);
+
   await ensurePublicUserRow(supabase, user);
 
   const { error } = await supabase.from("onboarding_drafts").upsert(
     {
       user_id: user.id,
-      draft_json: draft as unknown as Json,
+      draft_json: persisted as unknown as Json,
     },
     { onConflict: "user_id" }
   );
@@ -336,7 +385,7 @@ export async function completeOnboarding(
     ? `${draft.headline.trim()} Resume`
     : draft.fullName?.trim()
       ? `${draft.fullName.trim()} Resume`
-      : "Primary Resume";
+      : "Active Resume";
 
   const { error: resumeError } = await supabase.from("resume_profiles").insert({
     user_id: user.id,

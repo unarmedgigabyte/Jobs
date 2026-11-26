@@ -2,7 +2,6 @@ import { NextRequest, NextResponse } from "next/server";
 import type { Json, TableInsert, TableRow } from "@/lib/db-types";
 import { createClient } from "@/lib/supabase/server";
 import { sanitizeNextPath } from "@/lib/redirect-next";
-import { ONBOARDING_COOKIE } from "@/lib/onboarding";
 
 export interface AuthUserLike {
   id: string;
@@ -183,7 +182,7 @@ export async function executeGoogleOAuth(
 export async function executeSignup(
   formData: FormData | undefined,
   supabaseClient?: AuthFlowSupabaseClient
-): Promise<{ redirectTo: string; nextToPersist?: string }> {
+): Promise<{ redirectTo: string }> {
   const email = String(formData?.get("email") ?? "").trim();
   const password = String(formData?.get("password") ?? "");
   const fullName = String(formData?.get("name") ?? "").trim();
@@ -223,14 +222,13 @@ export async function executeSignup(
 
   return {
     redirectTo: buildOnboardingRedirect(safeNext),
-    nextToPersist: safeNext,
   };
 }
 
 export async function executeOAuthCallback(
   searchParams: URLSearchParams,
   supabaseClient?: AuthFlowSupabaseClient
-): Promise<{ redirectTo: string; nextToPersist?: string }> {
+): Promise<{ redirectTo: string }> {
   const code = searchParams.get("code");
   const safeNext = sanitizeNextPath(searchParams.get("next"));
 
@@ -282,7 +280,6 @@ export async function executeOAuthCallback(
 
   return {
     redirectTo: buildOnboardingRedirect(safeNext),
-    nextToPersist: safeNext,
   };
 }
 
@@ -344,20 +341,5 @@ export async function handleAuthCallback(
   supabase?: AuthFlowSupabaseClient
 ): Promise<NextResponse> {
   const result = await executeOAuthCallback(request.nextUrl.searchParams, supabase);
-  const response = NextResponse.redirect(new URL(result.redirectTo, request.url));
-
-  if (result.nextToPersist) {
-    response.cookies.set(
-      ONBOARDING_COOKIE,
-      JSON.stringify({ next: result.nextToPersist }),
-      {
-        httpOnly: true,
-        sameSite: "lax",
-        path: "/",
-        secure: process.env.NODE_ENV === "production",
-      }
-    );
-  }
-
-  return response;
+  return NextResponse.redirect(new URL(result.redirectTo, request.url));
 }

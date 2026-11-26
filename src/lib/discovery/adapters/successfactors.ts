@@ -1,4 +1,5 @@
 import type { AtsAdapter, CompanyEntry, FetchResult, JobAdapter, JobFilter, RawJob } from "../types";
+import { atsFetch } from "./ats-http";
 
 export interface SuccessFactorsAdapterConfig {
   id: string;
@@ -48,7 +49,9 @@ export class SuccessFactorsJobAdapter implements JobAdapter {
   async fetchJobs(filter?: JobFilter): Promise<FetchResult> {
     const endpoint = `https://career${this.companyId}.successfactors.com/career?company=${encodeURIComponent(this.companyId)}&site=${encodeURIComponent(this.siteId)}&lang=${encodeURIComponent(this.locale)}&format=json`;
     try {
-      const response = await fetch(endpoint, { headers: { accept: "application/json", "user-agent": "needjob-discovery/1.0" } });
+      const response = await atsFetch(filter?.fetchImpl, endpoint, {
+        headers: { accept: "application/json", "user-agent": "flowfru-discovery/1.0" },
+      });
       if (response.status === 404) return { status: "gone" };
       if (!response.ok) return { status: "error", message: `HTTP ${response.status}` };
       const payload = (await response.json()) as { jobs?: SuccessFactorsJob[]; d?: { results?: SuccessFactorsJob[] } };

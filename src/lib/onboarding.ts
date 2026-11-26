@@ -1,9 +1,6 @@
 import type { Json } from "@/lib/db-types";
+import type { EncryptedField } from "@/lib/encryption";
 import { sanitizeNextPath } from "@/lib/redirect-next";
-
-// Legacy cookie name kept exported for compatibility while auth handoff transitions
-// to cloud-persisted Onboarding Drafts in Supabase `onboarding_drafts`.
-export const ONBOARDING_COOKIE = "onboarding_draft";
 
 export type OnboardingDraft = {
   next?: string; // destination path or job id to return to after onboarding, if any
@@ -46,23 +43,19 @@ export type OnboardingDraft = {
   disabilityStatus?: string;
 };
 
-export function parseDraft(raw: string | undefined): OnboardingDraft {
-  if (!raw) return {};
-  try {
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as OnboardingDraft)
-      : {};
-  } catch {
-    return {};
-  }
-}
+export type PersistedOnboardingDraft = Omit<OnboardingDraft, "phone" | "address"> & {
+  phoneEncrypted?: EncryptedField | null;
+  addressEncrypted?: EncryptedField | null;
+};
 
-export function parseDraftJson(value: Json | null | undefined): OnboardingDraft {
+export function parseDraftJson(
+  value: Json | null | undefined
+): PersistedOnboardingDraft & Partial<Pick<OnboardingDraft, "phone" | "address">> {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return {};
   }
-  return value as unknown as OnboardingDraft;
+  return value as unknown as PersistedOnboardingDraft &
+    Partial<Pick<OnboardingDraft, "phone" | "address">>;
 }
 
 export function normalizeCountryCodeList(
@@ -84,6 +77,13 @@ export function normalizeCountryCodeList(
   );
 
   return normalized.length > 0 ? normalized : fallback;
+}
+
+export function parseSkillsInput(raw: string): string[] {
+  return raw
+    .split(",")
+    .map((skill) => skill.trim())
+    .filter(Boolean);
 }
 
 export function normalizeNullableIsoCode(value: string | null | undefined): string | null {

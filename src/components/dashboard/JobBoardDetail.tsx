@@ -1,11 +1,14 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { motion } from "framer-motion";
 import Link from "next/link";
 import { CompanyBadge } from "./CompanyBadge";
 import { MatchDial } from "@/components/jobs/MatchDial";
+import { FreshnessBadge } from "@/components/jobs/FreshnessBadge";
 import { TailoringSessionModal } from "@/components/cv/TailoringSessionWorkspace";
+import { PaperResumeCanvas } from "@/components/cv/PaperResumeCanvas";
+import { PdfExportBar } from "@/components/cv/PdfExportBar";
 import type {
   CloudResumeProfile,
   JobPosting,
@@ -15,12 +18,15 @@ import type {
 import {
   fetchResumeProfiles,
   setActiveCloudResumeProfile,
+  updateCloudResumeProfile,
   type ResumeProfilesPayload,
 } from "@/lib/resume-profiles-client";
 import { computeMultidimensionalMatchScore } from "@/lib/scoring";
 import { sanitizeJobDescription } from "@/lib/job-description";
 import { getHubName, getSectorById } from "@/lib/sectors";
 import type { CandidateDashboardContext } from "@/lib/dashboard-jobs";
+
+const INLINE_AUTOSAVE_DELAY_MS = 600;
 
 interface JobBoardDetailProps {
   job: JobPosting;
@@ -42,6 +48,7 @@ export function JobBoardDetail({
   onProfilesUpdated,
 }: JobBoardDetailProps) {
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [rightPaneTab, setRightPaneTab] = useState<"score" | "editor">("score");
   const [localProfiles, setLocalProfiles] = useState<CloudResumeProfile[]>(
     propProfiles ?? []
   );
@@ -49,6 +56,13 @@ export function JobBoardDetail({
     propActiveProfile?.id ?? ""
   );
   const [tailorSuccess, setTailorSuccess] = useState<string | null>(null);
+  const [inlineDraft, setInlineDraft] = useState<{ profileId: string; content: string } | null>(
+    null
+  );
+  const [isSavingInline, setIsSavingInline] = useState(false);
+  const [inlineSaveStatus, setInlineSaveStatus] = useState<string | null>(null);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingSaveRef = useRef<{ id: string; content: string } | null>(null);
 
   useEffect(() => {
     if (propProfiles !== undefined) return;
@@ -67,12 +81,74 @@ export function JobBoardDetail({
     };
   }, [job.id, propProfiles]);
 
+  const flushInlineSave = useCallback(async () => {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const pending = pendingSaveRef.current;
+    if (!pending) return;
+    pendingSaveRef.current = null;
+
+    setIsSavingInline(true);
+    try {
+      const payload = await updateCloudResumeProfile(pending.id, {
+        content: pending.content,
+      });
+      if (onProfilesUpdated) {
+        onProfilesUpdated(payload);
+      } else {
+        setLocalProfiles(payload.profiles);
+      }
+      setInlineSaveStatus("Saved to cloud");
+    } catch {
+      setInlineSaveStatus("Failed to save changes");
+    } finally {
+      setIsSavingInline(false);
+    }
+  }, [onProfilesUpdated]);
+
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      const pending = pendingSaveRef.current;
+      if (pending) {
+        pendingSaveRef.current = null;
+        void updateCloudResumeProfile(pending.id, { content: pending.content }).catch(
+          () => {}
+        );
+      }
+    };
+  }, []);
+
   const profiles = propProfiles ?? localProfiles;
-  const selectedProfile =
+  const baseSelectedProfile =
     propActiveProfile !== undefined
       ? propActiveProfile
       : profiles.find((p) => p.id === localSelectedId) ?? profiles[0] ?? null;
+  const selectedProfile =
+    baseSelectedProfile && inlineDraft?.profileId === baseSelectedProfile.id
+      ? { ...baseSelectedProfile, content: inlineDraft.content }
+      : baseSelectedProfile;
   const selectedProfileId = selectedProfile?.id ?? "";
+
+  const handleInlineContentChange = useCallback(
+    (nextContent: string) => {
+      if (!selectedProfileId) return;
+      setInlineDraft({ profileId: selectedProfileId, content: nextContent });
+      setInlineSaveStatus(null);
+      pendingSaveRef.current = { id: selectedProfileId, content: nextContent };
+      setIsSavingInline(true);
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = setTimeout(() => {
+        void flushInlineSave();
+      }, INLINE_AUTOSAVE_DELAY_MS);
+    },
+    [selectedProfileId, flushInlineSave]
+  );
 
   // Compute live 4-axis Match Score & Score Breakdown from Active Resume + Job Posting + Citizenship
   const matchBreakdown: MultidimensionalScoreBreakdown | null = selectedProfile
@@ -91,6 +167,9 @@ export function JobBoardDetail({
     : job.requiredSkills ?? job.keySkillsMissing;
 
   const handleProfileSelect = async (id: string) => {
+    await flushInlineSave();
+    setInlineDraft(null);
+    setInlineSaveStatus(null);
     if (onSelectActiveProfile) {
       await onSelectActiveProfile(id);
       return;
@@ -107,6 +186,8 @@ export function JobBoardDetail({
   };
 
   const handleProfileSaved = async (updatedProfile: ResumeProfile) => {
+    setInlineDraft(null);
+    setInlineSaveStatus(null);
     setTailorSuccess(`Successfully tailored and saved "${updatedProfile.name}"!`);
     try {
       const payload = await fetchResumeProfiles();
@@ -174,6 +255,7 @@ export function JobBoardDetail({
                     [Closed / Expired]
                   </span>
                 )}
+                <FreshnessBadge verdict={job.freshnessVerdict} />
                 {sectorDisplayName && (
                   <span className="rounded-full bg-sky-soft/70 px-2.5 py-0.5 text-2xs font-semibold text-sky-deep">
                     {sectorDisplayName}
@@ -229,186 +311,258 @@ export function JobBoardDetail({
             </div>
           )}
 
-          {/* Active Resume Selector */}
+          {/* Active Resume Selector & Split-Screen Workspace Tabs */}
           {profiles.length > 0 && (
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl bg-surface p-4 border border-line">
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-semibold uppercase tracking-wider text-slate">
-                  Active Resume:
-                </span>
-                <select
-                  aria-label="Active Resume"
-                  value={selectedProfileId}
-                  onChange={(e) => void handleProfileSelect(e.target.value)}
-                  className="rounded-xl border border-line bg-white px-3 py-1 text-xs font-medium text-ink shadow-sm focus:border-sky-deep focus:outline-none"
-                >
-                  {profiles.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} ({p.targetRole})
-                    </option>
-                  ))}
-                </select>
+            <div className="space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl bg-surface p-4 border border-line">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-slate">
+                    Active Resume:
+                  </span>
+                  <select
+                    aria-label="Active Resume"
+                    value={selectedProfileId}
+                    onChange={(e) => void handleProfileSelect(e.target.value)}
+                    className="rounded-xl border border-line bg-white px-3 py-1 text-xs font-medium text-ink shadow-sm focus:border-sky-deep focus:outline-none"
+                  >
+                    {profiles.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.targetRole})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="text-xs text-slate">
+                  Target:{" "}
+                  <span className="font-semibold text-ink">
+                    {selectedProfile?.targetRole}
+                  </span>
+                </div>
               </div>
-              <div className="text-xs text-slate">
-                Target:{" "}
-                <span className="font-semibold text-ink">
-                  {selectedProfile?.targetRole}
-                </span>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div
+                  role="tablist"
+                  aria-label="Right pane workspace mode"
+                  className="inline-flex items-center gap-1 rounded-xl border border-line bg-surface p-1 text-xs"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={rightPaneTab === "score"}
+                    onClick={() => setRightPaneTab("score")}
+                    className={`rounded-lg px-3 py-1.5 font-semibold transition-colors ${
+                      rightPaneTab === "score"
+                        ? "bg-white text-ink shadow-2xs"
+                        : "text-slate hover:text-ink"
+                    }`}
+                  >
+                    Score Breakdown
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={rightPaneTab === "editor"}
+                    onClick={() => setRightPaneTab("editor")}
+                    className={`rounded-lg px-3 py-1.5 font-semibold transition-colors ${
+                      rightPaneTab === "editor"
+                        ? "bg-white text-ink shadow-2xs"
+                        : "text-slate hover:text-ink"
+                    }`}
+                  >
+                    Inline Resume Editor
+                  </button>
+                </div>
+
+                {rightPaneTab === "editor" && (
+                  <div className="flex items-center gap-2 text-2xs text-slate">
+                    {isSavingInline ? (
+                      <span className="font-medium text-amber-700">Saving to cloud…</span>
+                    ) : inlineSaveStatus ? (
+                      <span className="font-medium text-emerald-700">{inlineSaveStatus}</span>
+                    ) : (
+                      <span>Click any bullet to edit inline</span>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           )}
 
-          {/* Score Breakdown */}
-          {matchBreakdown && (
-            <div className="rounded-2xl border border-sky-soft/60 bg-gradient-to-br from-sky-soft/20 to-white p-5 space-y-4">
-              <div className="flex items-center justify-between">
-                <h4 className="text-xs font-semibold uppercase tracking-wider text-sky-deep">
-                  Score Breakdown
-                </h4>
-                <span className="text-xs font-bold text-sky-deep">
-                  Match Score: {matchBreakdown.overall}%
-                </span>
+          {rightPaneTab === "editor" && selectedProfile ? (
+            <div className="space-y-4">
+              <div className="max-h-[540px] overflow-y-auto rounded-2xl border border-line bg-surface/60 p-3">
+                <PaperResumeCanvas
+                  content={selectedProfile.content}
+                  onChange={handleInlineContentChange}
+                />
               </div>
+            </div>
+          ) : (
+            <>
+              {/* Score Breakdown */}
+              {matchBreakdown && (
+                <div className="rounded-2xl border border-sky-soft/60 bg-gradient-to-br from-sky-soft/20 to-white p-5 space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-sky-deep">
+                      Score Breakdown
+                    </h4>
+                    <span className="text-xs font-bold text-sky-deep">
+                      Match Score: {matchBreakdown.overall}%
+                    </span>
+                  </div>
 
-              {matchBreakdown.itarDetails && (
-                <div
-                  className={`rounded-xl px-3 py-2 text-xs font-medium border ${
-                    matchBreakdown.itarCleared
-                      ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-                      : "border-amber-200 bg-amber-50 text-amber-900"
-                  }`}
-                >
-                  {matchBreakdown.itarDetails}
+                  {matchBreakdown.itarDetails && (
+                    <div
+                      className={`rounded-xl px-3 py-2 text-xs font-medium border ${
+                        matchBreakdown.itarCleared
+                          ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                          : "border-amber-200 bg-amber-50 text-amber-900"
+                      }`}
+                    >
+                      {matchBreakdown.itarDetails}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div className="rounded-xl bg-white p-3 border border-line shadow-2xs">
+                      <div className="flex justify-between items-center text-xs">
+                        <span className="font-medium text-slate">Title &amp; Seniority</span>
+                        <span className="font-bold text-ink">
+                          {matchBreakdown.titleSeniority.score}%
+                        </span>
+                      </div>
+                      <div className="mt-1.5 h-1.5 w-full bg-slate/10 rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-sky-deep rounded-full"
+                          style={{ width: `${matchBreakdown.titleSeniority.score}%` }}
+                        />
+                      </div>
+                      <p className="mt-2 text-2xs text-slate leading-tight">
+                        {matchBreakdown.titleSeniority.details}
+                      </p>
+                    </div>
+
+                    <div className="rounded-xl bg-white p-3 border border-line shadow-2xs">
+                      <div className="flex justify-between items-center text-xs">
+                        <span className="font-medium text-slate">Technical Skills</span>
+                        <span className="font-bold text-ink">
+                          {matchBreakdown.technicalSkills.score}%
+                        </span>
+                      </div>
+                      <div className="mt-1.5 h-1.5 w-full bg-slate/10 rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-sky-deep rounded-full"
+                          style={{ width: `${matchBreakdown.technicalSkills.score}%` }}
+                        />
+                      </div>
+                      <p className="mt-2 text-2xs text-slate leading-tight">
+                        {totalEvaluatedSkills > 0
+                          ? `${matchedSkills.length}/${totalEvaluatedSkills} skills matched${
+                              matchBreakdown.technicalSkills.standardsCovered.length > 0
+                                ? ` · ${matchBreakdown.technicalSkills.standardsCovered.join(", ")}`
+                                : ""
+                            }`
+                          : matchBreakdown.technicalSkills.standardsCovered.length > 0
+                            ? `Standards: ${matchBreakdown.technicalSkills.standardsCovered.join(", ")}`
+                            : "General skill alignment"}
+                      </p>
+                    </div>
+
+                    <div className="rounded-xl bg-white p-3 border border-line shadow-2xs">
+                      <div className="flex justify-between items-center text-xs">
+                        <span className="font-medium text-slate">Experience Timeline</span>
+                        <span className="font-bold text-ink">
+                          {matchBreakdown.experienceTimeline.score}%
+                        </span>
+                      </div>
+                      <div className="mt-1.5 h-1.5 w-full bg-slate/10 rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-sky-deep rounded-full"
+                          style={{ width: `${matchBreakdown.experienceTimeline.score}%` }}
+                        />
+                      </div>
+                      <p className="mt-2 text-2xs text-slate leading-tight">
+                        {matchBreakdown.experienceTimeline.details}
+                      </p>
+                    </div>
+
+                    <div className="rounded-xl bg-white p-3 border border-line shadow-2xs">
+                      <div className="flex justify-between items-center text-xs">
+                        <span className="font-medium text-slate">Education &amp; Certs</span>
+                        <span className="font-bold text-ink">
+                          {matchBreakdown.educationCertifications.score}%
+                        </span>
+                      </div>
+                      <div className="mt-1.5 h-1.5 w-full bg-slate/10 rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-sky-deep rounded-full"
+                          style={{ width: `${matchBreakdown.educationCertifications.score}%` }}
+                        />
+                      </div>
+                      <p
+                        className="mt-2 text-2xs text-slate leading-tight truncate"
+                        title={matchBreakdown.educationCertifications.details}
+                      >
+                        {matchBreakdown.educationCertifications.details}
+                      </p>
+                    </div>
+                  </div>
                 </div>
               )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                <div className="rounded-xl bg-white p-3 border border-line shadow-2xs">
-                  <div className="flex justify-between items-center text-xs">
-                    <span className="font-medium text-slate">Title &amp; Seniority</span>
-                    <span className="font-bold text-ink">
-                      {matchBreakdown.titleSeniority.score}%
-                    </span>
+              {(matchedSkills.length > 0 || missingSkills.length > 0) && (
+                <div className="space-y-2">
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-slate">
+                    Required Skills &amp; Keywords
+                  </h4>
+                  <div className="flex flex-wrap gap-2">
+                    {matchedSkills.map((skill) => (
+                      <span
+                        key={skill}
+                        className="rounded-full bg-sky-soft px-2.5 py-1 text-xs text-sky-deep font-medium"
+                      >
+                        ✓ {skill}
+                      </span>
+                    ))}
+                    {missingSkills.map((skill) => (
+                      <span
+                        key={skill}
+                        className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs text-amber-900"
+                      >
+                        + {skill} to highlight
+                      </span>
+                    ))}
                   </div>
-                  <div className="mt-1.5 h-1.5 w-full bg-slate/10 rounded-full overflow-hidden">
-                    <div
-                      className="h-full bg-sky-deep rounded-full"
-                      style={{ width: `${matchBreakdown.titleSeniority.score}%` }}
-                    />
-                  </div>
-                  <p className="mt-2 text-2xs text-slate leading-tight">
-                    {matchBreakdown.titleSeniority.details}
-                  </p>
                 </div>
-
-                <div className="rounded-xl bg-white p-3 border border-line shadow-2xs">
-                  <div className="flex justify-between items-center text-xs">
-                    <span className="font-medium text-slate">Technical Skills</span>
-                    <span className="font-bold text-ink">
-                      {matchBreakdown.technicalSkills.score}%
-                    </span>
-                  </div>
-                  <div className="mt-1.5 h-1.5 w-full bg-slate/10 rounded-full overflow-hidden">
-                    <div
-                      className="h-full bg-sky-deep rounded-full"
-                      style={{ width: `${matchBreakdown.technicalSkills.score}%` }}
-                    />
-                  </div>
-                  <p className="mt-2 text-2xs text-slate leading-tight">
-                    {totalEvaluatedSkills > 0
-                      ? `${matchedSkills.length}/${totalEvaluatedSkills} skills matched${
-                          matchBreakdown.technicalSkills.standardsCovered.length > 0
-                            ? ` · ${matchBreakdown.technicalSkills.standardsCovered.join(", ")}`
-                            : ""
-                        }`
-                      : matchBreakdown.technicalSkills.standardsCovered.length > 0
-                        ? `Standards: ${matchBreakdown.technicalSkills.standardsCovered.join(", ")}`
-                        : "General skill alignment"}
-                  </p>
-                </div>
-
-                <div className="rounded-xl bg-white p-3 border border-line shadow-2xs">
-                  <div className="flex justify-between items-center text-xs">
-                    <span className="font-medium text-slate">Experience Timeline</span>
-                    <span className="font-bold text-ink">
-                      {matchBreakdown.experienceTimeline.score}%
-                    </span>
-                  </div>
-                  <div className="mt-1.5 h-1.5 w-full bg-slate/10 rounded-full overflow-hidden">
-                    <div
-                      className="h-full bg-sky-deep rounded-full"
-                      style={{ width: `${matchBreakdown.experienceTimeline.score}%` }}
-                    />
-                  </div>
-                  <p className="mt-2 text-2xs text-slate leading-tight">
-                    {matchBreakdown.experienceTimeline.details}
-                  </p>
-                </div>
-
-                <div className="rounded-xl bg-white p-3 border border-line shadow-2xs">
-                  <div className="flex justify-between items-center text-xs">
-                    <span className="font-medium text-slate">Education &amp; Certs</span>
-                    <span className="font-bold text-ink">
-                      {matchBreakdown.educationCertifications.score}%
-                    </span>
-                  </div>
-                  <div className="mt-1.5 h-1.5 w-full bg-slate/10 rounded-full overflow-hidden">
-                    <div
-                      className="h-full bg-sky-deep rounded-full"
-                      style={{ width: `${matchBreakdown.educationCertifications.score}%` }}
-                    />
-                  </div>
-                  <p
-                    className="mt-2 text-2xs text-slate leading-tight truncate"
-                    title={matchBreakdown.educationCertifications.details}
-                  >
-                    {matchBreakdown.educationCertifications.details}
-                  </p>
-                </div>
-              </div>
-            </div>
+              )}
+            </>
           )}
 
-          {(matchedSkills.length > 0 || missingSkills.length > 0) && (
-            <div className="space-y-2">
-              <h4 className="text-xs font-semibold uppercase tracking-wider text-slate">
-                Required Skills &amp; Keywords
-              </h4>
-              <div className="flex flex-wrap gap-2">
-                {matchedSkills.map((skill) => (
-                  <span
-                    key={skill}
-                    className="rounded-full bg-sky-soft px-2.5 py-1 text-xs text-sky-deep font-medium"
-                  >
-                    ✓ {skill}
-                  </span>
-                ))}
-                {missingSkills.map((skill) => (
-                  <span
-                    key={skill}
-                    className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs text-amber-900"
-                  >
-                    + {skill} to highlight
-                  </span>
-                ))}
-              </div>
+          <div className="space-y-4 border-t border-line pt-6">
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setIsModalOpen(true)}
+                className="rounded-full bg-sky-deep px-6 py-3 text-sm font-semibold text-white shadow-sm transition-opacity hover:opacity-90"
+              >
+                Tailor Resume
+              </button>
+              <Link
+                href={`/cv-customizer?jobId=${job.id}`}
+                className="rounded-full border border-line bg-white px-5 py-3 text-sm font-medium text-slate transition-colors hover:bg-surface-raised hover:text-ink"
+              >
+                Open in Resume Editor →
+              </Link>
             </div>
-          )}
 
-          <div className="flex flex-wrap items-center gap-3 border-t border-line pt-6">
-            <button
-              type="button"
-              onClick={() => setIsModalOpen(true)}
-              className="rounded-full bg-sky-deep px-6 py-3 text-sm font-semibold text-white shadow-sm transition-opacity hover:opacity-90"
-            >
-              Tailor Resume
-            </button>
-            <Link
-              href={`/cv-customizer?jobId=${job.id}`}
-              className="rounded-full border border-line bg-white px-5 py-3 text-sm font-medium text-slate transition-colors hover:bg-surface-raised hover:text-ink"
-            >
-              Open in Resume Editor →
-            </Link>
+            {selectedProfile && (
+              <PdfExportBar
+                profile={selectedProfile}
+                company={job.company}
+                jobTitle={job.title}
+              />
+            )}
           </div>
         </section>
       </motion.div>

@@ -1,5 +1,5 @@
 #!/usr/bin/env tsx
-// Standalone CLI script for running ATS scrapers & sync pipeline directly.
+// Standalone CLI script for running Ingest Pipeline adapters directly.
 //
 // Usage:
 //   npx tsx scripts/sync-jobs.ts [options]
@@ -94,7 +94,7 @@ async function main() {
   console.log(`Closed (30d stale): ${result.staleClosed ?? 0}`);
 
   if (result.errors.length > 0) {
-    console.log("\nErrors encountered during scrape:");
+    console.log("\nErrors encountered during Ingest Pipeline run:");
     for (const err of result.errors) {
       console.log(`  - [${err.adapterId}]: ${err.message}`);
     }

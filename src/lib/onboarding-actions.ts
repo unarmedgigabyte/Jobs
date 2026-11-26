@@ -1,8 +1,6 @@
 "use server";
 
-import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { ONBOARDING_COOKIE, parseDraft } from "@/lib/onboarding";
 import {
   completeOnboarding,
   OnboardingAuthError,
@@ -11,24 +9,6 @@ import {
   savePreferencesStepDraft,
   saveResumeStepDraft,
 } from "@/lib/onboarding-service";
-
-async function readLegacyCookieNext(): Promise<string | undefined> {
-  try {
-    const cookieStore = await cookies();
-    return parseDraft(cookieStore.get(ONBOARDING_COOKIE)?.value).next;
-  } catch {
-    return undefined;
-  }
-}
-
-async function clearLegacyCookie(): Promise<void> {
-  try {
-    const cookieStore = await cookies();
-    cookieStore.delete(ONBOARDING_COOKIE);
-  } catch {
-    // Ignore if cookies are unavailable in current context
-  }
-}
 
 function redirectOnError(stepPath: string, error: unknown): never {
   if (error instanceof OnboardingAuthError) {
@@ -41,8 +21,7 @@ function redirectOnError(stepPath: string, error: unknown): never {
 
 export async function saveResumeStep(formData: FormData) {
   try {
-    const fallbackNext = await readLegacyCookieNext();
-    await saveResumeStepDraft(formData, { fallbackNext });
+    await saveResumeStepDraft(formData);
   } catch (error) {
     redirectOnError("/onboarding/resume", error);
   }
@@ -79,10 +58,8 @@ export async function savePreferencesStep(formData: FormData) {
 export async function finishOnboarding(formData: FormData) {
   let redirectTo = "/dashboard";
   try {
-    const fallbackNext = await readLegacyCookieNext();
-    const result = await completeOnboarding(formData, { fallbackNext });
+    const result = await completeOnboarding(formData);
     redirectTo = result.redirectTo;
-    await clearLegacyCookie();
   } catch (error) {
     redirectOnError("/onboarding/eeo", error);
   }
