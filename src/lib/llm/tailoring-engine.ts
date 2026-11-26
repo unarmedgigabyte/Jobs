@@ -1,29 +1,41 @@
-import type { ResumeProfile, CloudResumeProfile, JobPosting, CvDiffEntry } from "@/lib/types";
-import { LLMConfig } from "./types";
-import { callLLM } from "./client";
-import { splitSkills } from "@/lib/scoring";
+import type {
+  CloudResumeProfile,
+  JobPosting,
+  ResumeProfile,
+} from "@/lib/types";
+import { hasSkillToken } from "@/lib/skill-match";
+import { DOMAIN_STANDARDS, TECHNICAL_SKILLS_CATALOG } from "@/lib/scoring";
 import {
   createCloudResumeProfile,
   updateCloudResumeProfile,
 } from "@/lib/resume-profiles-client";
+import { callLLM } from "./client";
+import type { LLMProvider } from "./types";
 
 export interface TailoredBulletDiff {
   id: string;
   section: string;
   original: string;
   rewritten: string;
-  reason: string; // Adheres to Google XYZ formula: Accomplished [X], as measured by [Y], by doing [Z]
+  reason: string;
   accepted?: boolean;
   edited?: boolean;
+}
+
+export interface KeywordChecklistSummary {
+  allKeywords: string[];
+  presentKeywords: string[];
+  missingKeywords: string[];
+  coverageScore: number; // 0-100
 }
 
 export interface TailoringAnalysisResult {
   matchScore: number; // 0-100
   presentKeywords: string[];
   missingKeywords: string[];
+  selectedKeywords: string[];
   strengths: string[];
   bulletModifications: TailoredBulletDiff[];
-  fullTailoredContent?: string;
   rawText?: string;
   analysisTimestamp?: string;
   jobTitle?: string;
@@ -32,134 +44,128 @@ export interface TailoringAnalysisResult {
 
 export interface TailoringEngineParams {
   profile: ResumeProfile;
-  job: Partial<JobPosting> & {
-    title?: string;
-    company?: string;
-    description?: string;
-    location?: string;
-    keySkillsMatched?: string[];
-    keySkillsMissing?: string[];
-  };
+  job: Partial<JobPosting>;
+  /**
+   * Candidate-verified missing keywords explicitly ticked in the Keyword Checklist.
+   * Unchecked keywords MUST NEVER be passed into the prompt.
+   */
+  selectedKeywords: string[];
   additionalNotes?: string;
-  configOverride?: LLMConfig;
+  provider?: LLMProvider;
+  model?: string;
 }
 
-// Common industry keywords dictionary for high-precision extraction
-const COMMON_DOMAIN_KEYWORDS = [
-  "process optimization",
-  "supply chain",
-  "continuous improvement",
-  "six sigma",
-  "lean",
-  "kaizen",
-  "as9100",
-  "iso 9001",
-  "solidworks",
-  "cad",
-  "fea",
-  "cfd",
-  "ansys",
-  "gd&t",
-  "quality assurance",
-  "quality control",
-  "dfm",
-  "dfa",
-  "manufacturing",
-  "root cause analysis",
-  "aerospace",
-  "agile",
-  "scrum",
-  "jira",
-  "python",
-  "sql",
-  "tableau",
-  "netsuite",
-  "pmp",
-  "project management",
-  "vendor procurement",
-  "kpi tracking",
-  "sop",
-  "cross-functional",
-  "automation",
-  "cnc machining",
-  "injection molding",
-  "3d printing",
-  "prototyping",
-  "tolerance analysis",
-  "harmonic drive",
-  "robotics",
-  "optics",
-  "electronics assembly",
+const KEYWORD_CATALOG: readonly string[] = [
+  ...TECHNICAL_SKILLS_CATALOG,
+  ...DOMAIN_STANDARDS,
 ];
 
-/**
- * Extracts key domain skills and requirements from a job posting.
- */
-export function extractKeywordsFromJob(job: Partial<JobPosting>): string[] {
-  const extractedSet = new Set<string>();
-
-  // Add explicit matched/missing skills
-  if (job.keySkillsMatched && Array.isArray(job.keySkillsMatched)) {
-    job.keySkillsMatched.forEach((s) => s && extractedSet.add(s.trim()));
-  }
-  if (job.keySkillsMissing && Array.isArray(job.keySkillsMissing)) {
-    job.keySkillsMissing.forEach((s) => s && extractedSet.add(s.trim()));
-  }
-
-  const textToScan = `${job.title || ""} ${job.description || ""}`.toLowerCase();
-
-  // Scan for domain keywords
-  for (const kw of COMMON_DOMAIN_KEYWORDS) {
-    if (textToScan.includes(kw.toLowerCase())) {
-      // Capitalize nicely
-      const formatted = kw
-        .split(" ")
-        .map((w) => (w.length <= 3 ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1)))
-        .join(" ");
-      extractedSet.add(formatted);
-    }
-  }
-
-  // If set is still empty, derive simple keywords from title
-  if (extractedSet.size === 0 && job.title) {
-    job.title
-      .split(/[\s-/]+/)
-      .filter((w) => w.length > 3)
-      .forEach((w) => extractedSet.add(w));
-  }
-
-  return Array.from(extractedSet);
+function addUniqueKeyword(target: string[], seenLower: Set<string>, raw: string): void {
+  const cleaned = raw.trim();
+  if (!cleaned) return;
+  const key = cleaned.toLowerCase();
+  if (seenLower.has(key)) return;
+  seenLower.add(key);
+  target.push(cleaned);
 }
 
 /**
- * Analyzes keyword alignment between CV markdown and target keywords.
+ * Extracts canonical technical skills and domain keywords from a Job Posting
+ * using token-boundary-safe matching (`hasSkillToken`) so punctuation skills
+ * (C++, C#, .NET, Power BI, SQL, R) work cleanly without false substring matches.
  */
-export function analyzeKeywords(
-  resumeText: string,
-  keywords: string[]
-): { present: string[]; missing: string[]; score: number } {
-  if (keywords.length === 0) {
-    return { present: [], missing: [], score: 80 };
+export function extractKeywordsFromJob(job: Partial<JobPosting>): string[] {
+  const result: string[] = [];
+  const seenLower = new Set<string>();
+
+  if (Array.isArray(job.requiredSkills)) {
+    for (const s of job.requiredSkills) {
+      if (typeof s === "string") addUniqueKeyword(result, seenLower, s);
+    }
   }
-
-  const textLower = resumeText.toLowerCase();
-  const present: string[] = [];
-  const missing: string[] = [];
-
-  for (const kw of keywords) {
-    const kwLower = kw.toLowerCase().trim();
-    if (!kwLower) continue;
-
-    // Check direct inclusion or word-boundary match
-    if (textLower.includes(kwLower)) {
-      present.push(kw);
-    } else {
-      missing.push(kw);
+  if (Array.isArray(job.keySkillsMatched)) {
+    for (const s of job.keySkillsMatched) {
+      if (typeof s === "string") addUniqueKeyword(result, seenLower, s);
+    }
+  }
+  if (Array.isArray(job.keySkillsMissing)) {
+    for (const s of job.keySkillsMissing) {
+      if (typeof s === "string") addUniqueKeyword(result, seenLower, s);
     }
   }
 
-  const score = Math.round((present.length / Math.max(1, keywords.length)) * 100);
-  return { present, missing, score: Math.min(100, Math.max(0, score)) };
+  const jobText = `${job.title || ""}\n${job.description || ""}`;
+  if (jobText.trim()) {
+    for (const skill of KEYWORD_CATALOG) {
+      if (hasSkillToken(jobText, skill)) {
+        addUniqueKeyword(result, seenLower, skill);
+      }
+    }
+  }
+
+  return result;
+}
+
+function resumeHasKeyword(
+  resumeContent: string,
+  parsedSkills: string[],
+  keyword: string
+): boolean {
+  const lower = keyword.trim().toLowerCase();
+  if (parsedSkills.some((s) => s.trim().toLowerCase() === lower)) {
+    return true;
+  }
+  if (parsedSkills.some((s) => hasSkillToken(s, keyword))) {
+    return true;
+  }
+  return hasSkillToken(resumeContent, keyword);
+}
+
+/**
+ * Compares extracted Job Posting keywords against the Active Resume using
+ * token-boundary matching (`hasSkillToken`), returning already-present skills
+ * and missing skills to populate the interactive Keyword Checklist.
+ */
+export function buildKeywordChecklist(
+  profile: Pick<ResumeProfile, "content" | "parsedSkills">,
+  job: Partial<JobPosting>
+): KeywordChecklistSummary {
+  const allKeywords = extractKeywordsFromJob(job);
+  if (allKeywords.length === 0) {
+    return {
+      allKeywords: [],
+      presentKeywords: [],
+      missingKeywords: [],
+      coverageScore: 100,
+    };
+  }
+
+  const content = profile.content || "";
+  const parsedSkills = Array.isArray(profile.parsedSkills)
+    ? profile.parsedSkills
+    : [];
+
+  const presentKeywords: string[] = [];
+  const missingKeywords: string[] = [];
+
+  for (const kw of allKeywords) {
+    if (resumeHasKeyword(content, parsedSkills, kw)) {
+      presentKeywords.push(kw);
+    } else {
+      missingKeywords.push(kw);
+    }
+  }
+
+  const coverageScore = Math.round(
+    (presentKeywords.length / Math.max(1, allKeywords.length)) * 100
+  );
+
+  return {
+    allKeywords,
+    presentKeywords,
+    missingKeywords,
+    coverageScore: Math.min(100, Math.max(0, coverageScore)),
+  };
 }
 
 /**
@@ -188,201 +194,156 @@ export function extractBulletsFromMarkdown(
 }
 
 /**
- * Computes deterministic local keyword alignment and XYZ candidate diffs.
- * Used for instant preview, zero-cost manual mode, and offline fallback.
+ * Single canonical prompt builder for FlowFRU Tailoring Sessions.
+ *
+ * Truthfulness contract (ADR-0003):
+ * - Injects ONLY candidate-ticked keywords from the Keyword Checklist.
+ * - NEVER injects unchecked missing keywords into the prompt.
+ * - Instructs the model to never fabricate or claim unverified skills.
  */
-export function computeLocalTailoringAnalysis(
-  profile: ResumeProfile,
-  job: Partial<JobPosting>,
-  additionalNotes?: string
-): TailoringAnalysisResult {
-  const allKeywords = extractKeywordsFromJob(job);
-  const { present, missing, score } = analyzeKeywords(profile.content, allKeywords);
-  const extractedBullets = extractBulletsFromMarkdown(profile.content);
+export function buildTailoringPrompt(params: TailoringEngineParams): string {
+  const { profile, job, selectedKeywords, additionalNotes } = params;
 
-  // Generate candidate bullet diffs applying Google XYZ formula
-  const bulletModifications: TailoredBulletDiff[] = [];
-  const targetKeywordsToInject = missing.slice(0, 4);
+  const checklist = buildKeywordChecklist(profile, job);
+  const verifiedTickedKeywords: string[] = [];
+  const seen = new Set<string>();
+  for (const kw of selectedKeywords) {
+    if (typeof kw === "string") addUniqueKeyword(verifiedTickedKeywords, seen, kw);
+  }
 
-  // Pick up to 3 candidate bullets to enhance
-  const candidates = extractedBullets.slice(0, 3);
+  const verifiedSkillsSection =
+    verifiedTickedKeywords.length > 0
+      ? `The candidate explicitly confirmed they genuinely possess the following additional skills from the Keyword Checklist. Incorporate ONLY these verified skills where authentically supported by their experience:\n- ${verifiedTickedKeywords.join(", ")}`
+      : "No additional missing keywords were checked by the candidate. Do NOT introduce any new skills missing from the base resume — strictly optimize phrasing, clarity, and Google XYZ impact using only skills already present in the base resume.";
 
-  candidates.forEach((item, idx) => {
-    const kw = targetKeywordsToInject[idx] || present[idx] || "process efficiency";
-    let tailoredText = item.bullet;
-    let rationale = `Reframed using Google XYZ formula ("Accomplished [X], as measured by [Y], by doing [Z]") to bridge keyword '${kw}'.`;
+  const presentSkillsLine =
+    checklist.presentKeywords.length > 0
+      ? `- **Skills Already Evidenced in Base Resume:** ${checklist.presentKeywords.join(", ")}\n`
+      : "";
 
-    if (!item.bullet.toLowerCase().includes(kw.toLowerCase())) {
-      if (item.bullet.endsWith(".")) {
-        tailoredText = `${item.bullet.slice(0, -1)}, integrating ${kw} best practices to optimize throughput and cycle efficiency.`;
-      } else {
-        tailoredText = `${item.bullet}, integrating ${kw} best practices to optimize throughput and cycle efficiency.`;
-      }
-    }
+  return `You are an Executive ATS Resume Strategist and Career Optimization Coach.
 
-    bulletModifications.push({
-      id: `diff_local_${idx + 1}_${Date.now()}`,
-      section: item.section,
-      original: item.bullet,
-      rewritten: tailoredText,
-      reason: rationale,
-      accepted: false,
-    });
-  });
+Your task is to tailor bullet points from the candidate's base Resume Profile to align phrasing and measurable impact with the target Job Posting.
 
-  const strengths = [
-    `Strong core foundation in ${present.slice(0, 3).join(", ") || profile.targetRole}`,
-    `Directly aligned experience across ${extractedBullets.length} documented achievement bullets`,
-    missing.length > 0
-      ? `High-priority keywords to highlight: ${missing.slice(0, 3).join(", ")}`
-      : "Full keyword coverage for key target competencies",
-  ];
-
-  return {
-    matchScore: Math.max(35, Math.min(95, score + 15)), // normalize base score
-    presentKeywords: present,
-    missingKeywords: missing,
-    strengths,
-    bulletModifications,
-    rawText: "",
-    analysisTimestamp: new Date().toISOString(),
-    jobTitle: job.title || profile.targetRole,
-    company: job.company || "Target Company",
-  };
-}
-
-/**
- * Generates an ATS optimization prompt adhering strictly to the Google XYZ formula
- * and factuality guardrails. Exportable for web chat or BYOK execution.
- */
-export function generateTailoringEnginePrompt(params: TailoringEngineParams): string {
-  const { profile, job, additionalNotes } = params;
-  const allKeywords = extractKeywordsFromJob(job);
-  const { present, missing } = analyzeKeywords(profile.content, allKeywords);
-
-  return `You are an elite Executive ATS Resume Strategist and Career Optimization Coach.
-
-Your mission is to perform deep resume tailoring and keyword alignment connecting the candidate's base resume to the target job opportunity.
-
-### ⚠️ STRICT FACTUALITY GUARDRAILS (THE "SELECT, DON'T INVENT" RULE):
-1. Never invent companies, dates, degrees, certifications, or fictitious achievements.
-2. Only reframe, elevate, and highlight real, existing experiences found in the base resume.
-3. Apply the **Google XYZ Impact Formula**: "Accomplished [X], as measured by [Y], by doing [Z]" to every tailored bullet.
+### STRICT TRUTHFULNESS GUARDRAILS (NEVER FABRICATE SKILLS):
+1. Never invent companies, titles, dates, degrees, certifications, metrics, or skills that are not supported by the candidate's base resume or explicitly confirmed below.
+2. If a skill or tool appears in the Job Description but is NOT in the candidate's base resume AND NOT in the Candidate-Verified Skills list below, DO NOT fabricate, claim, or add it.
+3. Preserve all factual accuracy, including Spanish diacritics, proper nouns, and exact technical identifiers.
+4. Apply the **Google XYZ Impact Formula** ("Accomplished [X], as measured by [Y], by doing [Z]") to strengthen existing bullets without inventing fake numbers.
 
 ---
 
-### TARGET JOB OPPORTUNITY:
+### TARGET JOB POSTING:
 - **Title:** ${job.title || "Target Role"}
 - **Company:** ${job.company || "Target Company"}
-${job.location ? `- **Location:** ${job.location}\n` : ""}${
-    present.length > 0 ? `- **Keywords Present in Base CV:** ${present.join(", ")}\n` : ""
-  }${missing.length > 0 ? `- **Keywords Missing / To Bridge:** ${missing.join(", ")}\n` : ""}
+${job.location ? `- **Location:** ${job.location}\n` : ""}${presentSkillsLine}
+### CANDIDATE-VERIFIED KEYWORDS TO INCORPORATE (FROM KEYWORD CHECKLIST):
+${verifiedSkillsSection}
 
 ### TARGET JOB DESCRIPTION:
 \`\`\`
-${job.description?.trim() || "See job title and target requirements above."}
+${job.description?.trim() || "Use the target title and candidate-verified skills above."}
 \`\`\`
 
 ---
 
-### CANDIDATE'S BASE RESUME (${profile.name}):
+### CANDIDATE'S BASE RESUME PROFILE (${profile.name}):
 \`\`\`markdown
 ${profile.content.trim()}
 \`\`\`
-${additionalNotes ? `\n### CANDIDATE'S ADDITIONAL CONTEXT:\n${additionalNotes}\n` : ""}
+${additionalNotes?.trim() ? `\n### CANDIDATE'S FOCUS NOTES:\n${additionalNotes.trim()}\n` : ""}
 ---
 
 ### REQUIRED OUTPUT FORMAT:
-You MUST respond with a single, valid JSON object enclosed in a \`\`\`json\`\`\` code block with the following schema:
+Respond with a single valid JSON object inside a \`\`\`json\`\`\` code block matching this exact schema:
 
 \`\`\`json
 {
   "matchScore": 85,
-  "presentKeywords": ["Keyword1", "Keyword2"],
-  "missingKeywords": ["MissingKeyword1", "MissingKeyword2"],
   "strengths": [
-    "Key alignment point 1",
-    "Key alignment point 2",
-    "Key alignment point 3"
+    "Concise alignment strength 1",
+    "Concise alignment strength 2"
   ],
   "bulletModifications": [
     {
       "section": "Professional Experience - Company Name",
-      "original": "Exact original bullet line from base resume",
-      "rewritten": "Accomplished [X], as measured by [Y], by doing [Z] incorporating target keywords",
-      "reason": "Google XYZ Formula: Demonstrates quantifiable impact [Y] using target skill [Z] to solve [X]"
+      "original": "Exact original bullet text from the base resume (without leading dash)",
+      "rewritten": "Tailored bullet text grounded strictly in real experience and candidate-verified skills",
+      "reason": "Brief Google XYZ rationale explaining how this improves alignment honestly"
     }
-  ],
-  "fullTailoredContent": "Full tailored resume in clean markdown"
+  ]
 }
 \`\`\`
 `;
 }
 
 /**
- * Parses structured JSON analysis from raw LLM output or web chat paste.
+ * Parses structured JSON bullet modifications from the LLM's response.
+ * Never fabricates synthetic local bullet rewrites on parse failure.
  */
 export function parseTailoringResponse(
   rawText: string,
   baseProfile?: ResumeProfile,
-  job?: Partial<JobPosting>
+  job?: Partial<JobPosting>,
+  selectedKeywords: string[] = []
 ): TailoringAnalysisResult {
+  const checklist =
+    baseProfile && job ? buildKeywordChecklist(baseProfile, job) : null;
+
   try {
-    // 1. Check for ```json ... ``` codeblock
+    // 1. Check for ```json ... ``` codeblocks
     const jsonBlockRegex = /```(?:json)?\s*([\s\S]*?)\s*```/g;
-    let match;
+    let match: RegExpExecArray | null;
     while ((match = jsonBlockRegex.exec(rawText)) !== null) {
       const codeContent = match[1].trim();
       try {
         const parsed = JSON.parse(codeContent);
         if (parsed && typeof parsed === "object") {
-          return normalizeParsedAnalysis(parsed, baseProfile, job, rawText);
+          return normalizeParsedAnalysis(
+            parsed,
+            checklist,
+            selectedKeywords,
+            job,
+            rawText
+          );
         }
       } catch {
         // continue to next block
       }
     }
 
-    // 2. Direct JSON object search in text
+    // 2. Direct JSON object with bulletModifications
     const directObjMatch = rawText.match(/\{[\s\S]*"bulletModifications"[\s\S]*\}/);
     if (directObjMatch) {
       try {
         const parsed = JSON.parse(directObjMatch[0]);
         if (parsed && typeof parsed === "object") {
-          return normalizeParsedAnalysis(parsed, baseProfile, job, rawText);
+          return normalizeParsedAnalysis(
+            parsed,
+            checklist,
+            selectedKeywords,
+            job,
+            rawText
+          );
         }
       } catch {
         // continue
       }
     }
 
-    // 3. Fallback: Array of diffs search
+    // 3. Direct JSON array of diff objects
     const directArrayMatch = rawText.match(/\[\s*\{[\s\S]*"original"[\s\S]*\}\s*\]/);
     if (directArrayMatch) {
       try {
         const parsedArray = JSON.parse(directArrayMatch[0]);
-        if (Array.isArray(parsedArray) && parsedArray.length > 0) {
-          const baseAnalysis = baseProfile && job ? computeLocalTailoringAnalysis(baseProfile, job) : null;
-          const bulletModifications: TailoredBulletDiff[] = parsedArray.map((item, idx) => ({
-            id: `diff_${idx + 1}_${Date.now()}`,
-            section: item.section || "Experience",
-            original: item.original || "",
-            rewritten: item.rewritten || "",
-            reason: item.reason || "Adheres to Google XYZ formula for target role alignment.",
-            accepted: false,
-          }));
-
-          return {
-            matchScore: baseAnalysis?.matchScore ?? 80,
-            presentKeywords: baseAnalysis?.presentKeywords ?? [],
-            missingKeywords: baseAnalysis?.missingKeywords ?? [],
-            strengths: baseAnalysis?.strengths ?? ["Aligned experience to job description"],
-            bulletModifications,
-            rawText,
-            analysisTimestamp: new Date().toISOString(),
-            jobTitle: job?.title,
-            company: job?.company,
-          };
+        if (Array.isArray(parsedArray)) {
+          return normalizeParsedAnalysis(
+            { bulletModifications: parsedArray },
+            checklist,
+            selectedKeywords,
+            job,
+            rawText
+          );
         }
       } catch {
         // continue
@@ -392,75 +353,69 @@ export function parseTailoringResponse(
     console.warn("Could not parse JSON analysis from LLM output:", err);
   }
 
-  // Fallback to local computation if available
-  if (baseProfile && job) {
-    const fallback = computeLocalTailoringAnalysis(baseProfile, job);
-    fallback.rawText = rawText;
-    return fallback;
-  }
-
   return {
-    matchScore: 70,
-    presentKeywords: [],
-    missingKeywords: [],
-    strengths: ["Tailoring analysis generated"],
+    matchScore: checklist?.coverageScore ?? 0,
+    presentKeywords: checklist?.presentKeywords ?? [],
+    missingKeywords: checklist?.missingKeywords ?? [],
+    selectedKeywords,
+    strengths: [],
     bulletModifications: [],
     rawText,
     analysisTimestamp: new Date().toISOString(),
+    jobTitle: job?.title,
+    company: job?.company,
   };
 }
 
 function normalizeParsedAnalysis(
-  parsed: any,
-  baseProfile?: ResumeProfile,
+  parsed: Record<string, unknown>,
+  checklist: KeywordChecklistSummary | null,
+  selectedKeywords: string[],
   job?: Partial<JobPosting>,
   rawText?: string
 ): TailoringAnalysisResult {
-  const baseAnalysis = baseProfile && job ? computeLocalTailoringAnalysis(baseProfile, job) : null;
-
-  const rawScore = typeof parsed.matchScore === "number" ? parsed.matchScore : baseAnalysis?.matchScore ?? 75;
+  const rawScore =
+    typeof parsed.matchScore === "number" && Number.isFinite(parsed.matchScore)
+      ? parsed.matchScore
+      : checklist?.coverageScore ?? 75;
   const matchScore = Math.max(0, Math.min(100, Math.round(rawScore)));
 
-  const presentKeywords: string[] = Array.isArray(parsed.presentKeywords)
-    ? parsed.presentKeywords
-    : baseAnalysis?.presentKeywords ?? [];
-
-  const missingKeywords: string[] = Array.isArray(parsed.missingKeywords)
-    ? parsed.missingKeywords
-    : baseAnalysis?.missingKeywords ?? [];
-
   const strengths: string[] = Array.isArray(parsed.strengths)
-    ? parsed.strengths
-    : [
-        "Structured alignment using Google XYZ impact formula",
-        "Clear quantifiable achievements and domain keyword bridging",
-      ];
+    ? parsed.strengths.filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+    : [];
 
   const rawBullets = Array.isArray(parsed.bulletModifications)
     ? parsed.bulletModifications
     : Array.isArray(parsed.diffEntries)
-    ? parsed.diffEntries
-    : [];
+      ? parsed.diffEntries
+      : [];
 
-  const bulletModifications: TailoredBulletDiff[] = rawBullets.map((item: any, idx: number) => ({
-    id: `diff_${idx + 1}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    section: item.section || "Experience",
-    original: item.original || "",
-    rewritten: item.rewritten || "",
-    reason:
-      item.reason ||
-      "Google XYZ impact formula: Accomplished [X], as measured by [Y], by doing [Z].",
-    accepted: false,
-    edited: false,
-  }));
+  const bulletModifications: TailoredBulletDiff[] = rawBullets
+    .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
+    .map((item, idx) => ({
+      id: `diff_${idx + 1}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      section:
+        typeof item.section === "string" && item.section.trim()
+          ? item.section.trim()
+          : "Experience",
+      original: typeof item.original === "string" ? item.original.trim() : "",
+      rewritten: typeof item.rewritten === "string" ? item.rewritten.trim() : "",
+      reason:
+        typeof item.reason === "string" && item.reason.trim()
+          ? item.reason.trim()
+          : "Google XYZ alignment grounded in verified experience.",
+      accepted: false,
+      edited: false,
+    }))
+    .filter((diff) => diff.original.length > 0 && diff.rewritten.length > 0);
 
   return {
     matchScore,
-    presentKeywords,
-    missingKeywords,
+    presentKeywords: checklist?.presentKeywords ?? [],
+    missingKeywords: checklist?.missingKeywords ?? [],
+    selectedKeywords,
     strengths,
     bulletModifications,
-    fullTailoredContent: parsed.fullTailoredContent || undefined,
     rawText,
     analysisTimestamp: new Date().toISOString(),
     jobTitle: job?.title,
@@ -469,24 +424,32 @@ function normalizeParsedAnalysis(
 }
 
 /**
- * Executes a full tailoring analysis with BYOK LLM or returns deterministic analysis.
+ * Runs a single BYOK Tailoring Session through the authenticated server proxy.
  */
-export async function analyzeAndTailorResume(
-  params: TailoringEngineParams
+export async function runTailoringSession(
+  params: TailoringEngineParams,
+  fetchImpl: typeof fetch = fetch
 ): Promise<TailoringAnalysisResult> {
-  const prompt = generateTailoringEnginePrompt(params);
+  const prompt = buildTailoringPrompt(params);
 
   const response = await callLLM(
     {
+      provider: params.provider,
+      model: params.model,
       messages: [{ role: "user", content: prompt }],
       systemPrompt:
-        "You are an expert resume tailoring assistant. Follow the JSON schema strictly and apply the Google XYZ impact formula (Accomplished [X], as measured by [Y], by doing [Z]). Return valid JSON only.",
+        "You are an honest, precision ATS resume tailoring assistant. Return only valid JSON following the requested schema. Never fabricate skills that are neither in the base resume nor in the candidate-verified Keyword Checklist.",
+      temperature: 0.35,
     },
-    params.configOverride
+    fetchImpl
   );
 
-  const analysis = parseTailoringResponse(response.content, params.profile, params.job);
-  return analysis;
+  return parseTailoringResponse(
+    response.content,
+    params.profile,
+    params.job,
+    params.selectedKeywords
+  );
 }
 
 /**
@@ -518,9 +481,12 @@ export function applyDiffsToResumeContent(
     const nextLines = lines.map((line) => {
       if (matched) return line;
       const cleanLine = line.trim().replace(/^[-*]\s+/, "").trim();
-      if (cleanLine === orig || cleanLine.startsWith(orig) || orig.startsWith(cleanLine)) {
+      if (
+        cleanLine === orig ||
+        cleanLine.startsWith(orig) ||
+        orig.startsWith(cleanLine)
+      ) {
         matched = true;
-        // Preserve bullet prefix if present
         const prefixMatch = line.match(/^(\s*[-*]\s+)/);
         const prefix = prefixMatch ? prefixMatch[1] : "- ";
         return `${prefix}${replacement}`;
@@ -537,26 +503,38 @@ export function applyDiffsToResumeContent(
 }
 
 /**
- * Merges accepted diffs into a ResumeProfile and persists to Supabase resume_profiles.
+ * Merges accepted diffs into a Resume Profile and persists to Supabase `resume_profiles`
+ * via `/api/resumes` (handling the 5-profile cap cleanly).
  */
 export async function mergeAndSaveProfile({
   originalProfile,
   acceptedDiffs,
+  overrideContent,
   jobTitle,
   company,
   asNewProfile = false,
+  customName,
 }: {
   originalProfile: ResumeProfile;
   acceptedDiffs: TailoredBulletDiff[];
+  overrideContent?: string;
   jobTitle?: string;
   company?: string;
   asNewProfile?: boolean;
+  customName?: string;
 }): Promise<CloudResumeProfile> {
-  const tailoredContent = applyDiffsToResumeContent(originalProfile.content, acceptedDiffs);
+  const tailoredContent =
+    overrideContent ??
+    applyDiffsToResumeContent(originalProfile.content, acceptedDiffs);
 
   if (asNewProfile) {
-    const targetLabel = company ? `${company}` : jobTitle ? `${jobTitle}` : "Tailored";
-    const newName = `${originalProfile.name} (${targetLabel})`;
+    const targetLabel = company
+      ? company.trim()
+      : jobTitle
+        ? jobTitle.trim()
+        : "Tailored";
+    const newName =
+      customName?.trim() || `${originalProfile.name} (${targetLabel})`;
     const created = await createCloudResumeProfile({
       name: newName,
       targetRole: jobTitle || originalProfile.targetRole,

@@ -1,0 +1,378 @@
+import type { Json, TableInsert, TableRow, TableUpdate } from "@/lib/db-types";
+import {
+  decryptField,
+  encryptField,
+  EncryptionConfigError,
+  isEncryptedField,
+} from "@/lib/encryption";
+import { createClient } from "@/lib/supabase/server";
+import {
+  ALLOWED_LLM_MODELS,
+  ALLOWED_LLM_PROVIDERS,
+  createEmptyByokStatus,
+  getDefaultModelForProvider,
+  isAllowedModel,
+  isAllowedProvider,
+  maskApiKey,
+  type ByokStatusResponse,
+  type LLMProvider,
+  type StoredByokCredentials,
+} from "./types";
+
+export class ByokAuthError extends Error {
+  constructor(message = "Authentication required to manage BYOK credentials.") {
+    super(message);
+    this.name = "ByokAuthError";
+  }
+}
+
+export class ByokValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ByokValidationError";
+  }
+}
+
+export class ByokPersistenceError extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "ByokPersistenceError";
+  }
+}
+
+export interface SupabaseErrorLike {
+  code?: string;
+  message: string;
+}
+
+export interface SupabaseResultLike<T> {
+  data: T | null;
+  error: SupabaseErrorLike | null;
+}
+
+export interface ByokSupabaseClient {
+  auth: {
+    getUser: () => Promise<{
+      data: { user: { id: string; email?: string | null } | null };
+      error: unknown;
+    }>;
+  };
+  from(table: "users"): {
+    select(columns?: string): {
+      eq(column: string, value: unknown): {
+        maybeSingle(): PromiseLike<SupabaseResultLike<TableRow<"users">>>;
+      };
+    };
+    upsert(
+      values: TableInsert<"users"> | TableInsert<"users">[],
+      options?: { onConflict?: string }
+    ): PromiseLike<SupabaseResultLike<unknown>>;
+    update(values: TableUpdate<"users">): {
+      eq(column: string, value: unknown): PromiseLike<SupabaseResultLike<unknown>>;
+    };
+  };
+}
+
+export interface ByokServiceDeps {
+  supabase?: ByokSupabaseClient;
+}
+
+export async function resolveByokSupabase(
+  deps: ByokServiceDeps = {}
+): Promise<ByokSupabaseClient> {
+  if (deps.supabase) return deps.supabase;
+  return (await createClient()) as unknown as ByokSupabaseClient;
+}
+
+export async function requireByokUser(
+  supabase: ByokSupabaseClient
+): Promise<{ id: string; email: string }> {
+  const {
+    data: { user },
+    error,
+  } = await supabase.auth.getUser();
+  if (error || !user) {
+    throw new ByokAuthError();
+  }
+  return {
+    id: user.id,
+    email: user.email?.trim() || `${user.id}@users.flowfru.local`,
+  };
+}
+
+function parseStoredByokJson(raw: string): StoredByokCredentials | null {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") return null;
+    const obj = parsed as Record<string, unknown>;
+
+    const providers: StoredByokCredentials["providers"] = {};
+    const rawProviders =
+      obj.providers && typeof obj.providers === "object"
+        ? (obj.providers as Record<string, unknown>)
+        : {};
+
+    for (const provider of ALLOWED_LLM_PROVIDERS) {
+      const entry = rawProviders[provider];
+      if (!entry || typeof entry !== "object") continue;
+      const entryObj = entry as Record<string, unknown>;
+      const apiKey = typeof entryObj.apiKey === "string" ? entryObj.apiKey.trim() : "";
+      const model =
+        typeof entryObj.model === "string" && isAllowedModel(provider, entryObj.model)
+          ? entryObj.model
+          : getDefaultModelForProvider(provider);
+      if (apiKey) {
+        providers[provider] = { apiKey, model };
+      }
+    }
+
+    const configuredProviders = ALLOWED_LLM_PROVIDERS.filter((p) => Boolean(providers[p]?.apiKey));
+    if (configuredProviders.length === 0) {
+      return null;
+    }
+
+    const activeProvider =
+      isAllowedProvider(obj.activeProvider) && providers[obj.activeProvider]?.apiKey
+        ? obj.activeProvider
+        : configuredProviders[0];
+
+    return {
+      activeProvider,
+      providers,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function sanitizeByokStatus(
+  stored: StoredByokCredentials | null
+): ByokStatusResponse {
+  const status = createEmptyByokStatus();
+  if (!stored) return status;
+
+  for (const provider of ALLOWED_LLM_PROVIDERS) {
+    const entry = stored.providers[provider];
+    if (entry?.apiKey) {
+      status.providers[provider] = {
+        configured: true,
+        model: isAllowedModel(provider, entry.model)
+          ? entry.model
+          : getDefaultModelForProvider(provider),
+        maskedKey: maskApiKey(entry.apiKey),
+      };
+    }
+  }
+
+  const activeEntry = stored.providers[stored.activeProvider];
+  if (activeEntry?.apiKey) {
+    status.configured = true;
+    status.activeProvider = stored.activeProvider;
+    status.activeModel = status.providers[stored.activeProvider].model;
+    status.maskedKey = status.providers[stored.activeProvider].maskedKey;
+  }
+
+  return status;
+}
+
+/**
+ * Server-only helper that decrypts the authenticated user's BYOK credentials
+ * from `users.byok_credentials_encrypted`.
+ */
+export async function loadDecryptedByokCredentialsForUser(
+  supabase: ByokSupabaseClient,
+  userId: string
+): Promise<StoredByokCredentials | null> {
+  const { data, error } = await supabase
+    .from("users")
+    .select("id, byok_credentials_encrypted")
+    .eq("id", userId)
+    .maybeSingle();
+
+  if (error) {
+    throw new ByokPersistenceError(
+      `Failed to read BYOK credentials: ${error.message}`,
+      { cause: error }
+    );
+  }
+
+  const encrypted = data?.byok_credentials_encrypted;
+  if (!encrypted) return null;
+  if (!isEncryptedField(encrypted)) {
+    return null;
+  }
+
+  try {
+    const plaintext = decryptField(encrypted);
+    return parseStoredByokJson(plaintext);
+  } catch (err) {
+    if (err instanceof EncryptionConfigError) {
+      throw err;
+    }
+    throw new ByokPersistenceError(
+      "Stored BYOK credentials could not be decrypted. Please save your BYOK Key again.",
+      { cause: err }
+    );
+  }
+}
+
+export async function getByokStatus(
+  deps: ByokServiceDeps = {}
+): Promise<ByokStatusResponse> {
+  const supabase = await resolveByokSupabase(deps);
+  const user = await requireByokUser(supabase);
+  const stored = await loadDecryptedByokCredentialsForUser(supabase, user.id);
+  return sanitizeByokStatus(stored);
+}
+
+export interface SaveByokInput {
+  provider: unknown;
+  model?: unknown;
+  apiKey?: unknown;
+}
+
+export async function saveByokCredentials(
+  input: SaveByokInput,
+  deps: ByokServiceDeps = {}
+): Promise<ByokStatusResponse> {
+  const supabase = await resolveByokSupabase(deps);
+  const user = await requireByokUser(supabase);
+
+  if (!isAllowedProvider(input.provider)) {
+    throw new ByokValidationError(
+      `Invalid LLM provider. Supported providers: ${ALLOWED_LLM_PROVIDERS.join(", ")}.`
+    );
+  }
+
+  const provider: LLMProvider = input.provider;
+  const requestedModel =
+    input.model === undefined || input.model === null || input.model === ""
+      ? getDefaultModelForProvider(provider)
+      : input.model;
+
+  if (!isAllowedModel(provider, requestedModel)) {
+    throw new ByokValidationError(
+      `Model is not allowlisted for ${provider}. Allowed models: ${ALLOWED_LLM_MODELS[provider].join(", ")}.`
+    );
+  }
+
+  const providedApiKey =
+    typeof input.apiKey === "string" ? input.apiKey.trim() : "";
+
+  // Load any existing credentials so users can switch models/providers or store keys per provider
+  let existing: StoredByokCredentials | null = null;
+  try {
+    existing = await loadDecryptedByokCredentialsForUser(supabase, user.id);
+  } catch (err) {
+    if (err instanceof EncryptionConfigError) {
+      throw err;
+    }
+    existing = null;
+  }
+
+  const effectiveApiKey = providedApiKey || existing?.providers[provider]?.apiKey || "";
+  if (!effectiveApiKey) {
+    throw new ByokValidationError(
+      `An API key is required to configure ${provider}.`
+    );
+  }
+
+  const nextStored: StoredByokCredentials = {
+    activeProvider: provider,
+    providers: {
+      ...(existing?.providers ?? {}),
+      [provider]: {
+        apiKey: effectiveApiKey,
+        model: requestedModel,
+      },
+    },
+  };
+
+  // Strict server-side envelope encryption — throws EncryptionConfigError if ENCRYPTION_MASTER_KEY is missing/invalid
+  const encryptedEnvelope = encryptField(JSON.stringify(nextStored)) as unknown as Json;
+
+  const { error } = await supabase.from("users").upsert(
+    {
+      id: user.id,
+      email: user.email,
+      byok_credentials_encrypted: encryptedEnvelope,
+    },
+    { onConflict: "id" }
+  );
+
+  if (error) {
+    throw new ByokPersistenceError(
+      `Failed to save encrypted BYOK credentials: ${error.message}`,
+      { cause: error }
+    );
+  }
+
+  return sanitizeByokStatus(nextStored);
+}
+
+export async function deleteByokCredentials(
+  options: { provider?: unknown } = {},
+  deps: ByokServiceDeps = {}
+): Promise<ByokStatusResponse> {
+  const supabase = await resolveByokSupabase(deps);
+  const user = await requireByokUser(supabase);
+
+  if (options.provider !== undefined && options.provider !== null && options.provider !== "") {
+    if (!isAllowedProvider(options.provider)) {
+      throw new ByokValidationError(
+        `Invalid LLM provider. Supported providers: ${ALLOWED_LLM_PROVIDERS.join(", ")}.`
+      );
+    }
+
+    const existing = await loadDecryptedByokCredentialsForUser(supabase, user.id);
+    if (existing) {
+      const nextProviders = { ...existing.providers };
+      delete nextProviders[options.provider];
+      const remaining = ALLOWED_LLM_PROVIDERS.filter((p) => Boolean(nextProviders[p]?.apiKey));
+      if (remaining.length > 0) {
+        const nextStored: StoredByokCredentials = {
+          activeProvider: remaining.includes(existing.activeProvider)
+            ? existing.activeProvider
+            : remaining[0],
+          providers: nextProviders,
+        };
+        const encryptedEnvelope = encryptField(
+          JSON.stringify(nextStored)
+        ) as unknown as Json;
+        const { error } = await supabase.from("users").upsert(
+          {
+            id: user.id,
+            email: user.email,
+            byok_credentials_encrypted: encryptedEnvelope,
+          },
+          { onConflict: "id" }
+        );
+        if (error) {
+          throw new ByokPersistenceError(
+            `Failed to update BYOK credentials: ${error.message}`,
+            { cause: error }
+          );
+        }
+        return sanitizeByokStatus(nextStored);
+      }
+    }
+  }
+
+  const { error } = await supabase.from("users").upsert(
+    {
+      id: user.id,
+      email: user.email,
+      byok_credentials_encrypted: null,
+    },
+    { onConflict: "id" }
+  );
+
+  if (error) {
+    throw new ByokPersistenceError(
+      `Failed to clear BYOK credentials: ${error.message}`,
+      { cause: error }
+    );
+  }
+
+  return createEmptyByokStatus();
+}
