@@ -11,3 +11,7 @@ export {
   ResumeProfileManager,
   type ResumeProfileManagerProps,
 } from "./ResumeProfileManager";
+export {
+  TailoringSessionDrawer,
+  type TailoringSessionDrawerProps,
+} from "./TailoringSessionDrawer";

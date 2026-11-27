@@ -14,6 +14,7 @@ import {
 } from "@/lib/dashboard-jobs";
 import { JobBoard } from "./JobBoard";
 import { CvPanel } from "./CvPanel";
+import { TailoringSessionDrawer } from "@/components/cv";
 
 export interface DashboardWorkspaceProps {
   jobs: JobPosting[];
@@ -55,6 +56,7 @@ export function DashboardWorkspace({
   const [isSplitScreenOpen, setIsSplitScreenOpen] = useState(
     Boolean(initialJobId && jobs.some((job) => job.id === initialJobId))
   );
+  const [tailoringJob, setTailoringJob] = useState<JobPosting | null>(null);
 
   useEffect(() => {
     if (isGuest) return;
@@ -111,70 +113,96 @@ export function DashboardWorkspace({
     []
   );
 
-  return (
-    <div
-      className={
-        isSplitScreenOpen
-          ? "grid grid-cols-1 gap-8"
-          : "grid grid-cols-1 gap-8 lg:grid-cols-[1fr_320px]"
+  const handleCustomizeResume = useCallback(
+    (job: JobPosting) => {
+      if (isGuest) return;
+      if (onCustomizeResume) {
+        onCustomizeResume(job);
+        return;
       }
-    >
-      <JobBoard
-        jobs={jobs}
-        profiles={profiles}
-        activeProfile={activeProfile}
-        candidate={candidate}
-        isGuest={isGuest}
-        initialSearchQuery={initialRole}
-        initialLocationQuery={initialLocation}
-        initialExperienceLevel={initialExperience}
-        initialSelectedJobId={initialJobId}
-        onSelectActiveProfile={handleSelectActiveProfile}
-        onProfilesUpdated={handleProfilesUpdated}
-        onSelectionChange={setIsSplitScreenOpen}
-        onCustomizeResume={onCustomizeResume}
-      />
-      {!isSplitScreenOpen &&
-        (isGuest ? (
-          <aside className="flex h-full flex-col gap-4">
-            <div className="rounded-2xl border border-sky-deep/15 bg-white p-6 shadow-md shadow-ink/5">
-              <span className="inline-flex rounded-full bg-sky-soft px-2.5 py-0.5 text-[11px] font-semibold text-sky-deep">
-                Guest Preview
-              </span>
-              <h2 className="mt-3 font-display text-lg font-bold text-ink">
-                Unlock your full workspace
-              </h2>
-              <p className="mt-2 text-sm leading-relaxed text-slate">
-                Browse roles, filter by location or experience, and open direct
-                employer postings freely. Create an account to score roles
-                against your CV and tailor resumes with your own BYOK Key.
-              </p>
-              <div className="mt-5 flex flex-col gap-2">
-                <Link
-                  href="/signup?next=%2Fdashboard"
-                  className="w-full rounded-full bg-sky-deep px-4 py-2.5 text-center text-sm font-semibold text-white transition-colors hover:bg-sky"
-                >
-                  Sign up free
-                </Link>
-                <Link
-                  href="/login?next=%2Fdashboard"
-                  className="w-full rounded-full border border-line bg-white px-4 py-2 text-center text-sm font-medium text-ink transition-colors hover:bg-surface-raised"
-                >
-                  Already have an account? Sign in
-                </Link>
+      setTailoringJob(job);
+    },
+    [isGuest, onCustomizeResume]
+  );
+
+  return (
+    <>
+      <div
+        className={
+          isSplitScreenOpen
+            ? "grid grid-cols-1 gap-8"
+            : "grid grid-cols-1 gap-8 lg:grid-cols-[1fr_320px]"
+        }
+      >
+        <JobBoard
+          jobs={jobs}
+          profiles={profiles}
+          activeProfile={activeProfile}
+          candidate={candidate}
+          isGuest={isGuest}
+          initialSearchQuery={initialRole}
+          initialLocationQuery={initialLocation}
+          initialExperienceLevel={initialExperience}
+          initialSelectedJobId={initialJobId}
+          onSelectActiveProfile={handleSelectActiveProfile}
+          onProfilesUpdated={handleProfilesUpdated}
+          onSelectionChange={setIsSplitScreenOpen}
+          onCustomizeResume={handleCustomizeResume}
+        />
+        {!isSplitScreenOpen &&
+          (isGuest ? (
+            <aside className="flex h-full flex-col gap-4">
+              <div className="rounded-2xl border border-sky-deep/15 bg-white p-6 shadow-md shadow-ink/5">
+                <span className="inline-flex rounded-full bg-sky-soft px-2.5 py-0.5 text-[11px] font-semibold text-sky-deep">
+                  Guest Preview
+                </span>
+                <h2 className="mt-3 font-display text-lg font-bold text-ink">
+                  Unlock your full workspace
+                </h2>
+                <p className="mt-2 text-sm leading-relaxed text-slate">
+                  Browse roles, filter by location or experience, and open direct
+                  employer postings freely. Create an account to score roles
+                  against your CV and tailor resumes with your own BYOK Key.
+                </p>
+                <div className="mt-5 flex flex-col gap-2">
+                  <Link
+                    href="/signup?next=%2Fdashboard"
+                    className="w-full rounded-full bg-sky-deep px-4 py-2.5 text-center text-sm font-semibold text-white transition-colors hover:bg-sky"
+                  >
+                    Sign up free
+                  </Link>
+                  <Link
+                    href="/login?next=%2Fdashboard"
+                    className="w-full rounded-full border border-line bg-white px-4 py-2 text-center text-sm font-medium text-ink transition-colors hover:bg-surface-raised"
+                  >
+                    Already have an account? Sign in
+                  </Link>
+                </div>
               </div>
-            </div>
-          </aside>
-        ) : (
-          <CvPanel
-            fullName={fullName}
-            profiles={profiles}
-            activeProfile={activeProfile}
-            isSwitching={isSwitchingResume}
-            switchError={switchError}
-            onSelectActiveProfile={handleSelectActiveProfile}
-          />
-        ))}
-    </div>
+            </aside>
+          ) : (
+            <CvPanel
+              fullName={fullName}
+              profiles={profiles}
+              activeProfile={activeProfile}
+              isSwitching={isSwitchingResume}
+              switchError={switchError}
+              onSelectActiveProfile={handleSelectActiveProfile}
+            />
+          ))}
+      </div>
+
+      {!isGuest && (
+        <TailoringSessionDrawer
+          isOpen={Boolean(tailoringJob)}
+          job={tailoringJob}
+          profiles={profiles}
+          activeProfile={activeProfile}
+          candidate={candidate}
+          onClose={() => setTailoringJob(null)}
+          onProfilesUpdated={handleProfilesUpdated}
+        />
+      )}
+    </>
   );
 }
