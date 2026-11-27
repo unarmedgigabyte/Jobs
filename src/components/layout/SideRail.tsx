@@ -1,4 +1,7 @@
+"use client";
+
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { getGuestGatedHref } from "@/lib/redirect-next";
 
 const NAV_ITEMS = [
@@ -12,6 +15,8 @@ export interface SideRailProps {
 }
 
 export function SideRail({ isGuest = false }: SideRailProps) {
+  const pathname = usePathname();
+
   return (
     <aside className="hidden w-56 shrink-0 flex-col justify-between border-r border-ink/10 bg-white/60 px-6 py-8 backdrop-blur-sm md:flex">
       <div>
@@ -27,17 +32,25 @@ export function SideRail({ isGuest = false }: SideRailProps) {
               ? getGuestGatedHref(item.href, isGuest, "signup")
               : item.href;
             const isGated = isGuest && item.requiresAuth;
+            const isActive =
+              !isGated &&
+              (pathname === item.href || pathname?.startsWith(`${item.href}/`));
 
             return (
               <Link
                 key={item.href}
                 href={href}
+                aria-current={isActive ? "page" : undefined}
                 title={
                   isGated
                     ? `Sign up to unlock ${item.label}`
                     : undefined
                 }
-                className="flex items-center justify-between rounded-full px-3.5 py-2 text-sm font-medium text-slate transition-colors hover:bg-white hover:text-ink"
+                className={`flex items-center justify-between rounded-full px-3.5 py-2 text-sm transition-colors ${
+                  isActive
+                    ? "bg-sky-soft/90 font-semibold text-sky-deep shadow-2xs"
+                    : "font-medium text-slate hover:bg-white hover:text-ink"
+                }`}
               >
                 <span>{item.label}</span>
                 {isGated && (
