@@ -50,6 +50,8 @@ export type JobPosting = {
   hub?: string;
   /** Workplace arrangement from canonical job_postings schema. */
   workplaceType?: "remote" | "hybrid" | "onsite";
+  /** Employment type from canonical job_postings schema (e.g. Full-time, Part-time, Contract, Internship). */
+  employmentType?: string;
   /** Legacy alias for regional Hub (kept for backward compatibility). */
   cluster?: string;
   /** Industry Sector slug (e.g. data, tech, aerospace, automotive). */

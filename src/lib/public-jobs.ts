@@ -161,6 +161,7 @@ export function mapJobPostingRow(row: TableRow<"job_postings">): JobPosting {
     countryCode: row.country_code || "MX",
     remote: row.workplace_type === "remote",
     workplaceType: row.workplace_type,
+    employmentType: row.employment_type ?? undefined,
     source: row.source,
     postedAt: row.posted_at,
     matchScore: 0,

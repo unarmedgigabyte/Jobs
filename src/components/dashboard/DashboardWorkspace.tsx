@@ -26,6 +26,8 @@ export interface DashboardWorkspaceProps {
   initialLocation?: string;
   initialExperience?: string;
   initialJobId?: string | null;
+  /** Optional hook point for downstream #46 (Slide-over AI Tailoring Session Drawer). */
+  onCustomizeResume?: (job: JobPosting) => void;
 }
 
 export function DashboardWorkspace({
@@ -39,6 +41,7 @@ export function DashboardWorkspace({
   initialLocation = "",
   initialExperience = "",
   initialJobId = null,
+  onCustomizeResume,
 }: DashboardWorkspaceProps) {
   const [profiles, setProfiles] = useState<CloudResumeProfile[]>(initialProfiles);
   const [activeProfileId, setActiveProfileId] = useState<string | null>(
@@ -129,6 +132,7 @@ export function DashboardWorkspace({
         onSelectActiveProfile={handleSelectActiveProfile}
         onProfilesUpdated={handleProfilesUpdated}
         onSelectionChange={setIsSplitScreenOpen}
+        onCustomizeResume={onCustomizeResume}
       />
       {!isSplitScreenOpen &&
         (isGuest ? (
