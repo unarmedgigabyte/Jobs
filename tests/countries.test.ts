@@ -24,4 +24,9 @@ test("ISO dataset covers 195 sovereign states and flags", () => {
   const countryNames = mCountries.map((c) => c.name);
   assert.ok(countryNames.includes("Mexico"));
   assert.ok(countryNames.includes("Morocco"));
+
+  // Diacritic and Spanish alias search
+  assert.equal(searchCountries("España")[0]?.code, "ES");
+  assert.equal(searchCountries("México")[0]?.code, "MX");
+  assert.equal(searchCountries("Estados Unidos")[0]?.code, "US");
 });
