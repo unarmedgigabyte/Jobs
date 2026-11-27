@@ -17,6 +17,7 @@ import {
 } from "@/lib/onboarding";
 import {
   extractSyncedCareerSnapshot,
+  serializeSyncedCareerSnapshot,
   normalizeStructuredResume,
 } from "@/lib/structured-resume";
 
@@ -465,7 +466,7 @@ export async function completeOnboarding(
       employment_types: draft.employmentTypes ?? [],
       phone_encrypted: phoneEncrypted,
       address_encrypted: addressEncrypted,
-      synced_career_json: syncedCareer as unknown as Json,
+      synced_career_json: serializeSyncedCareerSnapshot(syncedCareer),
     },
     { onConflict: "user_id" }
   );
@@ -542,7 +543,7 @@ export async function completeOnboarding(
       .from("profiles")
       .update({
         synced_resume_id: createdResumeId,
-        synced_career_json: syncedCareer as unknown as Json,
+        synced_career_json: serializeSyncedCareerSnapshot(syncedCareer),
       })
       .eq("user_id", user.id);
 

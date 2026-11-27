@@ -2,6 +2,7 @@ import type { Json, TableInsert, TableRow, TableUpdate } from "@/lib/db-types";
 import { parseCvTextWithHeuristics } from "@/lib/cv-parser";
 import {
   extractSyncedCareerSnapshot,
+  serializeSyncedCareerSnapshot,
   normalizeStructuredResume,
   parseResumeTextToStructured,
   resolveStructuredResumeContent,
@@ -748,7 +749,7 @@ export async function syncResumeProfileToCandidateProfile(
   if (existingProfile) {
     const updatePatch: TableUpdate<"profiles"> = {
       synced_resume_id: resume.id,
-      synced_career_json: syncedCareer as unknown as Json,
+      synced_career_json: serializeSyncedCareerSnapshot(syncedCareer),
     };
     if (syncedHeadline) {
       updatePatch.headline = syncedHeadline;
@@ -779,7 +780,7 @@ export async function syncResumeProfileToCandidateProfile(
     user_id: user.id,
     headline: syncedHeadline,
     synced_resume_id: resume.id,
-    synced_career_json: syncedCareer as unknown as Json,
+    synced_career_json: serializeSyncedCareerSnapshot(syncedCareer),
   });
 
   if (insertError) {
