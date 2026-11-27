@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import type { TableRow } from "@/lib/db-types";
 import { createClient } from "@/lib/supabase/server";
 import { sanitizeJobDescription } from "@/lib/job-description";
+import { isGlobalMiddlemanRemoteJob } from "@/lib/discovery/source-classification";
 import { classifyJobHub, normalizeHubId, normalizeSectorId } from "@/lib/sectors";
 import type { JobPosting } from "@/lib/types";
 
@@ -160,6 +161,7 @@ export function mapJobPostingRow(row: TableRow<"job_postings">): JobPosting {
     countryCode: row.country_code || "MX",
     remote: row.workplace_type === "remote",
     workplaceType: row.workplace_type,
+    employmentType: row.employment_type ?? undefined,
     source: row.source,
     postedAt: row.posted_at,
     matchScore: 0,
@@ -192,6 +194,7 @@ export async function queryPublicJobs(
 
   const roleRaw = (filters.role?.trim() || filters.title?.trim() || "").trim();
   const locationRaw = (filters.location?.trim() || "").trim();
+  const isWorldwide = locationRaw.toLowerCase() === "worldwide";
   const level = normalizeLevel(filters.level);
 
   let query = supabase
@@ -206,7 +209,7 @@ export async function queryPublicJobs(
     }
   }
 
-  if (locationRaw) {
+  if (locationRaw && !isWorldwide) {
     const safeLocation = sanitizeFilterToken(locationRaw);
     if (safeLocation) {
       const clauses = [
@@ -222,7 +225,7 @@ export async function queryPublicJobs(
 
   query = query.order("posted_at", { ascending: false });
 
-  if (!level) {
+  if (!level && isWorldwide) {
     query = query.range(offset, offset + limit - 1);
     const { data, error, count } = await query;
     if (error) {
@@ -241,9 +244,15 @@ export async function queryPublicJobs(
   if (error) {
     throw new Error(`Failed to query public job postings: ${error.message}`);
   }
-  const filteredRows = (data ?? []).filter((row) =>
-    matchesExperienceLevel(row, level)
-  );
+  const filteredRows = (data ?? []).filter((row) => {
+    if (!isWorldwide && isGlobalMiddlemanRemoteJob(row)) {
+      return false;
+    }
+    if (level && !matchesExperienceLevel(row, level)) {
+      return false;
+    }
+    return true;
+  });
   const pagedRows = filteredRows.slice(offset, offset + limit);
 
   return {

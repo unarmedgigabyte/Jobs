@@ -56,6 +56,8 @@ export interface Database {
           employment_types: string[];
           phone_encrypted: Json | null;
           address_encrypted: Json | null;
+          synced_resume_id: string | null;
+          synced_career_json: Json | null;
           created_at: string;
           updated_at: string;
         };
@@ -76,6 +78,8 @@ export interface Database {
           employment_types?: string[];
           phone_encrypted?: Json | null;
           address_encrypted?: Json | null;
+          synced_resume_id?: string | null;
+          synced_career_json?: Json | null;
           created_at?: string;
           updated_at?: string;
         };
@@ -96,6 +100,8 @@ export interface Database {
           employment_types?: string[];
           phone_encrypted?: Json | null;
           address_encrypted?: Json | null;
+          synced_resume_id?: string | null;
+          synced_career_json?: Json | null;
           created_at?: string;
           updated_at?: string;
         };
@@ -157,6 +163,7 @@ export interface Database {
           name: string;
           target_role: string;
           content: string;
+          structured_content: Json | null;
           parsed_skills: string[];
           is_active: boolean;
           is_master: boolean;
@@ -169,6 +176,7 @@ export interface Database {
           name: string;
           target_role?: string;
           content: string;
+          structured_content?: Json | null;
           parsed_skills?: string[];
           is_active?: boolean;
           is_master?: boolean;
@@ -181,6 +189,7 @@ export interface Database {
           name?: string;
           target_role?: string;
           content?: string;
+          structured_content?: Json | null;
           parsed_skills?: string[];
           is_active?: boolean;
           is_master?: boolean;

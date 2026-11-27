@@ -178,6 +178,8 @@ function applyRowDefaults(table: CanonicalTableName, input: AnyRow): AnyRow {
         employment_types: base.employment_types ?? [],
         phone_encrypted: base.phone_encrypted ?? null,
         address_encrypted: base.address_encrypted ?? null,
+        synced_resume_id: base.synced_resume_id ?? null,
+        synced_career_json: base.synced_career_json ?? null,
         created_at: base.created_at ?? now,
         updated_at: base.updated_at ?? now,
       };
@@ -199,6 +201,7 @@ function applyRowDefaults(table: CanonicalTableName, input: AnyRow): AnyRow {
         name: base.name,
         target_role: base.target_role ?? "Data & Tech Specialist",
         content: base.content,
+        structured_content: base.structured_content ?? null,
         parsed_skills: base.parsed_skills ?? [],
         is_active: base.is_active ?? false,
         is_master: base.is_master ?? false,
@@ -916,6 +919,15 @@ export class InMemoryQueryBuilder<
       if (!matchesFilters(existing)) continue;
       deleted.unshift(existing);
       rows.splice(i, 1);
+
+      if (table === "resume_profiles" && typeof existing.id === "string") {
+        const deletedResumeId = existing.id;
+        for (const profile of this.store.tables.profiles) {
+          if (profile.synced_resume_id === deletedResumeId) {
+            profile.synced_resume_id = null;
+          }
+        }
+      }
 
       if (table === "users" && typeof existing.id === "string") {
         const uid = existing.id;

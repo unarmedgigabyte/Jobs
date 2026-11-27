@@ -6,6 +6,10 @@ import {
   normalizeCountryCodeList,
   normalizeNullableIsoCode,
 } from "@/lib/onboarding";
+import {
+  normalizeSyncedCareerSnapshot,
+  type SyncedCareerSnapshot,
+} from "@/lib/structured-resume";
 
 export class ProfileAuthError extends Error {
   constructor(message = "Authentication required to manage Candidate Profile.") {
@@ -40,6 +44,8 @@ export interface DecryptedCandidateProfile {
   applyCountries: string[];
   hideRestrictedCitizenshipJobs: boolean;
   employmentTypes: string[];
+  syncedResumeId?: string | null;
+  syncedCareer?: SyncedCareerSnapshot | null;
 }
 
 export interface DecryptedEeoResponse {
@@ -116,6 +122,8 @@ export async function loadCandidateProfileAndEeo(
           : ["MX"],
       hideRestrictedCitizenshipJobs: Boolean(profileRow?.hide_restricted_citizenship_jobs),
       employmentTypes: profileRow?.employment_types ?? [],
+      syncedResumeId: profileRow?.synced_resume_id ?? null,
+      syncedCareer: normalizeSyncedCareerSnapshot(profileRow?.synced_career_json),
     },
     eeo: {
       gender: decryptFieldOrEmpty(eeoRow?.gender_encrypted),

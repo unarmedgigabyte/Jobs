@@ -1,14 +1,13 @@
 "use client";
 
-import { useState, useEffect, useRef, useCallback } from "react";
-import { motion } from "framer-motion";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { motion } from "framer-motion";
 import { CompanyBadge } from "./CompanyBadge";
-import { MatchDial } from "@/components/jobs/MatchDial";
+import { CountryFlag } from "@/components/geo";
+import { MatchScoreDial } from "@/components/jobs/MatchScoreDial";
 import { FreshnessBadge } from "@/components/jobs/FreshnessBadge";
 import { TailoringSessionModal } from "@/components/cv/TailoringSessionWorkspace";
-import { PaperResumeCanvas } from "@/components/cv/PaperResumeCanvas";
-import { PdfExportBar } from "@/components/cv/PdfExportBar";
 import type {
   CloudResumeProfile,
   JobPosting,
@@ -17,61 +16,82 @@ import type {
 } from "@/lib/types";
 import {
   fetchResumeProfiles,
-  setActiveCloudResumeProfile,
-  updateCloudResumeProfile,
   type ResumeProfilesPayload,
 } from "@/lib/resume-profiles-client";
 import { computeMultidimensionalMatchScore } from "@/lib/scoring";
-import { sanitizeJobDescription } from "@/lib/job-description";
-import { getHubName, getSectorById } from "@/lib/sectors";
+import { getSectorById } from "@/lib/sectors";
 import type { CandidateDashboardContext } from "@/lib/dashboard-jobs";
+import { buildJobTailorPath, buildGuestAuthHref } from "@/lib/redirect-next";
+import { isDirectEmployerUrl } from "@/lib/discovery/source-classification";
+import { buildDeterministicCompanyProfile } from "@/lib/company-profile";
+import {
+  buildDescriptionSnippet,
+  formatRelativePostedDate,
+  getEmploymentTypeLabel,
+  getWorkplaceTypeLabel,
+} from "@/lib/job-feed-format";
 
-const INLINE_AUTOSAVE_DELAY_MS = 600;
-
-interface JobBoardDetailProps {
+export interface JobBoardDetailProps {
   job: JobPosting;
+  allJobs?: JobPosting[];
   onBack: () => void;
+  onSelectJob?: (jobId: string) => void;
+  /**
+   * Hook point for downstream #46 (Slide-over AI Tailoring Session Drawer).
+   * When provided for signed-in users, clicking "Customize Your Resume" invokes
+   * this callback instead of mounting the legacy modal fallback.
+   */
+  onCustomizeResume?: (job: JobPosting) => void;
   profiles?: CloudResumeProfile[];
   activeProfile?: CloudResumeProfile | null;
   candidate?: CandidateDashboardContext | null;
-  onSelectActiveProfile?: (profileId: string) => void | Promise<void>;
+  isGuest?: boolean;
   onProfilesUpdated?: (payload: ResumeProfilesPayload) => void;
+}
+
+function getHostnameLabel(rawUrl?: string): string | null {
+  if (!rawUrl) return null;
+  try {
+    return new URL(rawUrl).hostname.replace(/^www\./i, "");
+  } catch {
+    return null;
+  }
 }
 
 export function JobBoardDetail({
   job,
+  allJobs = [],
   onBack,
+  onSelectJob,
+  onCustomizeResume,
   profiles: propProfiles,
   activeProfile: propActiveProfile,
   candidate = null,
-  onSelectActiveProfile,
+  isGuest = false,
   onProfilesUpdated,
 }: JobBoardDetailProps) {
-  const [isModalOpen, setIsModalOpen] = useState(false);
-  const [rightPaneTab, setRightPaneTab] = useState<"score" | "editor">("score");
+  const [activeTab, setActiveTab] = useState<"overview" | "company">("overview");
+  const [descriptionExpanded, setDescriptionExpanded] = useState(false);
+  const [isFallbackModalOpen, setIsFallbackModalOpen] = useState(false);
   const [localProfiles, setLocalProfiles] = useState<CloudResumeProfile[]>(
     propProfiles ?? []
   );
-  const [localSelectedId, setLocalSelectedId] = useState<string>(
-    propActiveProfile?.id ?? ""
-  );
   const [tailorSuccess, setTailorSuccess] = useState<string | null>(null);
-  const [inlineDraft, setInlineDraft] = useState<{ profileId: string; content: string } | null>(
-    null
-  );
-  const [isSavingInline, setIsSavingInline] = useState(false);
-  const [inlineSaveStatus, setInlineSaveStatus] = useState<string | null>(null);
-  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingSaveRef = useRef<{ id: string; content: string } | null>(null);
+
+  // Reset per-job UI state when switching to a different Job Posting
+  useEffect(() => {
+    setActiveTab("overview");
+    setDescriptionExpanded(false);
+    setTailorSuccess(null);
+  }, [job.id]);
 
   useEffect(() => {
-    if (propProfiles !== undefined) return;
+    if (isGuest || propProfiles !== undefined) return;
     let cancelled = false;
     fetchResumeProfiles()
       .then((payload) => {
         if (cancelled) return;
         setLocalProfiles(payload.profiles);
-        setLocalSelectedId(payload.activeProfileId ?? payload.profiles[0]?.id ?? "");
       })
       .catch(() => {
         // Ignore if unauthenticated
@@ -79,86 +99,23 @@ export function JobBoardDetail({
     return () => {
       cancelled = true;
     };
-  }, [job.id, propProfiles]);
-
-  const flushInlineSave = useCallback(async () => {
-    if (saveTimerRef.current) {
-      clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
-    const pending = pendingSaveRef.current;
-    if (!pending) return;
-    pendingSaveRef.current = null;
-
-    setIsSavingInline(true);
-    try {
-      const payload = await updateCloudResumeProfile(pending.id, {
-        content: pending.content,
-      });
-      if (onProfilesUpdated) {
-        onProfilesUpdated(payload);
-      } else {
-        setLocalProfiles(payload.profiles);
-      }
-      setInlineSaveStatus("Saved to cloud");
-    } catch {
-      setInlineSaveStatus("Failed to save changes");
-    } finally {
-      setIsSavingInline(false);
-    }
-  }, [onProfilesUpdated]);
-
-  useEffect(() => {
-    return () => {
-      if (saveTimerRef.current) {
-        clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
-      }
-      const pending = pendingSaveRef.current;
-      if (pending) {
-        pendingSaveRef.current = null;
-        void updateCloudResumeProfile(pending.id, { content: pending.content }).catch(
-          () => {}
-        );
-      }
-    };
-  }, []);
+  }, [isGuest, propProfiles]);
 
   const profiles = propProfiles ?? localProfiles;
-  const baseSelectedProfile =
+  const selectedProfile =
     propActiveProfile !== undefined
       ? propActiveProfile
-      : profiles.find((p) => p.id === localSelectedId) ?? profiles[0] ?? null;
-  const selectedProfile =
-    baseSelectedProfile && inlineDraft?.profileId === baseSelectedProfile.id
-      ? { ...baseSelectedProfile, content: inlineDraft.content }
-      : baseSelectedProfile;
-  const selectedProfileId = selectedProfile?.id ?? "";
+      : profiles.find((p) => p.isActive) ?? profiles[0] ?? null;
 
-  const handleInlineContentChange = useCallback(
-    (nextContent: string) => {
-      if (!selectedProfileId) return;
-      setInlineDraft({ profileId: selectedProfileId, content: nextContent });
-      setInlineSaveStatus(null);
-      pendingSaveRef.current = { id: selectedProfileId, content: nextContent };
-      setIsSavingInline(true);
-      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = setTimeout(() => {
-        void flushInlineSave();
-      }, INLINE_AUTOSAVE_DELAY_MS);
-    },
-    [selectedProfileId, flushInlineSave]
-  );
+  const matchBreakdown: MultidimensionalScoreBreakdown | null =
+    !isGuest && selectedProfile
+      ? computeMultidimensionalMatchScore(selectedProfile, job, {
+          candidateCitizenship: candidate?.primaryCitizenship,
+          secondaryCitizenship: candidate?.secondaryCitizenship,
+        })
+      : null;
 
-  // Compute live 4-axis Match Score & Score Breakdown from Active Resume + Job Posting + Citizenship
-  const matchBreakdown: MultidimensionalScoreBreakdown | null = selectedProfile
-    ? computeMultidimensionalMatchScore(selectedProfile, job, {
-        candidateCitizenship: candidate?.primaryCitizenship,
-        secondaryCitizenship: candidate?.secondaryCitizenship,
-      })
-    : null;
-
-  const displayScore = matchBreakdown ? matchBreakdown.overall : 0;
+  const displayScore = matchBreakdown ? matchBreakdown.overall : job.matchScore;
   const matchedSkills = matchBreakdown
     ? matchBreakdown.technicalSkills.matched
     : job.keySkillsMatched;
@@ -166,417 +123,611 @@ export function JobBoardDetail({
     ? matchBreakdown.technicalSkills.missing
     : job.requiredSkills ?? job.keySkillsMissing;
 
-  const handleProfileSelect = async (id: string) => {
-    await flushInlineSave();
-    setInlineDraft(null);
-    setInlineSaveStatus(null);
-    if (onSelectActiveProfile) {
-      await onSelectActiveProfile(id);
+  const isClosed = job.status === "closed";
+  const sectorDisplayName = job.sector
+    ? getSectorById(job.sector)?.name ?? null
+    : null;
+  const workplaceLabel = getWorkplaceTypeLabel(job.workplaceType, job.remote);
+  const employmentLabel = getEmploymentTypeLabel(job);
+  const relativePosted = formatRelativePostedDate(job.postedAt);
+  const directEmployer = isDirectEmployerUrl(job.url, job.company);
+  const urlHost = getHostnameLabel(job.url);
+
+  const descriptionPreview = useMemo(
+    () => buildDescriptionSnippet(job.description, 680),
+    [job.description]
+  );
+
+  const companyProfile = useMemo(
+    () =>
+      buildDeterministicCompanyProfile(
+        job.company,
+        allJobs.length > 0 ? allJobs : [job],
+        job.id
+      ),
+    [job, allJobs]
+  );
+
+  const handleCustomizeClick = () => {
+    if (onCustomizeResume) {
+      onCustomizeResume(job);
       return;
     }
-    setLocalSelectedId(id);
-    try {
-      const payload = await setActiveCloudResumeProfile(id);
-      setLocalProfiles(payload.profiles);
-      setLocalSelectedId(payload.activeProfileId ?? id);
-      onProfilesUpdated?.(payload);
-    } catch {
-      // Ignore transient failure
-    }
+    setIsFallbackModalOpen(true);
   };
 
   const handleProfileSaved = async (updatedProfile: ResumeProfile) => {
-    setInlineDraft(null);
-    setInlineSaveStatus(null);
-    setTailorSuccess(`Successfully tailored and saved "${updatedProfile.name}"!`);
+    setTailorSuccess(`Tailored and saved "${updatedProfile.name}".`);
     try {
       const payload = await fetchResumeProfiles();
       if (onProfilesUpdated) {
         onProfilesUpdated(payload);
       } else {
         setLocalProfiles(payload.profiles);
-        setLocalSelectedId(updatedProfile.id);
       }
     } catch {
       // Non-fatal refresh failure
     }
   };
 
-  const isClosed = job.status === "closed";
-  const cleanDescription = sanitizeJobDescription(job.description);
-  const hubDisplayName = getHubName(job.hub || job.cluster);
-  const sectorDisplayName = job.sector
-    ? getSectorById(job.sector)?.name ?? job.sector
-    : null;
-  const totalEvaluatedSkills = matchedSkills.length + missingSkills.length;
+  const flagCode =
+    job.workplaceType === "remote" && !job.countryCode
+      ? "Remote"
+      : job.countryCode || "MX";
 
   return (
     <>
       <motion.div
-        layout
-        initial={{ opacity: 0, x: 24 }}
-        animate={{ opacity: 1, x: 0 }}
-        exit={{ opacity: 0, x: 24 }}
-        transition={{ duration: 0.2 }}
-        className="grid min-h-[calc(100vh-8rem)] grid-cols-1 overflow-hidden rounded-2xl border border-line bg-white shadow-md shadow-ink/5 lg:grid-cols-[minmax(0,1.1fr)_minmax(320px,0.9fr)]"
+        key={job.id}
+        initial={{ opacity: 0, y: 6 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.16, ease: "easeOut" }}
+        className="flex h-full min-w-0 flex-col overflow-hidden rounded-2xl border border-line bg-white shadow-md shadow-ink/5"
       >
-        <section className="min-w-0 border-b border-line p-6 md:p-8 lg:border-b-0 lg:border-r">
-          <div className="flex items-center justify-between gap-4 border-b border-line pb-5">
+        {/* Top Utility Bar: Original Employer Link + Back/Close */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-surface-raised/45 px-5 py-3">
+          <div className="flex items-center gap-2">
             <button
+              type="button"
               onClick={onBack}
-              className="text-sm font-medium text-slate transition-colors hover:text-ink"
+              className="inline-flex items-center gap-1 rounded-full border border-line bg-white px-3 py-1 text-xs font-semibold text-slate transition-colors hover:border-sky-deep/35 hover:text-ink"
             >
-              ← Back to Job Feed
+              <span className="lg:hidden">← Back to Job Feed</span>
+              <span className="hidden lg:inline">✕ Close</span>
             </button>
-            {job.url && (
-              <a
-                href={job.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="rounded-full border border-line px-3 py-1.5 text-xs font-semibold text-slate hover:bg-surface hover:text-ink"
-              >
-                View original Job Posting ↗
-              </a>
+            {directEmployer && (
+              <span className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                Direct employer
+              </span>
             )}
           </div>
-          <div className="mt-6 flex items-start gap-4">
-            <CompanyBadge company={job.company} />
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2
-                  className={`font-display text-2xl ${
-                    isClosed ? "text-slate line-through" : "text-ink"
-                  }`}
+
+          {job.url && (
+            <a
+              href={job.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-full border border-sky-deep/25 bg-white px-3.5 py-1 text-xs font-semibold text-sky-deep shadow-2xs transition-colors hover:border-sky-deep hover:bg-sky-soft/45"
+            >
+              <span className="truncate max-w-[220px]">
+                Original post{urlHost ? ` · ${urlHost}` : ""}
+              </span>
+              <span aria-hidden="true">↗</span>
+            </a>
+          )}
+        </div>
+
+        {/* Jobright-Style Header */}
+        <div className="border-b border-line px-5 py-5 sm:px-6">
+          <div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
+            <div className="flex min-w-0 flex-1 items-start gap-3.5">
+              <CompanyBadge company={job.company} size="lg" />
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2
+                    className={`font-display text-xl font-bold leading-tight tracking-tight ${
+                      isClosed ? "text-slate line-through" : "text-ink"
+                    }`}
+                  >
+                    {job.title}
+                  </h2>
+                  {isClosed && (
+                    <span className="rounded-full bg-slate/15 px-2.5 py-0.5 text-xs font-semibold text-slate">
+                      Closed
+                    </span>
+                  )}
+                  <FreshnessBadge verdict={job.freshnessVerdict} />
+                </div>
+
+                <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-slate">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("company")}
+                    className="font-semibold text-ink hover:text-sky-deep hover:underline"
+                  >
+                    {job.company}
+                  </button>
+                  <span aria-hidden="true" className="text-slate/45">
+                    ·
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <CountryFlag code={flagCode} size="xs" />
+                    <span>{job.location}</span>
+                  </span>
+                  <span aria-hidden="true" className="text-slate/45">
+                    ·
+                  </span>
+                  <span className="text-xs text-slate">{relativePosted}</span>
+                </div>
+
+                <div className="mt-3 flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className="rounded-full border border-line bg-surface-raised px-2.5 py-0.5 font-semibold text-ink/85">
+                    {workplaceLabel}
+                  </span>
+                  <span className="rounded-full border border-line bg-white px-2.5 py-0.5 font-medium text-slate">
+                    {employmentLabel}
+                  </span>
+                  {sectorDisplayName && (
+                    <span className="rounded-full bg-sky-soft px-2.5 py-0.5 font-semibold text-sky-deep">
+                      {sectorDisplayName}
+                    </span>
+                  )}
+                  {typeof job.experienceYears === "number" && job.experienceYears > 0 && (
+                    <span className="rounded-full border border-line bg-white px-2.5 py-0.5 font-medium text-slate">
+                      {job.experienceYears}+ yrs exp
+                    </span>
+                  )}
+                  {job.itarRestricted &&
+                    (matchBreakdown?.itarCleared ? (
+                      <span className="rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-0.5 font-semibold uppercase tracking-wide text-emerald-800">
+                        ITAR Eligible
+                      </span>
+                    ) : (
+                      <span className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 font-semibold uppercase tracking-wide text-amber-900">
+                        ITAR / US Person
+                      </span>
+                    ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Right Header Controls: Match Score Dial + Customize Your Resume CTA */}
+            <div className="flex shrink-0 flex-wrap items-center gap-3.5 xl:flex-nowrap">
+              {!isGuest && (
+                <MatchScoreDial
+                  score={displayScore}
+                  size="md"
+                  hasResume={Boolean(selectedProfile)}
+                />
+              )}
+
+              {isGuest ? (
+                <Link
+                  href={buildGuestAuthHref(buildJobTailorPath(job.id), "signup")}
+                  className="inline-flex items-center justify-center gap-2 rounded-full bg-sky-deep px-5 py-2.5 text-sm font-semibold text-white shadow-sm shadow-sky-deep/20 transition-all hover:bg-sky hover:shadow-md"
                 >
-                  {job.title}
-                </h2>
-                {isClosed && (
-                  <span className="rounded-full bg-slate/15 px-2.5 py-0.5 text-xs font-semibold text-slate">
-                    [Closed / Expired]
-                  </span>
-                )}
-                <FreshnessBadge verdict={job.freshnessVerdict} />
-                {sectorDisplayName && (
-                  <span className="rounded-full bg-sky-soft/70 px-2.5 py-0.5 text-2xs font-semibold text-sky-deep">
-                    {sectorDisplayName}
-                  </span>
-                )}
-                {job.itarRestricted &&
-                  (matchBreakdown?.itarCleared ? (
-                    <span className="rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-0.5 text-2xs font-semibold uppercase tracking-wider text-emerald-800">
-                      ITAR Eligible (US Person)
-                    </span>
-                  ) : (
-                    <span className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-2xs font-semibold uppercase tracking-wider text-amber-900">
-                      ITAR / US Person Required
-                    </span>
-                  ))}
-              </div>
-              <p className="mt-1 text-sm text-slate">
-                {job.company} · {job.location}
-                {hubDisplayName && (
-                  <span className="ml-1.5 font-semibold text-sky-deep">
-                    ({hubDisplayName})
-                  </span>
-                )}
-              </p>
-              <p className="mt-1 text-xs text-slate">
-                via {job.source} · posted {job.postedAt}
-              </p>
-            </div>
-            <MatchDial score={displayScore} />
-          </div>
-          <div className="mt-8 border-t border-line pt-6">
-            <h3 className="text-xs font-medium uppercase tracking-wide text-slate">
-              Full description
-            </h3>
-            <div className="prose prose-sm mt-3 max-w-none whitespace-pre-line leading-relaxed text-ink">
-              {cleanDescription || "No description was captured for this Job Posting."}
+                  <span>Customize Your Resume</span>
+                </Link>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleCustomizeClick}
+                  className="inline-flex items-center justify-center gap-2 rounded-full bg-sky-deep px-5 py-2.5 text-sm font-semibold text-white shadow-sm shadow-sky-deep/20 transition-all hover:bg-sky hover:shadow-md"
+                >
+                  <span>Customize Your Resume</span>
+                </button>
+              )}
             </div>
           </div>
-        </section>
-        <section className="min-w-0 space-y-6 overflow-y-auto p-6 md:p-8">
+
+          {/* Overview / Company Tab Bar */}
+          <div
+            role="tablist"
+            aria-label="Job Posting detail sections"
+            className="mt-5 flex items-center gap-6 border-t border-line/70 pt-3"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "overview"}
+              onClick={() => setActiveTab("overview")}
+              className={`relative pb-1.5 text-sm font-semibold transition-colors ${
+                activeTab === "overview"
+                  ? "text-sky-deep"
+                  : "text-slate hover:text-ink"
+              }`}
+            >
+              Overview
+              {activeTab === "overview" && (
+                <span className="absolute inset-x-0 -bottom-0.5 h-0.5 rounded-full bg-sky-deep" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "company"}
+              onClick={() => setActiveTab("company")}
+              className={`relative inline-flex items-center gap-1.5 pb-1.5 text-sm font-semibold transition-colors ${
+                activeTab === "company"
+                  ? "text-sky-deep"
+                  : "text-slate hover:text-ink"
+              }`}
+            >
+              <span>Company</span>
+              <span className="rounded-full bg-surface-raised px-1.5 py-0.5 text-[10px] font-semibold text-slate">
+                {companyProfile.openRoleCount}
+              </span>
+              {activeTab === "company" && (
+                <span className="absolute inset-x-0 -bottom-0.5 h-0.5 rounded-full bg-sky-deep" />
+              )}
+            </button>
+          </div>
+        </div>
+
+        {/* Scrollable Tab Body */}
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5 sm:px-6">
           {tailorSuccess && (
-            <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-xs font-medium text-emerald-800 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span>✓</span>
-                <span>{tailorSuccess}</span>
-              </div>
+            <div className="mb-4 flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-800">
+              <span>✓ {tailorSuccess}</span>
               <Link
-                href={`/cv-customizer?jobId=${job.id}`}
-                className="underline font-semibold hover:text-emerald-950"
+                href={`/cv-customizer?jobId=${encodeURIComponent(job.id)}`}
+                className="font-semibold underline hover:text-emerald-950"
               >
-                Open in Full Editor →
+                Open CV →
               </Link>
             </div>
           )}
 
-          {/* Active Resume Selector & Split-Screen Workspace Tabs */}
-          {profiles.length > 0 && (
-            <div className="space-y-3">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl bg-surface p-4 border border-line">
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-semibold uppercase tracking-wider text-slate">
-                    Active Resume:
-                  </span>
-                  <select
-                    aria-label="Active Resume"
-                    value={selectedProfileId}
-                    onChange={(e) => void handleProfileSelect(e.target.value)}
-                    className="rounded-xl border border-line bg-white px-3 py-1 text-xs font-medium text-ink shadow-sm focus:border-sky-deep focus:outline-none"
-                  >
-                    {profiles.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name} ({p.targetRole})
-                      </option>
-                    ))}
-                  </select>
+          {activeTab === "overview" ? (
+            <div role="tabpanel" aria-label="Overview" className="space-y-6">
+              {isGuest && (
+                <div className="flex flex-col gap-3 rounded-2xl border border-sky-deep/15 bg-gradient-to-r from-sky-soft/45 to-white p-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="min-w-0">
+                    <span className="inline-flex rounded-full bg-sky-soft px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-sky-deep">
+                      Guest Preview
+                    </span>
+                    <p className="mt-1 text-xs leading-relaxed text-slate">
+                      Sign up free to compute your 0–100 Match Score against your
+                      Active Resume and tailor your CV with your BYOK Key.
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <Link
+                      href={buildGuestAuthHref(buildJobTailorPath(job.id), "signup")}
+                      className="rounded-full bg-sky-deep px-4 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-sky"
+                    >
+                      Sign up
+                    </Link>
+                    <Link
+                      href={buildGuestAuthHref(buildJobTailorPath(job.id), "login")}
+                      className="rounded-full border border-line bg-white px-3.5 py-1.5 text-xs font-semibold text-ink transition-colors hover:bg-surface-raised"
+                    >
+                      Sign in
+                    </Link>
+                  </div>
                 </div>
-                <div className="text-xs text-slate">
-                  Target:{" "}
-                  <span className="font-semibold text-ink">
-                    {selectedProfile?.targetRole}
-                  </span>
-                </div>
-              </div>
+              )}
 
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              {matchBreakdown?.itarDetails && (
                 <div
-                  role="tablist"
-                  aria-label="Right pane workspace mode"
-                  className="inline-flex items-center gap-1 rounded-xl border border-line bg-surface p-1 text-xs"
+                  className={`rounded-xl border px-3.5 py-2.5 text-xs font-medium ${
+                    matchBreakdown.itarCleared
+                      ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                      : "border-amber-200 bg-amber-50 text-amber-900"
+                  }`}
                 >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={rightPaneTab === "score"}
-                    onClick={() => setRightPaneTab("score")}
-                    className={`rounded-lg px-3 py-1.5 font-semibold transition-colors ${
-                      rightPaneTab === "score"
-                        ? "bg-white text-ink shadow-2xs"
-                        : "text-slate hover:text-ink"
-                    }`}
-                  >
-                    Score Breakdown
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={rightPaneTab === "editor"}
-                    onClick={() => setRightPaneTab("editor")}
-                    className={`rounded-lg px-3 py-1.5 font-semibold transition-colors ${
-                      rightPaneTab === "editor"
-                        ? "bg-white text-ink shadow-2xs"
-                        : "text-slate hover:text-ink"
-                    }`}
-                  >
-                    Inline Resume Editor
-                  </button>
+                  {matchBreakdown.itarDetails}
                 </div>
+              )}
 
-                {rightPaneTab === "editor" && (
-                  <div className="flex items-center gap-2 text-2xs text-slate">
-                    {isSavingInline ? (
-                      <span className="font-medium text-amber-700">Saving to cloud…</span>
-                    ) : inlineSaveStatus ? (
-                      <span className="font-medium text-emerald-700">{inlineSaveStatus}</span>
-                    ) : (
-                      <span>Click any bullet to edit inline</span>
+              {/* Concise Requirement / Keyword Highlights */}
+              {(matchedSkills.length > 0 || missingSkills.length > 0) && (
+                <section className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-slate">
+                      {isGuest
+                        ? "Key Skills Mentioned"
+                        : "Skills & Keyword Highlights"}
+                    </h3>
+                    {!isGuest && selectedProfile && (
+                      <span className="text-[11px] font-medium text-slate">
+                        vs. <strong className="text-ink">{selectedProfile.name}</strong>
+                      </span>
                     )}
                   </div>
-                )}
-              </div>
-            </div>
-          )}
 
-          {rightPaneTab === "editor" && selectedProfile ? (
-            <div className="space-y-4">
-              <div className="max-h-[540px] overflow-y-auto rounded-2xl border border-line bg-surface/60 p-3">
-                <PaperResumeCanvas
-                  content={selectedProfile.content}
-                  onChange={handleInlineContentChange}
-                />
+                  <div className="flex flex-wrap gap-1.5">
+                    {isGuest ? (
+                      [...matchedSkills, ...missingSkills].map((skill) => (
+                        <span
+                          key={skill}
+                          className="rounded-full bg-sky-soft/75 px-2.5 py-1 text-xs font-medium text-sky-deep"
+                        >
+                          {skill}
+                        </span>
+                      ))
+                    ) : (
+                      <>
+                        {matchedSkills.map((skill) => (
+                          <span
+                            key={`m-${skill}`}
+                            className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-800"
+                          >
+                            ✓ {skill}
+                          </span>
+                        ))}
+                        {missingSkills.map((skill) => (
+                          <span
+                            key={`x-${skill}`}
+                            className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-900"
+                          >
+                            + {skill}
+                          </span>
+                        ))}
+                      </>
+                    )}
+                  </div>
+                </section>
+              )}
+
+              {/* Compact Sanitized Job Description with Read More Expansion */}
+              <section className="space-y-3 border-t border-line pt-5">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate">
+                  Role Overview
+                </h3>
+
+                {descriptionPreview.fullText ? (
+                  <div>
+                    <div className="whitespace-pre-line text-sm leading-relaxed text-ink/90">
+                      {descriptionExpanded || !descriptionPreview.isTruncated
+                        ? descriptionPreview.fullText
+                        : descriptionPreview.snippet}
+                    </div>
+                    {descriptionPreview.isTruncated && (
+                      <button
+                        type="button"
+                        onClick={() => setDescriptionExpanded((prev) => !prev)}
+                        className="mt-3 inline-flex items-center gap-1 rounded-full border border-line bg-surface-raised/70 px-3.5 py-1.5 text-xs font-semibold text-sky-deep transition-colors hover:border-sky-deep/35 hover:bg-sky-soft/50"
+                      >
+                        {descriptionExpanded ? "Show less" : "Read more"}
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-sm text-slate">
+                    No full description was captured for this Job Posting. Use the
+                    original employer link above to view complete role details.
+                  </p>
+                )}
+              </section>
+
+              {/* Footer Apply Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-5">
+                {job.url ? (
+                  <a
+                    href={job.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-full border border-line bg-white px-5 py-2.5 text-xs font-semibold text-ink transition-colors hover:border-sky-deep/40 hover:bg-surface-raised"
+                  >
+                    <span>Apply on employer site</span>
+                    <span aria-hidden="true">↗</span>
+                  </a>
+                ) : (
+                  <span className="text-xs text-slate">via {job.source}</span>
+                )}
+
+                {!isGuest && (
+                  <button
+                    type="button"
+                    onClick={handleCustomizeClick}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-sky-soft px-4 py-2 text-xs font-semibold text-sky-deep transition-colors hover:bg-sky-deep hover:text-white"
+                  >
+                    Customize Your Resume →
+                  </button>
+                )}
               </div>
             </div>
           ) : (
-            <>
-              {/* Score Breakdown */}
-              {matchBreakdown && (
-                <div className="rounded-2xl border border-sky-soft/60 bg-gradient-to-br from-sky-soft/20 to-white p-5 space-y-4">
-                  <div className="flex items-center justify-between">
-                    <h4 className="text-xs font-semibold uppercase tracking-wider text-sky-deep">
-                      Score Breakdown
-                    </h4>
-                    <span className="text-xs font-bold text-sky-deep">
-                      Match Score: {matchBreakdown.overall}%
-                    </span>
+            /* 100% Deterministic Company Tab — Zero AI Calls */
+            <div role="tabpanel" aria-label="Company" className="space-y-6">
+              <div className="rounded-2xl border border-line bg-surface-raised/40 p-5">
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div className="flex items-center gap-3.5">
+                    <CompanyBadge company={companyProfile.companyName} size="lg" />
+                    <div>
+                      <h3 className="font-display text-lg font-bold text-ink">
+                        {companyProfile.companyName}
+                      </h3>
+                      <p className="mt-0.5 text-xs text-slate">
+                        {companyProfile.openRoleCount} active{" "}
+                        {companyProfile.openRoleCount === 1
+                          ? "Job Posting"
+                          : "Job Postings"}{" "}
+                        observed in FlowFRU
+                      </p>
+                    </div>
                   </div>
 
-                  {matchBreakdown.itarDetails && (
-                    <div
-                      className={`rounded-xl px-3 py-2 text-xs font-medium border ${
-                        matchBreakdown.itarCleared
-                          ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-                          : "border-amber-200 bg-amber-50 text-amber-900"
-                      }`}
+                  {/* Deterministic Employer Links */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {companyProfile.links.websiteUrl && (
+                      <a
+                        href={companyProfile.links.websiteUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 rounded-full border border-line bg-white px-3 py-1.5 text-xs font-semibold text-ink transition-colors hover:border-sky-deep/40 hover:text-sky-deep"
+                      >
+                        Website ↗
+                      </a>
+                    )}
+                    {companyProfile.links.careersUrl && (
+                      <a
+                        href={companyProfile.links.careersUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 rounded-full border border-sky-deep/25 bg-sky-soft/50 px-3 py-1.5 text-xs font-semibold text-sky-deep transition-colors hover:bg-sky-soft"
+                      >
+                        Careers / ATS ↗
+                      </a>
+                    )}
+                    <a
+                      href={companyProfile.links.linkedinUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded-full border border-line bg-white px-3 py-1.5 text-xs font-semibold text-ink transition-colors hover:border-sky-deep/40 hover:text-sky-deep"
                     >
-                      {matchBreakdown.itarDetails}
-                    </div>
-                  )}
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                    <div className="rounded-xl bg-white p-3 border border-line shadow-2xs">
-                      <div className="flex justify-between items-center text-xs">
-                        <span className="font-medium text-slate">Title &amp; Seniority</span>
-                        <span className="font-bold text-ink">
-                          {matchBreakdown.titleSeniority.score}%
-                        </span>
-                      </div>
-                      <div className="mt-1.5 h-1.5 w-full bg-slate/10 rounded-full overflow-hidden">
-                        <div
-                          className="h-full bg-sky-deep rounded-full"
-                          style={{ width: `${matchBreakdown.titleSeniority.score}%` }}
-                        />
-                      </div>
-                      <p className="mt-2 text-2xs text-slate leading-tight">
-                        {matchBreakdown.titleSeniority.details}
-                      </p>
-                    </div>
-
-                    <div className="rounded-xl bg-white p-3 border border-line shadow-2xs">
-                      <div className="flex justify-between items-center text-xs">
-                        <span className="font-medium text-slate">Technical Skills</span>
-                        <span className="font-bold text-ink">
-                          {matchBreakdown.technicalSkills.score}%
-                        </span>
-                      </div>
-                      <div className="mt-1.5 h-1.5 w-full bg-slate/10 rounded-full overflow-hidden">
-                        <div
-                          className="h-full bg-sky-deep rounded-full"
-                          style={{ width: `${matchBreakdown.technicalSkills.score}%` }}
-                        />
-                      </div>
-                      <p className="mt-2 text-2xs text-slate leading-tight">
-                        {totalEvaluatedSkills > 0
-                          ? `${matchedSkills.length}/${totalEvaluatedSkills} skills matched${
-                              matchBreakdown.technicalSkills.standardsCovered.length > 0
-                                ? ` · ${matchBreakdown.technicalSkills.standardsCovered.join(", ")}`
-                                : ""
-                            }`
-                          : matchBreakdown.technicalSkills.standardsCovered.length > 0
-                            ? `Standards: ${matchBreakdown.technicalSkills.standardsCovered.join(", ")}`
-                            : "General skill alignment"}
-                      </p>
-                    </div>
-
-                    <div className="rounded-xl bg-white p-3 border border-line shadow-2xs">
-                      <div className="flex justify-between items-center text-xs">
-                        <span className="font-medium text-slate">Experience Timeline</span>
-                        <span className="font-bold text-ink">
-                          {matchBreakdown.experienceTimeline.score}%
-                        </span>
-                      </div>
-                      <div className="mt-1.5 h-1.5 w-full bg-slate/10 rounded-full overflow-hidden">
-                        <div
-                          className="h-full bg-sky-deep rounded-full"
-                          style={{ width: `${matchBreakdown.experienceTimeline.score}%` }}
-                        />
-                      </div>
-                      <p className="mt-2 text-2xs text-slate leading-tight">
-                        {matchBreakdown.experienceTimeline.details}
-                      </p>
-                    </div>
-
-                    <div className="rounded-xl bg-white p-3 border border-line shadow-2xs">
-                      <div className="flex justify-between items-center text-xs">
-                        <span className="font-medium text-slate">Education &amp; Certs</span>
-                        <span className="font-bold text-ink">
-                          {matchBreakdown.educationCertifications.score}%
-                        </span>
-                      </div>
-                      <div className="mt-1.5 h-1.5 w-full bg-slate/10 rounded-full overflow-hidden">
-                        <div
-                          className="h-full bg-sky-deep rounded-full"
-                          style={{ width: `${matchBreakdown.educationCertifications.score}%` }}
-                        />
-                      </div>
-                      <p
-                        className="mt-2 text-2xs text-slate leading-tight truncate"
-                        title={matchBreakdown.educationCertifications.details}
-                      >
-                        {matchBreakdown.educationCertifications.details}
-                      </p>
-                    </div>
+                      LinkedIn ↗
+                    </a>
                   </div>
                 </div>
-              )}
+              </div>
 
-              {(matchedSkills.length > 0 || missingSkills.length > 0) && (
-                <div className="space-y-2">
+              {/* Observed Locations & Active Sectors */}
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="rounded-2xl border border-line bg-white p-4">
                   <h4 className="text-xs font-semibold uppercase tracking-wider text-slate">
-                    Required Skills &amp; Keywords
+                    Observed Hiring Locations
                   </h4>
-                  <div className="flex flex-wrap gap-2">
-                    {matchedSkills.map((skill) => (
-                      <span
-                        key={skill}
-                        className="rounded-full bg-sky-soft px-2.5 py-1 text-xs text-sky-deep font-medium"
-                      >
-                        ✓ {skill}
-                      </span>
-                    ))}
-                    {missingSkills.map((skill) => (
-                      <span
-                        key={skill}
-                        className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs text-amber-900"
-                      >
-                        + {skill} to highlight
-                      </span>
-                    ))}
+                  {companyProfile.observedLocations.length > 0 ? (
+                    <ul className="mt-3 space-y-2">
+                      {companyProfile.observedLocations.map((loc) => (
+                        <li
+                          key={`${loc.countryCode}-${loc.location}`}
+                          className="flex items-center justify-between gap-2 text-xs text-ink"
+                        >
+                          <span className="inline-flex min-w-0 items-center gap-2">
+                            <CountryFlag code={loc.countryCode} size="xs" />
+                            <span className="truncate">{loc.location}</span>
+                          </span>
+                          <span className="shrink-0 rounded-full bg-surface-raised px-2 py-0.5 text-[11px] font-semibold text-slate">
+                            {loc.count}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="mt-2 text-xs text-slate">No locations indexed yet.</p>
+                  )}
+                </div>
+
+                <div className="space-y-4 rounded-2xl border border-line bg-white p-4">
+                  <div>
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-slate">
+                      Active Sectors
+                    </h4>
+                    <div className="mt-2.5 flex flex-wrap gap-1.5">
+                      {companyProfile.activeSectors.length > 0 ? (
+                        companyProfile.activeSectors.map((sec) => (
+                          <span
+                            key={sec.id}
+                            className="inline-flex items-center gap-1 rounded-full bg-sky-soft px-2.5 py-1 text-xs font-semibold text-sky-deep"
+                          >
+                            <span>{sec.name}</span>
+                            <span className="text-[10px] opacity-80">({sec.count})</span>
+                          </span>
+                        ))
+                      ) : (
+                        <span className="text-xs text-slate">General</span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div>
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-slate">
+                      Workplace &amp; Employment Modes
+                    </h4>
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {[
+                        ...companyProfile.workplaceTypes,
+                        ...companyProfile.employmentTypes,
+                      ].map((mode) => (
+                        <span
+                          key={mode}
+                          className="rounded-full border border-line bg-surface-raised/60 px-2.5 py-0.5 text-[11px] font-medium text-ink/85"
+                        >
+                          {mode}
+                        </span>
+                      ))}
+                    </div>
                   </div>
                 </div>
-              )}
-            </>
-          )}
+              </div>
 
-          <div className="space-y-4 border-t border-line pt-6">
-            <div className="flex flex-wrap items-center gap-3">
-              <button
-                type="button"
-                onClick={() => setIsModalOpen(true)}
-                className="rounded-full bg-sky-deep px-6 py-3 text-sm font-semibold text-white shadow-sm transition-opacity hover:opacity-90"
-              >
-                Tailor Resume
-              </button>
-              <Link
-                href={`/cv-customizer?jobId=${job.id}`}
-                className="rounded-full border border-line bg-white px-5 py-3 text-sm font-medium text-slate transition-colors hover:bg-surface-raised hover:text-ink"
-              >
-                Open in Resume Editor →
-              </Link>
+              {/* Other Open Job Postings at Same Employer */}
+              <section className="space-y-3">
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-slate">
+                  Other Open Job Postings at {companyProfile.companyName}
+                </h4>
+
+                {companyProfile.otherOpenJobs.length > 0 ? (
+                  <div className="space-y-2">
+                    {companyProfile.otherOpenJobs.map((other) => (
+                      <button
+                        key={other.id}
+                        type="button"
+                        onClick={() => onSelectJob?.(other.id)}
+                        className="flex w-full items-center justify-between gap-3 rounded-xl border border-line bg-white px-4 py-3 text-left transition-all hover:border-sky-deep/40 hover:bg-surface-raised/50"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate font-display text-sm font-semibold text-ink">
+                            {other.title}
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate">
+                            <span className="inline-flex items-center gap-1.5">
+                              <CountryFlag
+                                code={other.countryCode || "MX"}
+                                size="xs"
+                              />
+                              <span className="truncate max-w-[220px]">
+                                {other.location}
+                              </span>
+                            </span>
+                            <span>·</span>
+                            <span>
+                              {getWorkplaceTypeLabel(
+                                other.workplaceType,
+                                other.remote
+                              )}
+                            </span>
+                            <span>·</span>
+                            <span>{formatRelativePostedDate(other.postedAt)}</span>
+                          </div>
+                        </div>
+                        <span className="shrink-0 text-xs font-semibold text-sky-deep">
+                          View →
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-line bg-surface-raised/35 px-4 py-4 text-xs text-slate">
+                    This is currently the only active Job Posting indexed for{" "}
+                    <strong className="text-ink">{companyProfile.companyName}</strong>{" "}
+                    in FlowFRU.
+                  </div>
+                )}
+              </section>
             </div>
-
-            {selectedProfile && (
-              <PdfExportBar
-                profile={selectedProfile}
-                company={job.company}
-                jobTitle={job.title}
-              />
-            )}
-          </div>
-        </section>
+          )}
+        </div>
       </motion.div>
 
-      <TailoringSessionModal
-        isOpen={isModalOpen}
-        onClose={() => setIsModalOpen(false)}
-        job={job}
-        profiles={profiles}
-        initialProfileId={selectedProfileId}
-        onProfileSaved={(saved) => {
-          void handleProfileSaved(saved);
-        }}
-      />
+      {/* Fallback modal only used when #46 slide-over drawer callback is not yet mounted */}
+      {!isGuest && !onCustomizeResume && (
+        <TailoringSessionModal
+          isOpen={isFallbackModalOpen}
+          onClose={() => setIsFallbackModalOpen(false)}
+          job={job}
+          profiles={profiles}
+          initialProfileId={selectedProfile?.id ?? ""}
+          onProfileSaved={(saved) => {
+            void handleProfileSaved(saved);
+          }}
+        />
+      )}
     </>
   );
 }

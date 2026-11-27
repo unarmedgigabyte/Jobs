@@ -10,11 +10,15 @@ import {
   duplicateResumeProfileRecord,
   getResumeProfileRecord,
   listResumeProfiles,
+  overrideResumeProfileRecord,
   requireResumeProfilesUser,
   resolveResumeProfilesSupabase,
+  syncResumeProfileToCandidateProfile,
   updateResumeProfileRecord,
+  type ProfileSyncResult,
   type ResumeProfilesDeps,
 } from "@/lib/resume-profiles";
+import type { StructuredResumeContent } from "@/lib/structured-resume";
 
 function mapResumeProfileErrorToResponse(error: unknown): NextResponse {
   if (error instanceof ResumeProfileAuthError) {
@@ -80,6 +84,46 @@ async function readJsonBody(request: Request): Promise<Record<string, unknown>> 
   return parsed as Record<string, unknown>;
 }
 
+function readStructuredContent(body: Record<string, unknown>): StructuredResumeContent | undefined {
+  if (body.structuredContent === undefined) return undefined;
+  return body.structuredContent as StructuredResumeContent;
+}
+
+type ResumeProfilesSupabase = Awaited<ReturnType<typeof resolveResumeProfilesSupabase>>;
+type ResumeProfileRecord = Awaited<ReturnType<typeof getResumeProfileRecord>>;
+
+/**
+ * Shared tail of create/override/update: optionally syncs the saved Resume
+ * Profile to the Candidate Profile, then returns the refreshed profile list.
+ */
+async function respondWithProfileList(
+  supabase: ResumeProfilesSupabase,
+  profile: ResumeProfileRecord,
+  syncToProfile: boolean,
+  status: number,
+  extra: Record<string, unknown> = {}
+): Promise<NextResponse> {
+  let syncResult: ProfileSyncResult | null = null;
+  if (syncToProfile) {
+    syncResult = await syncResumeProfileToCandidateProfile(profile.id, { supabase });
+  }
+
+  const list = await listResumeProfiles({ supabase });
+  return NextResponse.json(
+    {
+      profile,
+      profiles: list.profiles,
+      activeProfileId: list.activeProfileId,
+      maxProfiles: MAX_RESUME_PROFILES,
+      ...extra,
+      ...(syncResult
+        ? { profileSynced: true, syncedCareer: syncResult.syncedCareer }
+        : {}),
+    },
+    { status }
+  );
+}
+
 export async function handleCreateResumeProfile(
   request: Request,
   deps: ResumeProfilesDeps = {}
@@ -91,21 +135,19 @@ export async function handleCreateResumeProfile(
 
     const duplicateFromId =
       typeof body.duplicateFromId === "string" ? body.duplicateFromId.trim() : "";
+    const overrideProfileId =
+      typeof body.overrideProfileId === "string" ? body.overrideProfileId.trim() : "";
+    const syncToProfile = body.syncToProfile === true;
 
-    const profile = duplicateFromId
-      ? await duplicateResumeProfileRecord(
-          duplicateFromId,
-          {
-            name: typeof body.name === "string" ? body.name : undefined,
-            isActive: typeof body.isActive === "boolean" ? body.isActive : undefined,
-          },
-          { supabase }
-        )
-      : await createResumeProfileRecord(
+    const isOverride = Boolean(overrideProfileId);
+    const profile = isOverride
+      ? await overrideResumeProfileRecord(
+          overrideProfileId,
           {
             name: typeof body.name === "string" ? body.name : "",
             targetRole: typeof body.targetRole === "string" ? body.targetRole : undefined,
             content: typeof body.content === "string" ? body.content : undefined,
+            structuredContent: readStructuredContent(body),
             parsedSkills: Array.isArray(body.parsedSkills)
               ? (body.parsedSkills as string[])
               : undefined,
@@ -113,17 +155,37 @@ export async function handleCreateResumeProfile(
             isMaster: typeof body.isMaster === "boolean" ? body.isMaster : undefined,
           },
           { supabase }
-        );
+        )
+      : duplicateFromId
+        ? await duplicateResumeProfileRecord(
+            duplicateFromId,
+            {
+              name: typeof body.name === "string" ? body.name : undefined,
+              isActive: typeof body.isActive === "boolean" ? body.isActive : undefined,
+            },
+            { supabase }
+          )
+        : await createResumeProfileRecord(
+            {
+              name: typeof body.name === "string" ? body.name : "",
+              targetRole: typeof body.targetRole === "string" ? body.targetRole : undefined,
+              content: typeof body.content === "string" ? body.content : undefined,
+              structuredContent: readStructuredContent(body),
+              parsedSkills: Array.isArray(body.parsedSkills)
+                ? (body.parsedSkills as string[])
+                : undefined,
+              isActive: typeof body.isActive === "boolean" ? body.isActive : undefined,
+              isMaster: typeof body.isMaster === "boolean" ? body.isMaster : undefined,
+            },
+            { supabase }
+          );
 
-    const list = await listResumeProfiles({ supabase });
-    return NextResponse.json(
-      {
-        profile,
-        profiles: list.profiles,
-        activeProfileId: list.activeProfileId,
-        maxProfiles: MAX_RESUME_PROFILES,
-      },
-      { status: 201 }
+    return await respondWithProfileList(
+      supabase,
+      profile,
+      syncToProfile,
+      isOverride ? 200 : 201,
+      isOverride ? { overriddenProfileId: overrideProfileId } : {}
     );
   } catch (error) {
     return mapResumeProfileErrorToResponse(error);
@@ -152,6 +214,7 @@ export async function handleUpdateResumeProfile(
     const supabase = await resolveResumeProfilesSupabase(deps);
     await requireResumeProfilesUser(supabase);
     const body = await readJsonBody(request);
+    const syncToProfile = body.syncToProfile === true;
 
     const profile = await updateResumeProfileRecord(
       id,
@@ -159,6 +222,7 @@ export async function handleUpdateResumeProfile(
         name: typeof body.name === "string" ? body.name : undefined,
         targetRole: typeof body.targetRole === "string" ? body.targetRole : undefined,
         content: typeof body.content === "string" ? body.content : undefined,
+        structuredContent: readStructuredContent(body),
         parsedSkills: Array.isArray(body.parsedSkills)
           ? (body.parsedSkills as string[])
           : undefined,
@@ -168,13 +232,25 @@ export async function handleUpdateResumeProfile(
       { supabase }
     );
 
-    const list = await listResumeProfiles({ supabase });
+    return await respondWithProfileList(supabase, profile, syncToProfile, 200);
+  } catch (error) {
+    return mapResumeProfileErrorToResponse(error);
+  }
+}
+
+export async function handleSyncResumeToProfile(
+  _request: Request,
+  id: string,
+  deps: ResumeProfilesDeps = {}
+): Promise<NextResponse> {
+  try {
+    const result = await syncResumeProfileToCandidateProfile(id, deps);
     return NextResponse.json(
       {
-        profile,
-        profiles: list.profiles,
-        activeProfileId: list.activeProfileId,
-        maxProfiles: MAX_RESUME_PROFILES,
+        profileSynced: true,
+        resumeProfileId: result.resumeProfileId,
+        headline: result.headline,
+        syncedCareer: result.syncedCareer,
       },
       { status: 200 }
     );

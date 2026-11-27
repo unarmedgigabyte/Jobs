@@ -14,10 +14,6 @@ _Avoid_: Listing, opening, vacancy, job card
 A top-level industry category that groups **Job Postings** and drives filtering; currently active for Data & Analytics and Software & Tech, with Aerospace & Defense and Automotive & EV defined as dormant sectors ready to activate later.
 _Avoid_: Industry, vertical, track
 
-**Hub**:
-A geographic region or remote work bucket within a country (such as Remote Mexico/LatAm, CDMX, Monterrey, Guadalajara, or Querétaro) used to filter **Job Postings**.
-_Avoid_: Cluster, metro, city bucket
-
 **Freshness Verdict**:
 A status assigned to a **Job Posting** based on how long it has been observed and whether it is still present at its source: Fresh, Stale, Re-stamped, or Ghost.
 _Avoid_: Liveness, age tag, staleness flag
@@ -46,10 +42,14 @@ _Avoid_: Community listing, scraped URL, job submission
 A flag on a **Job Posting** indicating the role requires specific nationality, export-control eligibility, or security clearance.
 _Avoid_: Clearance tag, citizenship lock
 
+**Guest Preview**:
+A signed-out browsing mode of the job feed that lets visitors filter **Job Postings**, expand details, and open original employer links, while routing account, **Resume Profile**, and **Tailoring Session** actions to sign-in or sign-up.
+_Avoid_: Public jobs page, anonymous dashboard, demo mode
+
 ### Candidate & Resumes
 
 **Candidate Profile**:
-A signed-in user's personal identity, contact details, **Citizenship**, **Apply Scope**, and work preferences, kept ready for job filtering and future application autofill.
+A signed-in user's personal identity, contact details, **Citizenship**, **Apply Scope**, work preferences, and structured experience/education synced from their **Active Resume**, kept ready for job filtering and future application autofill.
 _Avoid_: Account, user settings, bio
 
 **EEO Response**:
@@ -69,11 +69,11 @@ Temporary state saved while a new user progresses through initial setup before t
 _Avoid_: Wizard state, signup cookie
 
 **Resume Profile**:
-One of up to five saved, editable CV variants belonging to a candidate, with exactly one marked as the **Active Resume** for scoring against **Job Postings**.
+One of up to five saved, structured CV variants (summary, skills, work experience, education, and projects) belonging to a candidate, with exactly one marked as the **Active Resume**.
 _Avoid_: CV draft, resume file, master doc
 
 **Active Resume**:
-The single **Resume Profile** currently selected to compute **Match Scores** across the job feed.
+The single **Resume Profile** currently selected to compute **Match Scores** across the job feed and supply tailored experience data to the **Candidate Profile** for application autofill.
 _Avoid_: Default CV, primary resume
 
 ### Matching & Tailoring
@@ -82,12 +82,8 @@ _Avoid_: Default CV, primary resume
 A 0–100 rating computed dynamically for a specific pair of **Active Resume** and **Job Posting** across four weighted dimensions: Title/Seniority (25%), Technical Skills (35%), Experience Timeline (25%), and Education/Certifications (15%).
 _Avoid_: Compatibility, fit rating, static job score
 
-**Score Breakdown**:
-The per-dimension explanation behind a **Match Score**, showing why a **Resume Profile** scored high or low against a **Job Posting**.
-_Avoid_: Multidimensional breakdown, score card
-
 **Tailoring Session**:
-An interactive workflow where a candidate selects missing skills via a **Keyword Checklist** and triggers AI rewriting of their **Resume Profile** bullets to align phrasing with a target **Job Posting**.
+An interactive slide-over workflow where a candidate chooses a base **Resume Profile**, selects target sections and missing skills via a **Keyword Checklist**, runs AI rewriting with iterative tweak chat, views before-and-after **Match Score** improvement, and optionally saves the result as their **Active Resume**.
 _Avoid_: Tailoring call, CV optimization, prompt run
 
 **Keyword Checklist**:

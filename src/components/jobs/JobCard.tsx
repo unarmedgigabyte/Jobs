@@ -1,6 +1,6 @@
 import Link from "next/link";
 import type { JobPosting } from "@/lib/types";
-import { MatchDial } from "./MatchDial";
+import { MatchScoreDial } from "./MatchScoreDial";
 
 // Index is a real rank in a ranked feed, so the numbering earns its
 // place here — unlike a decorative 01/02/03 on non-sequential content.
@@ -77,7 +77,7 @@ export function JobCard({
           </div>
         </div>
 
-        <MatchDial score={job.matchScore} />
+        <MatchScoreDial score={job.matchScore} />
       </div>
     </article>
   );

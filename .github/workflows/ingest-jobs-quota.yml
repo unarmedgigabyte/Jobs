@@ -1,0 +1,76 @@
+name: Scheduled Job Ingest Pipeline (Quota-Budgeted Daily)
+
+on:
+  schedule:
+    # Once daily at 13:00 UTC (07:00 CDMX): 30 runs/month * 2 queries/run = 60 calls/month
+    # (hard-capped at <=5 queries/run = <=150 calls/month, strictly inside $0 free API tiers).
+    - cron: "0 13 * * *"
+  workflow_dispatch:
+    inputs:
+      sector:
+        description: "Optional sector filter (data, tech, or all)"
+        required: false
+        default: "all"
+      max_queries:
+        description: "Per-run query budget per Layer 3 provider (1-5, default 2)"
+        required: false
+        default: "2"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ingest-jobs-quota
+  cancel-in-progress: false
+
+jobs:
+  ingest-jobs-quota:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Run quota-budgeted Layer 3 / Fantastic.jobs sync
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          APP_URL: ${{ secrets.APP_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          # Optional free-tier Layer 3 Mexico API secrets (each adapter self-skips when unset)
+          ADZUNA_APP_ID: ${{ secrets.ADZUNA_APP_ID }}
+          ADZUNA_APP_KEY: ${{ secrets.ADZUNA_APP_KEY }}
+          JOOBLE_API_KEY: ${{ secrets.JOOBLE_API_KEY }}
+          SERPAPI_API_KEY: ${{ secrets.SERPAPI_API_KEY }}
+          JSEARCH_API_KEY: ${{ secrets.JSEARCH_API_KEY }}
+          FANTASTIC_JOBS_API_KEY: ${{ secrets.FANTASTIC_JOBS_API_KEY }}
+          SECTOR_INPUT: ${{ inputs.sector }}
+          MAX_QUERIES_INPUT: ${{ inputs.max_queries }}
+        run: |
+          set -euo pipefail
+
+          MAX_Q="${MAX_QUERIES_INPUT:-2}"
+          if ! [[ "${MAX_Q}" =~ ^[1-5]$ ]]; then
+            echo "ERROR: max_queries must be an integer between 1 and 5 (got '${MAX_Q}')." >&2
+            exit 1
+          fi
+          export MAX_Q
+
+          # Preferred path: direct service-role CLI sync
+          if [ -n "${NEXT_PUBLIC_SUPABASE_URL:-}" ] && [ -n "${SUPABASE_SERVICE_ROLE_KEY:-}" ]; then
+            npm ci --no-audit --no-fund
+            ARGS=(--cadence quota --max-queries "${MAX_Q}")
+            if [ -n "${SECTOR_INPUT:-}" ] && [ "${SECTOR_INPUT}" != "all" ]; then
+              ARGS+=(--sector "${SECTOR_INPUT}")
+            fi
+            npx tsx scripts/sync-jobs.ts "${ARGS[@]}"
+            exit 0
+          fi
+
+          # Fallback path: secret-authenticated POST /api/jobs/sync (shared script)
+          bash scripts/ci-trigger-sync.sh quota

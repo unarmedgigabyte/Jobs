@@ -1,3 +1,5 @@
+import type { StructuredResumeContent } from "./structured-resume";
+
 export type MultidimensionalScoreBreakdown = {
   overall: number; // 0-100 composite percentage
   titleSeniority: {
@@ -48,6 +50,8 @@ export type JobPosting = {
   hub?: string;
   /** Workplace arrangement from canonical job_postings schema. */
   workplaceType?: "remote" | "hybrid" | "onsite";
+  /** Employment type from canonical job_postings schema (e.g. Full-time, Part-time, Contract, Internship). */
+  employmentType?: string;
   /** Legacy alias for regional Hub (kept for backward compatibility). */
   cluster?: string;
   /** Industry Sector slug (e.g. data, tech, aerospace, automotive). */
@@ -86,6 +90,7 @@ export type ResumeProfile = {
   name: string;
   targetRole: string;
   content: string;
+  structuredContent?: StructuredResumeContent;
   updatedAt: string;
   parsedSkills?: string[];
   isActive?: boolean;
@@ -98,6 +103,7 @@ export type CloudResumeProfile = {
   name: string;
   targetRole: string;
   content: string;
+  structuredContent?: StructuredResumeContent;
   parsedSkills: string[];
   isActive: boolean;
   isMaster: boolean;
@@ -118,4 +124,5 @@ export type BackupArchive = {
 
 export * from "./llm/types";
 export * from "./llm/tailoring-engine";
+export * from "./structured-resume";
 

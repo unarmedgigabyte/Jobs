@@ -5,6 +5,7 @@ import {
   completeOnboarding,
   OnboardingAuthError,
   saveBasicsStepDraft,
+  saveCareerStepDraft,
   saveNameStepDraft,
   savePreferencesStepDraft,
   saveResumeStepDraft,
@@ -34,23 +35,32 @@ export async function saveNameStep(formData: FormData) {
   } catch (error) {
     redirectOnError("/onboarding/name", error);
   }
-  redirect("/onboarding/basics");
+  redirect("/onboarding/career");
+}
+
+export async function saveCareerStep(formData: FormData) {
+  try {
+    await saveCareerStepDraft(formData);
+  } catch (error) {
+    redirectOnError("/onboarding/career", error);
+  }
+  redirect("/onboarding/eeo");
 }
 
 export async function saveBasicsStep(formData: FormData) {
   try {
     await saveBasicsStepDraft(formData);
   } catch (error) {
-    redirectOnError("/onboarding/basics", error);
+    redirectOnError("/onboarding/career", error);
   }
-  redirect("/onboarding/preferences");
+  redirect("/onboarding/career");
 }
 
 export async function savePreferencesStep(formData: FormData) {
   try {
     await savePreferencesStepDraft(formData);
   } catch (error) {
-    redirectOnError("/onboarding/preferences", error);
+    redirectOnError("/onboarding/career", error);
   }
   redirect("/onboarding/eeo");
 }

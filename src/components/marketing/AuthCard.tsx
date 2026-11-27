@@ -23,11 +23,16 @@ export function AuthCard({
 }) {
   return (
     <div className="flex min-h-screen items-center justify-center bg-gradient-to-b from-[#8FD0FF] to-[#EAF6FF] px-6 py-16">
-      <div className="w-full max-w-sm rounded-3xl bg-white p-8 shadow-2xl shadow-ink/10 md:p-10">
-        <Link href="/" className="font-display text-xl text-ink">
+      <div className="w-full max-w-sm rounded-3xl border border-white/70 bg-white/95 p-8 shadow-2xl shadow-ink/10 backdrop-blur-sm md:p-10">
+        <Link
+          href="/"
+          className="font-display text-2xl font-bold tracking-tight text-ink"
+        >
           FlowFRU
         </Link>
-        <h1 className="mt-6 font-display text-3xl text-ink">{heading}</h1>
+        <h1 className="mt-6 font-display text-3xl font-bold tracking-tight text-ink">
+          {heading}
+        </h1>
         {subheading && <p className="mt-2 text-sm text-slate">{subheading}</p>}
 
         {error && (

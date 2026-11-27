@@ -6,7 +6,8 @@ import {
   type SyncResult,
 } from "@/lib/discovery/pipeline";
 import type { AdapterRegistry } from "@/lib/discovery/registry";
-import type { IngestLayer } from "@/lib/discovery/types";
+import { clampLayer3QueryBudget } from "@/lib/discovery/adapters/mx-aggregators";
+import type { IngestCadence, IngestLayer } from "@/lib/discovery/types";
 import { clampPaginationLimit } from "@/lib/public-jobs";
 import { createServiceRoleClient } from "@/lib/supabase/service-role";
 import {
@@ -41,6 +42,20 @@ function parseLayer(raw: unknown): IngestLayer | undefined {
         : Number.NaN;
   if (num === 1 || num === 2 || num === 3 || num === 4) return num;
   return undefined;
+}
+
+function parseCadence(raw: unknown): IngestCadence | undefined {
+  if (typeof raw !== "string") return undefined;
+  const val = raw.trim().toLowerCase();
+  if (val === "direct" || val === "quota") return val;
+  return undefined;
+}
+
+function parseMaxQueries(raw: unknown): number | undefined {
+  if (raw === null || raw === undefined || raw === "") return undefined;
+  const num = typeof raw === "number" ? raw : Number.parseInt(String(raw), 10);
+  if (!Number.isFinite(num)) return undefined;
+  return clampLayer3QueryBudget(num);
 }
 
 export async function handlePostJobSync(
@@ -84,6 +99,15 @@ export async function handlePostJobSync(
     const layer = parseLayer(
       body.layer ?? request.nextUrl.searchParams.get("layer")
     );
+    const cadence = parseCadence(
+      body.cadence ?? request.nextUrl.searchParams.get("cadence")
+    );
+    const maxQueries = parseMaxQueries(
+      body.maxQueries ?? request.nextUrl.searchParams.get("maxQueries")
+    );
+    const excludeGlobalRemoteBoards =
+      body.excludeGlobalRemoteBoards === true ||
+      request.nextUrl.searchParams.get("excludeGlobalRemoteBoards") === "true";
     const rawLimit =
       typeof body.limit === "number"
         ? body.limit
@@ -109,6 +133,9 @@ export async function handlePostJobSync(
       country,
       limit,
       layer,
+      cadence,
+      maxQueries,
+      excludeGlobalRemoteBoards,
       adapterId,
       persist,
       requireEntryLevel,

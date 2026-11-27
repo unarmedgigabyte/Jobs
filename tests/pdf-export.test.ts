@@ -1,7 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { PDFParse } from "pdf-parse";
-import { formatPdfFilename, generateAtsVectorPdf } from "../src/lib/pdf/vector-pdf";
+import {
+  formatPdfFilename,
+  generateAtsVectorPdf,
+  generateStructuredAtsVectorPdf,
+} from "../src/lib/pdf/vector-pdf";
+import type { StructuredResumeContent } from "../src/lib/structured-resume";
 
 async function extractPdfTextAndPages(doc: ReturnType<typeof generateAtsVectorPdf>) {
   const bytes = new Uint8Array(doc.output("arraybuffer"));
@@ -340,4 +345,167 @@ test("PDF filename formatting sanitizes unsafe characters across templates and c
     }),
     "TailoredDataAnalyst.pdf"
   );
+});
+
+test("generateStructuredAtsVectorPdf renders structured Resume Profile with selectable text, Spanish diacritics, and zero raw markdown", async () => {
+  const structured: StructuredResumeContent = {
+    contact: {
+      fullName: "María José Núñez",
+      email: "maria_nunez@example.com",
+      phone: "+52 55 1234 5678",
+      location: "Querétaro, México",
+      linkedin: "https://linkedin.com/in/maria-nunez",
+      website: "https://marianunez.dev",
+    },
+    summary:
+      "**Senior Analytics Engineer** specializing in `SQL`, `Python`, C++, C#, .NET, and `data_warehouse_v2` platforms.",
+    skills: ["SQL", "Python", "dbt", "Power BI", "C++", "C#", ".NET", "Snowflake"],
+    experience: [
+      {
+        id: "exp-1",
+        title: "Senior Analytics Engineer",
+        company: "Nubank",
+        location: "Mexico City, Mexico",
+        startDate: "Jan 2022",
+        endDate: "Present",
+        current: true,
+        bullets: [
+          "Built **incremental** `dbt` models serving 120 stakeholders across CDMX.",
+          "Cut Snowflake query latency by *45%* for credit risk dashboards.",
+        ],
+      },
+      {
+        id: "exp-2",
+        title: "Data Analyst",
+        company: "BBVA México",
+        location: "Monterrey, México",
+        startDate: "Mar 2019",
+        endDate: "Dec 2021",
+        current: false,
+        bullets: [
+          "Automated Power BI executive reports using SQL and Python.",
+        ],
+      },
+    ],
+    education: [
+      {
+        id: "edu-1",
+        school: "Tecnológico de Monterrey",
+        degree: "B.S.",
+        field: "Computer Science",
+        startDate: "2015",
+        endDate: "2019",
+        gpa: "3.9",
+      },
+    ],
+    projects: [
+      {
+        id: "proj-1",
+        name: "MX Open Banking ETL",
+        role: "Lead Maintainer",
+        startDate: "2023",
+        endDate: "2024",
+        url: "https://github.com/maria-nunez/open-banking-etl",
+        bullets: ["Engineered real-time financial reconciliation pipeline in Python."],
+      },
+    ],
+  };
+
+  // Both direct helper and overloaded generateAtsVectorPdf accept StructuredResumeContent
+  const doc = generateStructuredAtsVectorPdf(structured, {
+    company: "Nubank",
+    jobTitle: "Senior Analytics Engineer",
+  });
+  const docOverload = generateAtsVectorPdf(structured, {
+    company: "Nubank",
+    jobTitle: "Senior Analytics Engineer",
+  });
+  assert.ok(docOverload.getNumberOfPages() >= 1);
+
+  const { text, rawPdf } = await extractPdfTextAndPages(doc);
+
+  assert.ok(text.includes("María José Núñez"));
+  assert.ok(text.includes("maria_nunez@example.com"));
+  assert.ok(text.includes("Querétaro, México"));
+  assert.ok(text.includes("Senior Analytics Engineer"));
+  assert.ok(text.includes("Nubank"));
+  assert.ok(text.includes("Jan 2022"));
+  assert.ok(text.includes("Present"));
+  assert.ok(text.includes("BBVA México"));
+  assert.ok(text.includes("Tecnológico de Monterrey"));
+  assert.ok(text.includes("GPA: 3.9"));
+  assert.ok(text.includes("MX Open Banking ETL"));
+  assert.ok(text.includes("C++"));
+  assert.ok(text.includes("C#"));
+  assert.ok(text.includes(".NET"));
+  assert.ok(text.includes("data_warehouse_v2"));
+
+  // Zero raw markdown tokens even when input fields contained markdown syntax
+  assert.ok(!text.includes("**"), `Unexpected '**' in structured PDF:\n${text}`);
+  assert.ok(!text.includes("*"), `Unexpected '*' in structured PDF:\n${text}`);
+  assert.ok(!text.includes("`"), `Unexpected backtick in structured PDF:\n${text}`);
+  assert.ok(!text.includes("---"), `Unexpected '---' in structured PDF:\n${text}`);
+  assert.ok(rawPdf.includes("FlowFRU"));
+});
+
+test("generateStructuredAtsVectorPdf paginates long structured resumes cleanly within page margins", async () => {
+  const structured: StructuredResumeContent = {
+    contact: {
+      fullName: "Carlos Mendoza",
+      email: "carlos@example.com",
+      phone: "+52 55 8888 9999",
+      location: "Mexico City, Mexico",
+    },
+    summary:
+      "Principal Data Engineer with 10+ years designing multi-region data platforms across Mexican financial institutions.",
+    skills: ["SQL", "Python", "Snowflake", "dbt", "Airflow", "Spark", "Kafka", "AWS", "Terraform"],
+    experience: Array.from({ length: 6 }, (_, idx) => ({
+      id: `exp-${idx + 1}`,
+      title: `Lead Data Engineer ${idx + 1}`,
+      company: `Enterprise Bank MX ${idx + 1}`,
+      location: "Mexico City, Mexico",
+      startDate: `Jan ${2016 + idx}`,
+      endDate: idx === 5 ? "Present" : `Dec ${2016 + idx}`,
+      current: idx === 5,
+      bullets: Array.from(
+        { length: 6 },
+        (_, b) =>
+          `Structured Role ${idx + 1} Bullet ${b + 1}: Architected scalable Snowflake, dbt Core, and Python Airflow pipelines serving 200+ financial analysts and reducing batch SLA runtime by 46% across Mexico City and Monterrey hubs.`
+      ),
+    })),
+    education: [
+      {
+        id: "edu-1",
+        school: "UNAM",
+        degree: "B.S.",
+        field: "Applied Mathematics",
+        startDate: "2011",
+        endDate: "2015",
+      },
+    ],
+    projects: [
+      {
+        id: "proj-1",
+        name: "FINAL_STRUCTURED_PROJECT_MARKER",
+        role: "Author",
+        bullets: ["Published open-source SQL lineage analyzer."],
+      },
+    ],
+  };
+
+  const doc = generateStructuredAtsVectorPdf(structured, {
+    jobTitle: "Principal Data Engineer",
+  });
+  assert.ok(doc.getNumberOfPages() >= 2, `Expected multi-page structured PDF, got ${doc.getNumberOfPages()}`);
+
+  const { text, rawPdf } = await extractPdfTextAndPages(doc);
+  assert.ok(text.includes("Structured Role 1 Bullet 1"));
+  assert.ok(text.includes("Structured Role 6 Bullet 6"));
+  assert.ok(text.includes("FINAL_STRUCTURED_PROJECT_MARKER"));
+
+  const yCoords = extractPdfTextYCoordinates(rawPdf);
+  const minY = Math.min(...yCoords);
+  const maxY = Math.max(...yCoords);
+  assert.ok(minY >= 39, `Structured PDF text overflowed bottom margin: minY=${minY}`);
+  assert.ok(maxY <= 792 - 40 + 1, `Structured PDF text overflowed top margin: maxY=${maxY}`);
 });

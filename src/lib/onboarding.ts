@@ -1,11 +1,20 @@
 import type { Json } from "@/lib/db-types";
 import type { EncryptedField } from "@/lib/encryption";
 import { sanitizeNextPath } from "@/lib/redirect-next";
+import {
+  createEmptyStructuredResume,
+  normalizeStructuredResume,
+  parseResumeTextToStructured,
+  serializeStructuredResumeToMarkdown,
+  type StructuredEducationEntry,
+  type StructuredExperienceEntry,
+  type StructuredResumeContent,
+} from "@/lib/structured-resume";
 
 export type OnboardingDraft = {
   next?: string; // destination path or job id to return to after onboarding, if any
 
-  // Step 1 — resume
+  // Step 1 — Resume Upload & Structured Review
   fullName?: string;
   email?: string;
   phone?: string;
@@ -14,20 +23,19 @@ export type OnboardingDraft = {
   skills?: string[];
   workHistory?: string[];
   education?: string[];
+  structuredResume?: StructuredResumeContent;
   rawText?: string;
   resumeFileName?: string;
 
-  // Step 2 — name & address
+  // Step 2 — Contact & Location
   address?: string;
   city?: string;
   region?: string;
   country?: string;
 
-  // Step 3 — basics
+  // Step 3 — Career & Preferences (merged Basics + Preferences)
   headline?: string;
   linkedin?: string;
-
-  // Step 4 — preferences
   employmentTypes?: string[];
   primaryCitizenship?: string;
   secondaryCitizenship?: string;
@@ -36,7 +44,7 @@ export type OnboardingDraft = {
   applyScope?: "worldwide" | "specific";
   applyCountries?: string[] | string;
 
-  // Step 5 — EEO (voluntary self-identification)
+  // Step 4 — Voluntary EEO (self-identification)
   gender?: string;
   raceEthnicity?: string;
   veteranStatus?: string;
@@ -99,7 +107,55 @@ export function resolveOnboardingRedirect(next?: string): string {
   return safePath;
 }
 
-export function buildResumeMarkdownFromDraft(draft: OnboardingDraft): string {
+export function resolveLegacyOnboardingStepPath(stepSegment: string): string {
+  const normalized = stepSegment.trim().toLowerCase().replace(/^\/+|\/+$/g, "");
+  switch (normalized) {
+    case "basics":
+    case "preferences":
+    case "career":
+      return "/onboarding/career";
+    case "name":
+      return "/onboarding/name";
+    case "eeo":
+      return "/onboarding/eeo";
+    case "resume":
+    default:
+      return "/onboarding/resume";
+  }
+}
+
+export function flattenStructuredExperience(entries: StructuredExperienceEntry[]): string[] {
+  return entries.flatMap((entry) => {
+    const headerParts = [entry.title.trim(), entry.company.trim()].filter(Boolean).join(" — ");
+    const endLabel = entry.current ? entry.endDate.trim() || "Present" : entry.endDate.trim();
+    const dates = [entry.startDate.trim(), endLabel].filter(Boolean).join(" - ");
+    const meta = [entry.location.trim(), dates].filter(Boolean).join(" | ");
+    const headerLine = [headerParts, meta ? `(${meta})` : ""].filter(Boolean).join(" ");
+    const lines: string[] = [];
+    if (headerLine) lines.push(headerLine);
+    for (const bullet of entry.bullets) {
+      const clean = bullet.trim();
+      if (clean) lines.push(`- ${clean}`);
+    }
+    return lines;
+  });
+}
+
+export function flattenStructuredEducation(entries: StructuredEducationEntry[]): string[] {
+  return entries
+    .map((entry) => {
+      const degreeField = [entry.degree.trim(), entry.field.trim()].filter(Boolean).join(" ");
+      const main = [degreeField, entry.school.trim()].filter(Boolean).join(" — ");
+      const dates = [entry.startDate.trim(), entry.endDate.trim()].filter(Boolean).join(" - ");
+      const tail = [dates, entry.gpa?.trim() ? `GPA: ${entry.gpa.trim()}` : ""]
+        .filter(Boolean)
+        .join(" | ");
+      return [main, tail ? `(${tail})` : ""].filter(Boolean).join(" ");
+    })
+    .filter(Boolean);
+}
+
+function buildLegacyResumeMarkdownFromDraft(draft: OnboardingDraft): string {
   const sections: string[] = [];
 
   const name = draft.fullName?.trim() || "Candidate";
@@ -152,4 +208,71 @@ export function buildResumeMarkdownFromDraft(draft: OnboardingDraft): string {
   }
 
   return sections.join("\n\n");
+}
+
+export function buildStructuredResumeFromDraft(
+  draft: OnboardingDraft
+): StructuredResumeContent {
+  const composedLocation =
+    [draft.city?.trim(), draft.region?.trim(), draft.country?.trim()]
+      .filter(Boolean)
+      .join(", ") ||
+    draft.location?.trim() ||
+    draft.structuredResume?.contact.location?.trim() ||
+    "";
+
+  const baseStructured = draft.structuredResume
+    ? normalizeStructuredResume(draft.structuredResume)
+    : null;
+
+  if (baseStructured) {
+    const mergedContact = {
+      fullName: draft.fullName?.trim() || baseStructured.contact.fullName || "Candidate",
+      email: draft.email?.trim() || baseStructured.contact.email || "",
+      phone: draft.phone?.trim() || baseStructured.contact.phone || "",
+      location: composedLocation,
+      ...(draft.linkedin?.trim() || baseStructured.contact.linkedin
+        ? { linkedin: draft.linkedin?.trim() || baseStructured.contact.linkedin }
+        : {}),
+      ...(baseStructured.contact.website
+        ? { website: baseStructured.contact.website }
+        : {}),
+    };
+
+    return {
+      ...baseStructured,
+      contact: mergedContact,
+      summary: draft.summary !== undefined ? draft.summary.trim() : baseStructured.summary,
+      skills:
+        draft.skills && draft.skills.length > 0
+          ? draft.skills.map((s) => s.trim()).filter(Boolean)
+          : baseStructured.skills,
+    };
+  }
+
+  const legacyMarkdown = buildLegacyResumeMarkdownFromDraft(draft);
+  const parsed = parseResumeTextToStructured(legacyMarkdown);
+  const skills = (draft.skills ?? []).map((s) => s.trim()).filter(Boolean);
+
+  return createEmptyStructuredResume({
+    contact: {
+      fullName: draft.fullName?.trim() || parsed.contact.fullName || "Candidate",
+      email: draft.email?.trim() || parsed.contact.email || "",
+      phone: draft.phone?.trim() || parsed.contact.phone || "",
+      location: composedLocation || parsed.contact.location,
+      ...(draft.linkedin?.trim() ? { linkedin: draft.linkedin.trim() } : {}),
+    },
+    summary: draft.summary?.trim() || parsed.summary,
+    skills: skills.length > 0 ? skills : parsed.skills,
+    experience: parsed.experience,
+    education: parsed.education,
+    projects: parsed.projects,
+  });
+}
+
+export function buildResumeMarkdownFromDraft(draft: OnboardingDraft): string {
+  if (draft.structuredResume) {
+    return serializeStructuredResumeToMarkdown(buildStructuredResumeFromDraft(draft));
+  }
+  return buildLegacyResumeMarkdownFromDraft(draft);
 }

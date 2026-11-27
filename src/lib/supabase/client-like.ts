@@ -35,7 +35,12 @@ export interface SupabaseQueryBuilderLike<TTable extends CanonicalTableName> {
   ) => PromiseLike<SupabaseQueryResultLike<unknown>>;
   insert: (
     values: TableInsert<TTable> | TableInsert<TTable>[]
-  ) => PromiseLike<SupabaseQueryResultLike<unknown>>;
+  ) => PromiseLike<SupabaseQueryResultLike<unknown>> & {
+    select?: (columns?: string) => {
+      single: () => PromiseLike<SupabaseQueryResultLike<TableRow<TTable>>>;
+      maybeSingle: () => PromiseLike<SupabaseQueryResultLike<TableRow<TTable>>>;
+    };
+  };
   update: (values: TableUpdate<TTable>) => {
     eq: (column: string, value: unknown) => PromiseLike<SupabaseQueryResultLike<unknown>>;
   };

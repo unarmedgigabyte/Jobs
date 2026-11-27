@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { Pool, type PoolClient } from "pg";
 
+export const MIGRATIONS_DIR = resolve(process.cwd(), "supabase/migrations");
 export const CANONICAL_MIGRATION_PATH = resolve(
-  process.cwd(),
-  "supabase/migrations/20261126000001_canonical_schema.sql"
+  MIGRATIONS_DIR,
+  "20261126000001_canonical_schema.sql"
 );
 
 export interface PostgresVerificationReport {
@@ -87,7 +88,12 @@ export async function verifyPostgresMigration(
     throw new Error("DATABASE_URL is required to run Postgres migration verification.");
   }
 
-  const migrationSql = readFileSync(CANONICAL_MIGRATION_PATH, "utf8");
+  const migrationFiles = readdirSync(MIGRATIONS_DIR)
+    .filter((file) => file.endsWith(".sql"))
+    .sort();
+  const migrationSqlList = migrationFiles.map((file) =>
+    readFileSync(join(MIGRATIONS_DIR, file), "utf8")
+  );
   const scratchSchema = `flowfru_verify_${randomBytes(6).toString("hex")}`;
   const aliceId = randomUUID();
   const bobId = randomUUID();
@@ -98,7 +104,9 @@ export async function verifyPostgresMigration(
   try {
     const setupClient = await pool.connect();
     try {
-      // Bootstrap Supabase-compatible auth schema and roles only if missing (vanilla Postgres support)
+      // Bootstrap Supabase-compatible auth schema and roles only when missing (vanilla Postgres support).
+      // On hosted Supabase, auth schema/users/uid() already exist and are owned by supabase_admin,
+      // so attempting CREATE/GRANT on schema auth as postgres would fail with 42501.
       await setupClient.query(`
         DO $$
         BEGIN
@@ -111,32 +119,21 @@ export async function verifyPostgresMigration(
           IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
             CREATE ROLE service_role NOLOGIN NOINHERIT BYPASSRLS;
           END IF;
-        END
-        $$;
 
-        CREATE SCHEMA IF NOT EXISTS auth;
-        CREATE TABLE IF NOT EXISTS auth.users (
-          id UUID PRIMARY KEY,
-          email TEXT
-        );
-
-        DO $$
-        BEGIN
-          IF NOT EXISTS (
-            SELECT 1
-            FROM pg_proc p
-            JOIN pg_namespace n ON n.oid = p.pronamespace
-            WHERE n.nspname = 'auth' AND p.proname = 'uid'
-          ) THEN
+          IF NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'auth') THEN
+            CREATE SCHEMA auth;
+            CREATE TABLE auth.users (
+              id UUID PRIMARY KEY,
+              email TEXT
+            );
             CREATE FUNCTION auth.uid() RETURNS UUID AS $fn$
               SELECT NULLIF(current_setting('request.jwt.claim.sub', true), '')::uuid;
             $fn$ LANGUAGE sql STABLE;
+            GRANT USAGE ON SCHEMA auth TO anon, authenticated, service_role;
+            GRANT EXECUTE ON FUNCTION auth.uid() TO anon, authenticated, service_role;
           END IF;
         END
         $$;
-
-        GRANT USAGE ON SCHEMA auth TO anon, authenticated, service_role;
-        GRANT EXECUTE ON FUNCTION auth.uid() TO anon, authenticated, service_role;
       `);
 
       // Create isolated scratch schema and apply canonical migration twice (proves idempotency)
@@ -145,8 +142,12 @@ export async function verifyPostgresMigration(
         `GRANT USAGE ON SCHEMA "${scratchSchema}" TO anon, authenticated, service_role`
       );
       await setupClient.query(`SET search_path TO "${scratchSchema}", public`);
-      await setupClient.query(migrationSql);
-      await setupClient.query(migrationSql);
+      for (const sql of migrationSqlList) {
+        await setupClient.query(sql);
+      }
+      for (const sql of migrationSqlList) {
+        await setupClient.query(sql);
+      }
 
       // Verify exact 6 tables exist and RLS is enabled on each
       const tablesRes = await setupClient.query<{

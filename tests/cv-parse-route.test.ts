@@ -97,11 +97,27 @@ test("POST /api/cv/parse parses real PDF and DOCX fixtures and discards raw uplo
     fullName: string;
     city: string;
     skills: string[];
+    experienceEntries: Array<{ title: string; company: string; startDate: string; endDate: string; bullets: string[] }>;
+    educationEntries: Array<{ school: string; degree: string; field: string }>;
+    structuredContent: {
+      contact: { fullName: string };
+      experience: unknown[];
+      education: unknown[];
+    };
   };
   assert.equal(pdfParsed.fullName, "María José Núñez");
   assert.equal(pdfParsed.city, "Querétaro");
   assert.ok(pdfParsed.skills.includes("C++"));
   assert.ok(pdfParsed.skills.includes("Power BI"));
+  assert.equal(pdfParsed.experienceEntries.length, 1);
+  assert.equal(pdfParsed.experienceEntries[0].title, "Data Engineer");
+  assert.equal(pdfParsed.experienceEntries[0].company, "TechMX");
+  assert.equal(pdfParsed.experienceEntries[0].startDate, "2021");
+  assert.equal(pdfParsed.experienceEntries[0].endDate, "2025");
+  assert.equal(pdfParsed.experienceEntries[0].bullets.length, 1);
+  assert.equal(pdfParsed.educationEntries.length, 1);
+  assert.equal(pdfParsed.educationEntries[0].school, "Tecnológico de Monterrey");
+  assert.equal(pdfParsed.structuredContent.contact.fullName, "María José Núñez");
 
   const docxBuffer = readFileSync(join(FIXTURES_DIR, "sample-resume.docx"));
   const docxRes = await parseResumeUploadRequest(
@@ -117,11 +133,19 @@ test("POST /api/cv/parse parses real PDF and DOCX fixtures and discards raw uplo
     fullName: string;
     city: string;
     skills: string[];
+    experienceEntries: Array<{ title: string; company: string }>;
+    educationEntries: Array<{ school: string }>;
+    structuredContent: { experience: unknown[]; education: unknown[] };
   };
   assert.equal(docxParsed.fullName, "María José Núñez");
   assert.equal(docxParsed.city, "Querétaro");
   assert.ok(docxParsed.skills.includes("C#"));
   assert.ok(docxParsed.skills.includes(".NET"));
+  assert.equal(docxParsed.experienceEntries.length, 1);
+  assert.equal(docxParsed.experienceEntries[0].company, "TechMX");
+  assert.equal(docxParsed.educationEntries.length, 1);
+  assert.equal(docxParsed.educationEntries[0].school, "Tecnológico de Monterrey");
+  assert.equal(docxParsed.structuredContent.experience.length, 1);
 
   // No raw storage bucket calls (InMemorySupabaseClient has no storage property) and no stray DB writes
   assert.equal(store.tables.resume_profiles.length, 0);

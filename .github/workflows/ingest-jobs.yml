@@ -1,56 +1,66 @@
-name: Scheduled Job Ingest Pipeline
+name: Scheduled Job Ingest Pipeline (Direct 6h)
 
 on:
   schedule:
-    # Run every 8 hours (00:00, 08:00, 16:00 UTC)
-    - cron: "0 */8 * * *"
+    # Unlimited zero-cost direct sync every 6 hours (00:00, 06:00, 12:00, 18:00 UTC)
+    # Polls Layer 1 (open-jobs), Layer 2 (LATAM & remote feeds), and Layer 4 (expanded Company Watchlist).
+    - cron: "0 */6 * * *"
   workflow_dispatch:
     inputs:
       sector:
         description: "Optional sector filter (data, tech, or all)"
         required: false
         default: "all"
+      exclude_global_remote:
+        description: "Skip global middleman remote boards on this run"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ingest-jobs
+  group: ingest-jobs-direct
   cancel-in-progress: false
 
 jobs:
-  ingest-jobs:
+  ingest-jobs-direct:
     runs-on: ubuntu-latest
     steps:
-      - name: Trigger Ingest Pipeline sync
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Run zero-cost direct Ingest Pipeline sync
         env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           APP_URL: ${{ secrets.APP_URL }}
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
           SECTOR_INPUT: ${{ inputs.sector }}
+          EXCLUDE_GLOBAL_REMOTE: ${{ inputs.exclude_global_remote }}
         run: |
           set -euo pipefail
 
-          if [ -z "${APP_URL:-}" ]; then
-            echo "ERROR: APP_URL secret is not configured." >&2
-            exit 1
+          # Preferred path: direct service-role CLI sync (no serverless HTTP timeout)
+          if [ -n "${NEXT_PUBLIC_SUPABASE_URL:-}" ] && [ -n "${SUPABASE_SERVICE_ROLE_KEY:-}" ]; then
+            npm ci --no-audit --no-fund
+            ARGS=(--cadence direct)
+            if [ -n "${SECTOR_INPUT:-}" ] && [ "${SECTOR_INPUT}" != "all" ]; then
+              ARGS+=(--sector "${SECTOR_INPUT}")
+            fi
+            if [ "${EXCLUDE_GLOBAL_REMOTE:-false}" = "true" ]; then
+              ARGS+=(--exclude-global-remote)
+            fi
+            npx tsx scripts/sync-jobs.ts "${ARGS[@]}"
+            exit 0
           fi
 
-          if [ -z "${CRON_SECRET:-}" ]; then
-            echo "ERROR: CRON_SECRET secret is not configured." >&2
-            exit 1
-          fi
-
-          ENDPOINT="${APP_URL%/}/api/jobs/sync"
-          PAYLOAD='{"persist":true}'
-          if [ -n "${SECTOR_INPUT:-}" ] && [ "${SECTOR_INPUT}" != "all" ]; then
-            PAYLOAD="{\"persist\":true,\"sector\":\"${SECTOR_INPUT}\"}"
-          fi
-
-          echo "Calling POST ${ENDPOINT}"
-          curl --silent --show-error --fail-with-body \
-            --max-time 300 \
-            -X POST "${ENDPOINT}" \
-            -H "Authorization: Bearer ${CRON_SECRET}" \
-            -H "Content-Type: application/json" \
-            -d "${PAYLOAD}"
-          echo ""
+          # Fallback path: secret-authenticated POST /api/jobs/sync (shared script)
+          bash scripts/ci-trigger-sync.sh direct

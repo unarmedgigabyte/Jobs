@@ -1,4 +1,5 @@
 import type { ResumeProfile, JobPosting, MultidimensionalScoreBreakdown } from "@/lib/types";
+import { serializeStructuredResumeToMarkdown } from "@/lib/structured-resume";
 import { hasSkillToken, stripDiacritics } from "@/lib/skill-match";
 import { extractYearsOfExperience } from "@/lib/sectors";
 
@@ -767,9 +768,22 @@ export function computeMultidimensionalMatchScore(
   job: Partial<JobPosting>,
   options?: ScoringOptions
 ): MultidimensionalScoreBreakdown {
-  const resumeContent = profile.content || "";
+  const resumeContent =
+    profile.content?.trim()
+      ? profile.content
+      : profile.structuredContent
+        ? serializeStructuredResumeToMarkdown(profile.structuredContent)
+        : "";
   const targetRole = profile.targetRole || "";
-  const parsedSkillsList = Array.isArray(profile.parsedSkills) ? profile.parsedSkills : [];
+  const structuredSkills = Array.isArray(profile.structuredContent?.skills)
+    ? profile.structuredContent.skills
+    : [];
+  const parsedSkillsList = Array.from(
+    new Set([
+      ...(Array.isArray(profile.parsedSkills) ? profile.parsedSkills : []),
+      ...structuredSkills,
+    ])
+  );
   const parsedSkillsSet = new Set(parsedSkillsList.map((s) => s.trim().toLowerCase()));
 
   const jobTitle = job.title || "";

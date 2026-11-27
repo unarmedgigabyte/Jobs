@@ -24,8 +24,13 @@ const config: Config = {
         },
       },
       fontFamily: {
-        display: ["var(--font-fraunces)", "Georgia", "serif"],
-        sans: ["var(--font-public-sans)", "system-ui", "sans-serif"],
+        display: [
+          "var(--font-space-grotesk)",
+          "var(--font-plus-jakarta)",
+          "system-ui",
+          "sans-serif",
+        ],
+        sans: ["var(--font-plus-jakarta)", "system-ui", "sans-serif"],
       },
       boxShadow: {
         tactile: "0 1px 0 0 rgba(16, 24, 38, 0.06)",
