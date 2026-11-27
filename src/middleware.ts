@@ -27,6 +27,8 @@ export const config = {
     "/",
     "/login",
     "/signup",
+    "/jobs",
+    "/jobs/:path*",
     "/dashboard/:path*",
     "/cv-customizer/:path*",
     "/onboarding/:path*",

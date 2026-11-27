@@ -16,12 +16,19 @@ import {
   filterAndScoreDashboardJobs,
   type CandidateDashboardContext,
 } from "@/lib/dashboard-jobs";
+import { getExperienceTierOption } from "@/lib/landing-search";
+import { getGuestGatedHref } from "@/lib/redirect-next";
 
-interface JobBoardProps {
+export interface JobBoardProps {
   jobs: JobPosting[];
   profiles?: CloudResumeProfile[];
   activeProfile?: CloudResumeProfile | null;
   candidate?: CandidateDashboardContext | null;
+  isGuest?: boolean;
+  initialSearchQuery?: string;
+  initialLocationQuery?: string;
+  initialExperienceLevel?: string;
+  initialSelectedJobId?: string | null;
   onSelectActiveProfile?: (profileId: string) => void | Promise<void>;
   onProfilesUpdated?: (payload: ResumeProfilesPayload) => void;
   onSelectionChange?: (hasSelectedJob: boolean) => void;
@@ -32,14 +39,25 @@ export function JobBoard({
   profiles: propProfiles,
   activeProfile: propActiveProfile,
   candidate = null,
+  isGuest = false,
+  initialSearchQuery = "",
+  initialLocationQuery = "",
+  initialExperienceLevel = "",
+  initialSelectedJobId = null,
   onSelectActiveProfile,
   onProfilesUpdated,
   onSelectionChange,
 }: JobBoardProps) {
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(
+    initialSelectedJobId && jobs.some((job) => job.id === initialSelectedJobId)
+      ? initialSelectedJobId
+      : null
+  );
   const [activeSector, setActiveSector] = useState<string>("all");
   const [activeHub, setActiveHub] = useState<string>("all");
-  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [searchQuery, setSearchQuery] = useState<string>(initialSearchQuery);
+  const [locationQuery, setLocationQuery] = useState<string>(initialLocationQuery);
+  const [experienceLevel, setExperienceLevel] = useState<string>(initialExperienceLevel);
   const [filterItarOnly, setFilterItarOnly] = useState<boolean>(false);
   const [filterActiveOnly, setFilterActiveOnly] = useState<boolean>(false);
   const [localProfiles, setLocalProfiles] = useState<CloudResumeProfile[]>(propProfiles ?? []);
@@ -55,9 +73,9 @@ export function JobBoard({
       ? "All Sectors"
       : getSectorById(activeSector)?.name ?? activeSector;
 
-  // Fallback cloud fetch only when JobBoard is mounted without parent-managed profiles
+  // Fallback cloud fetch only when JobBoard is mounted authenticated without parent-managed profiles
   useEffect(() => {
-    if (propProfiles !== undefined) return;
+    if (isGuest || propProfiles !== undefined) return;
     let cancelled = false;
     fetchResumeProfiles()
       .then((payload) => {
@@ -71,7 +89,7 @@ export function JobBoard({
     return () => {
       cancelled = true;
     };
-  }, [propProfiles]);
+  }, [isGuest, propProfiles]);
 
   const profiles = propProfiles ?? localProfiles;
   const activeProfile =
@@ -102,17 +120,19 @@ export function JobBoard({
     setLocalActiveProfileId(payload.activeProfileId);
   };
 
-  // Compute live 4-axis Match Score & apply strict Sector, unified Hub, Citizenship/ITAR, and Apply Scope filters
+  // Compute live 4-axis Match Score & apply strict Sector, unified Hub, Location, Experience, Citizenship/ITAR, and Apply Scope filters
   const filteredJobs = useMemo(
     () =>
       filterAndScoreDashboardJobs(jobs, {
         activeSector,
         activeHub,
         searchQuery,
+        locationQuery,
+        experienceLevel,
         filterItarOnly,
         filterActiveOnly,
-        sortByMatch,
-        activeProfile,
+        sortByMatch: isGuest ? false : sortByMatch,
+        activeProfile: isGuest ? null : activeProfile,
         candidate,
       }),
     [
@@ -120,9 +140,12 @@ export function JobBoard({
       activeSector,
       activeHub,
       searchQuery,
+      locationQuery,
+      experienceLevel,
       filterItarOnly,
       filterActiveOnly,
       sortByMatch,
+      isGuest,
       activeProfile,
       candidate,
     ]
@@ -156,28 +179,46 @@ export function JobBoard({
       {/* Top Header & Mode Bar */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <h1 className="font-display text-2xl text-ink">Job Feed</h1>
+          <h1 className="font-display text-2xl font-bold tracking-tight text-ink">
+            Job Feed
+          </h1>
           <p className="text-xs text-slate mt-1">
-            Live Match Scores computed against your cloud Active Resume.
-            {activeProfile ? (
-              <span className="ml-1 font-medium text-sky-deep">
-                Scoring against: <strong>{activeProfile.name}</strong>
-              </span>
+            {isGuest ? (
+              <>
+                Browsing live Job Postings in{" "}
+                <span className="font-semibold text-sky-deep">Guest Preview</span>.{" "}
+                <Link
+                  href="/signup?next=%2Fdashboard"
+                  className="text-sky-deep underline"
+                >
+                  Sign up free
+                </Link>{" "}
+                for personalized Match Scores &amp; AI tailoring.
+              </>
             ) : (
-              <span className="ml-1 text-slate">
-                No Active Resume yet —{" "}
-                <Link href="/cv-customizer" className="text-sky-deep underline">
-                  create one
-                </Link>
-                .
-              </span>
+              <>
+                Live Match Scores computed against your cloud Active Resume.
+                {activeProfile ? (
+                  <span className="ml-1 font-medium text-sky-deep">
+                    Scoring against: <strong>{activeProfile.name}</strong>
+                  </span>
+                ) : (
+                  <span className="ml-1 text-slate">
+                    No Active Resume yet —{" "}
+                    <Link href="/cv-customizer" className="text-sky-deep underline">
+                      create one
+                    </Link>
+                    .
+                  </span>
+                )}
+              </>
             )}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <Link
-            href="/cv-customizer"
+            href={getGuestGatedHref("/cv-customizer", isGuest, "signup")}
             className="rounded-full border border-line bg-white px-3.5 py-1.5 text-xs font-semibold text-slate shadow-2xs transition-colors hover:bg-surface hover:text-ink flex items-center gap-1.5"
           >
             Resume Profiles
@@ -185,21 +226,37 @@ export function JobBoard({
 
           <div className="flex items-center gap-1 rounded-full bg-white p-1 shadow-sm shadow-ink/5 border border-line">
             <button
+              type="button"
               onClick={() => setSortByMatch(false)}
               className={`rounded-full px-4 py-1.5 text-xs font-semibold transition-all ${
-                !sortByMatch ? "bg-sky-soft text-sky-deep" : "text-slate hover:text-ink"
+                !sortByMatch || isGuest
+                  ? "bg-sky-soft text-sky-deep"
+                  : "text-slate hover:text-ink"
               }`}
             >
               Most recent
             </button>
-            <button
-              onClick={() => setSortByMatch(true)}
-              className={`rounded-full px-4 py-1.5 text-xs font-semibold transition-all ${
-                sortByMatch ? "bg-sky-soft text-sky-deep" : "text-slate hover:text-ink"
-              }`}
-            >
-              Best Match Score
-            </button>
+            {isGuest ? (
+              <Link
+                href="/signup?next=%2Fdashboard"
+                className="rounded-full px-4 py-1.5 text-xs font-semibold text-slate transition-all hover:text-sky-deep"
+                title="Sign up to sort by Match Score"
+              >
+                Best Match Score
+              </Link>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setSortByMatch(true)}
+                className={`rounded-full px-4 py-1.5 text-xs font-semibold transition-all ${
+                  sortByMatch
+                    ? "bg-sky-soft text-sky-deep"
+                    : "text-slate hover:text-ink"
+                }`}
+              >
+                Best Match Score
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -253,7 +310,10 @@ export function JobBoard({
             className="rounded-full border border-line bg-white px-4 py-1.5 text-xs text-ink placeholder:text-slate/60 focus:border-sky-deep focus:outline-none w-full sm:w-64"
           />
 
-          <Link href="/dashboard/add-job" className="text-xs font-medium text-sky-deep underline">
+          <Link
+            href={getGuestGatedHref("/dashboard/add-job", isGuest, "signup")}
+            className="text-xs font-medium text-sky-deep underline"
+          >
             + Add a job manually
           </Link>
 
@@ -279,6 +339,39 @@ export function JobBoard({
         </div>
       </div>
 
+      {/* Active pre-applied landing filter chips */}
+      {(locationQuery || experienceLevel) && (
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="font-medium text-slate">Active filters:</span>
+          {locationQuery && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-deep/20 bg-sky-soft/70 px-3 py-1 font-medium text-sky-deep">
+              Location: {locationQuery}
+              <button
+                type="button"
+                onClick={() => setLocationQuery("")}
+                aria-label="Clear location filter"
+                className="ml-0.5 rounded-full px-1 hover:bg-sky-deep/15"
+              >
+                ×
+              </button>
+            </span>
+          )}
+          {experienceLevel && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-deep/20 bg-sky-soft/70 px-3 py-1 font-medium text-sky-deep">
+              Experience: {getExperienceTierOption(experienceLevel).label}
+              <button
+                type="button"
+                onClick={() => setExperienceLevel("")}
+                aria-label="Clear experience filter"
+                className="ml-0.5 rounded-full px-1 hover:bg-sky-deep/15"
+              >
+                ×
+              </button>
+            </span>
+          )}
+        </div>
+      )}
+
       {/* Main Content Area */}
       {selected ? (
         <JobBoardDetail
@@ -287,6 +380,7 @@ export function JobBoard({
           profiles={profiles}
           activeProfile={activeProfile}
           candidate={candidate}
+          isGuest={isGuest}
           onSelectActiveProfile={handleSelectActiveProfile}
           onProfilesUpdated={handleProfilesUpdated}
         />
@@ -305,7 +399,12 @@ export function JobBoard({
             {activeSectorLabel}
           </div>
           {filteredJobs.map((job) => (
-            <JobBoardCard key={job.id} job={job} onSelect={() => selectJob(job.id)} />
+            <JobBoardCard
+              key={job.id}
+              job={job}
+              isGuest={isGuest}
+              onSelect={() => selectJob(job.id)}
+            />
           ))}
         </div>
       )}

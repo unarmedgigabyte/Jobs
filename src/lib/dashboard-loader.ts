@@ -17,6 +17,7 @@ export interface DashboardPageData {
   profiles: CloudResumeProfile[];
   activeProfileId: string | null;
   candidate: CandidateDashboardContext;
+  isGuest: boolean;
 }
 
 type ProfileDashboardRow = Pick<
@@ -103,10 +104,18 @@ export async function loadDashboardData(
   const jobs = (jobsRes.data ?? []).map(mapJobPostingRow);
   const user = authRes.data.user;
 
+  const isGuest = !user;
+
   let fullName: string | null = null;
   let profiles: CloudResumeProfile[] = [];
   let activeProfileId: string | null = null;
-  let candidate: CandidateDashboardContext = { ...DEFAULT_CANDIDATE_DASHBOARD_CONTEXT };
+  let candidate: CandidateDashboardContext = isGuest
+    ? {
+        ...DEFAULT_CANDIDATE_DASHBOARD_CONTEXT,
+        applyScope: "worldwide",
+        applyCountries: [],
+      }
+    : { ...DEFAULT_CANDIDATE_DASHBOARD_CONTEXT };
 
   if (user) {
     try {
@@ -162,5 +171,6 @@ export async function loadDashboardData(
     profiles,
     activeProfileId,
     candidate,
+    isGuest,
   };
 }
