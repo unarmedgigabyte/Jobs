@@ -11,6 +11,11 @@ import {
   evaluateCandidateJobEligibility,
   type ScoringOptions,
 } from "@/lib/scoring";
+import {
+  matchesExperienceTier,
+  matchesLocationQuery,
+  normalizeExperienceTier,
+} from "@/lib/landing-search";
 
 export interface CandidateDashboardContext {
   primaryCitizenship: string | null;
@@ -32,6 +37,8 @@ export interface DashboardFilterOptions {
   activeSector?: string;
   activeHub?: string;
   searchQuery?: string;
+  locationQuery?: string;
+  experienceLevel?: string;
   filterItarOnly?: boolean;
   filterActiveOnly?: boolean;
   sortByMatch?: boolean;
@@ -95,6 +102,8 @@ export function filterAndScoreDashboardJobs(
   const activeHub =
     activeHubRaw === "all" ? "all" : normalizeHubId(activeHubRaw) ?? activeHubRaw.toLowerCase();
   const searchQuery = (options.searchQuery ?? "").trim().toLowerCase();
+  const locationQuery = (options.locationQuery ?? "").trim();
+  const experienceTier = normalizeExperienceTier(options.experienceLevel);
   const filterItarOnly = Boolean(options.filterItarOnly);
   const filterActiveOnly = Boolean(options.filterActiveOnly);
   const sortByMatch = Boolean(options.sortByMatch);
@@ -165,6 +174,16 @@ export function filterAndScoreDashboardJobs(
       if (!matchesQuery) {
         continue;
       }
+    }
+
+    // 7b. Location query filter (from landing search or unified location filter)
+    if (locationQuery && !matchesLocationQuery(job, locationQuery)) {
+      continue;
+    }
+
+    // 7c. Experience tier filter (from landing search or experience dropdown)
+    if (experienceTier && !matchesExperienceTier(job, experienceTier)) {
+      continue;
     }
 
     // 8. Compute dynamic 4-axis Match Score purely from Active Resume + Job Posting + Citizenship

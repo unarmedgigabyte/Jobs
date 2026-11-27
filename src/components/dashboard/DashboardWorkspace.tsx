@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import type { CloudResumeProfile, JobPosting } from "@/lib/types";
 import {
   RESUME_PROFILES_CHANGED_EVENT,
@@ -14,12 +15,17 @@ import {
 import { JobBoard } from "./JobBoard";
 import { CvPanel } from "./CvPanel";
 
-interface DashboardWorkspaceProps {
+export interface DashboardWorkspaceProps {
   jobs: JobPosting[];
   fullName: string | null;
   initialProfiles: CloudResumeProfile[];
   initialActiveProfileId: string | null;
   candidate?: CandidateDashboardContext;
+  isGuest?: boolean;
+  initialRole?: string;
+  initialLocation?: string;
+  initialExperience?: string;
+  initialJobId?: string | null;
 }
 
 export function DashboardWorkspace({
@@ -28,6 +34,11 @@ export function DashboardWorkspace({
   initialProfiles,
   initialActiveProfileId,
   candidate = DEFAULT_CANDIDATE_DASHBOARD_CONTEXT,
+  isGuest = false,
+  initialRole = "",
+  initialLocation = "",
+  initialExperience = "",
+  initialJobId = null,
 }: DashboardWorkspaceProps) {
   const [profiles, setProfiles] = useState<CloudResumeProfile[]>(initialProfiles);
   const [activeProfileId, setActiveProfileId] = useState<string | null>(
@@ -38,9 +49,12 @@ export function DashboardWorkspace({
   );
   const [isSwitchingResume, setIsSwitchingResume] = useState(false);
   const [switchError, setSwitchError] = useState<string | null>(null);
-  const [isSplitScreenOpen, setIsSplitScreenOpen] = useState(false);
+  const [isSplitScreenOpen, setIsSplitScreenOpen] = useState(
+    Boolean(initialJobId && jobs.some((job) => job.id === initialJobId))
+  );
 
   useEffect(() => {
+    if (isGuest) return;
     const handleExternalChange = (event: Event) => {
       const detail = (event as CustomEvent<ResumeProfilesPayload>).detail;
       if (!detail || !Array.isArray(detail.profiles)) return;
@@ -50,39 +64,49 @@ export function DashboardWorkspace({
 
     window.addEventListener(RESUME_PROFILES_CHANGED_EVENT, handleExternalChange);
     return () => {
-      window.removeEventListener(RESUME_PROFILES_CHANGED_EVENT, handleExternalChange);
+      window.removeEventListener(
+        RESUME_PROFILES_CHANGED_EVENT,
+        handleExternalChange
+      );
     };
-  }, []);
+  }, [isGuest]);
 
-  const activeProfile =
-    profiles.find((profile) => profile.id === activeProfileId) ??
-    profiles.find((profile) => profile.isActive) ??
-    profiles[0] ??
-    null;
+  const activeProfile = isGuest
+    ? null
+    : profiles.find((profile) => profile.id === activeProfileId) ??
+      profiles.find((profile) => profile.isActive) ??
+      profiles[0] ??
+      null;
 
-  const handleSelectActiveProfile = useCallback(async (profileId: string) => {
-    if (!profileId) return;
-    setIsSwitchingResume(true);
-    setSwitchError(null);
-    // Optimistically reflect selection for immediate Match Score recalculation
-    setActiveProfileId(profileId);
-    try {
-      const payload = await setActiveCloudResumeProfile(profileId);
+  const handleSelectActiveProfile = useCallback(
+    async (profileId: string) => {
+      if (isGuest || !profileId) return;
+      setIsSwitchingResume(true);
+      setSwitchError(null);
+      // Optimistically reflect selection for immediate Match Score recalculation
+      setActiveProfileId(profileId);
+      try {
+        const payload = await setActiveCloudResumeProfile(profileId);
+        setProfiles(payload.profiles);
+        setActiveProfileId(payload.activeProfileId);
+      } catch (err) {
+        setSwitchError(
+          err instanceof Error ? err.message : "Failed to switch Active Resume."
+        );
+      } finally {
+        setIsSwitchingResume(false);
+      }
+    },
+    [isGuest]
+  );
+
+  const handleProfilesUpdated = useCallback(
+    (payload: ResumeProfilesPayload) => {
       setProfiles(payload.profiles);
       setActiveProfileId(payload.activeProfileId);
-    } catch (err) {
-      setSwitchError(
-        err instanceof Error ? err.message : "Failed to switch Active Resume."
-      );
-    } finally {
-      setIsSwitchingResume(false);
-    }
-  }, []);
-
-  const handleProfilesUpdated = useCallback((payload: ResumeProfilesPayload) => {
-    setProfiles(payload.profiles);
-    setActiveProfileId(payload.activeProfileId);
-  }, []);
+    },
+    []
+  );
 
   return (
     <div
@@ -97,20 +121,56 @@ export function DashboardWorkspace({
         profiles={profiles}
         activeProfile={activeProfile}
         candidate={candidate}
+        isGuest={isGuest}
+        initialSearchQuery={initialRole}
+        initialLocationQuery={initialLocation}
+        initialExperienceLevel={initialExperience}
+        initialSelectedJobId={initialJobId}
         onSelectActiveProfile={handleSelectActiveProfile}
         onProfilesUpdated={handleProfilesUpdated}
         onSelectionChange={setIsSplitScreenOpen}
       />
-      {!isSplitScreenOpen && (
-        <CvPanel
-          fullName={fullName}
-          profiles={profiles}
-          activeProfile={activeProfile}
-          isSwitching={isSwitchingResume}
-          switchError={switchError}
-          onSelectActiveProfile={handleSelectActiveProfile}
-        />
-      )}
+      {!isSplitScreenOpen &&
+        (isGuest ? (
+          <aside className="flex h-full flex-col gap-4">
+            <div className="rounded-2xl border border-sky-deep/15 bg-white p-6 shadow-md shadow-ink/5">
+              <span className="inline-flex rounded-full bg-sky-soft px-2.5 py-0.5 text-[11px] font-semibold text-sky-deep">
+                Guest Preview
+              </span>
+              <h2 className="mt-3 font-display text-lg font-bold text-ink">
+                Unlock your full workspace
+              </h2>
+              <p className="mt-2 text-sm leading-relaxed text-slate">
+                Browse roles, filter by location or experience, and open direct
+                employer postings freely. Create an account to score roles
+                against your CV and tailor resumes with your own BYOK Key.
+              </p>
+              <div className="mt-5 flex flex-col gap-2">
+                <Link
+                  href="/signup?next=%2Fdashboard"
+                  className="w-full rounded-full bg-sky-deep px-4 py-2.5 text-center text-sm font-semibold text-white transition-colors hover:bg-sky"
+                >
+                  Sign up free
+                </Link>
+                <Link
+                  href="/login?next=%2Fdashboard"
+                  className="w-full rounded-full border border-line bg-white px-4 py-2 text-center text-sm font-medium text-ink transition-colors hover:bg-surface-raised"
+                >
+                  Already have an account? Sign in
+                </Link>
+              </div>
+            </div>
+          </aside>
+        ) : (
+          <CvPanel
+            fullName={fullName}
+            profiles={profiles}
+            activeProfile={activeProfile}
+            isSwitching={isSwitchingResume}
+            switchError={switchError}
+            onSelectActiveProfile={handleSelectActiveProfile}
+          />
+        ))}
     </div>
   );
 }

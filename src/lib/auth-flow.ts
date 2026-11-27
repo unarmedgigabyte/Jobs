@@ -158,6 +158,8 @@ export async function executeGoogleOAuth(
     process.env.NEXT_PUBLIC_APP_URL ||
     "http://localhost:3000";
   const safeNext = sanitizeNextPath(String(formData?.get("next") ?? ""));
+  const sourcePath: "/login" | "/signup" =
+    String(formData?.get("source") ?? "").trim() === "signup" ? "/signup" : "/login";
   const callbackUrl = new URL("/auth/callback", origin);
   if (safeNext) callbackUrl.searchParams.set("next", safeNext);
 
@@ -169,7 +171,7 @@ export async function executeGoogleOAuth(
   if (error || !data.url) {
     return {
       redirectTo: buildAuthErrorRedirect(
-        "/login",
+        sourcePath,
         error?.message || "oauth_failed",
         safeNext
       ),
@@ -231,6 +233,18 @@ export async function executeOAuthCallback(
 ): Promise<{ redirectTo: string }> {
   const code = searchParams.get("code");
   const safeNext = sanitizeNextPath(searchParams.get("next"));
+  const providerError = searchParams.get("error")?.trim();
+  const providerErrorDescription = searchParams.get("error_description")?.trim();
+
+  if (providerError) {
+    return {
+      redirectTo: buildAuthErrorRedirect(
+        "/login",
+        providerErrorDescription || providerError,
+        safeNext
+      ),
+    };
+  }
 
   if (!code) {
     return {
@@ -305,7 +319,7 @@ export function resolveUserInitial(input: {
 
 export async function loadCurrentUserInitial(
   supabaseClient?: AuthFlowSupabaseClient
-): Promise<{ initial: string; displayName: string | null }> {
+): Promise<{ initial: string; displayName: string | null; isAuthenticated: boolean }> {
   const supabase =
     supabaseClient ?? ((await createClient()) as unknown as AuthFlowSupabaseClient);
   const {
@@ -313,7 +327,7 @@ export async function loadCurrentUserInitial(
   } = await supabase.auth.getUser();
 
   if (!user) {
-    return { initial: "?", displayName: null };
+    return { initial: "?", displayName: null, isAuthenticated: false };
   }
 
   const { data: profile } = await supabase
@@ -329,11 +343,14 @@ export async function loadCurrentUserInitial(
         ? user.user_metadata.name
         : null;
 
-  return resolveUserInitial({
-    profileFullName: profile?.full_name ?? null,
-    metadataFullName,
-    email: user.email ?? null,
-  });
+  return {
+    ...resolveUserInitial({
+      profileFullName: profile?.full_name ?? null,
+      metadataFullName,
+      email: user.email ?? null,
+    }),
+    isAuthenticated: true,
+  };
 }
 
 export async function handleAuthCallback(

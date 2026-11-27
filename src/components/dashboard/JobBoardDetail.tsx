@@ -25,15 +25,17 @@ import { computeMultidimensionalMatchScore } from "@/lib/scoring";
 import { sanitizeJobDescription } from "@/lib/job-description";
 import { getHubName, getSectorById } from "@/lib/sectors";
 import type { CandidateDashboardContext } from "@/lib/dashboard-jobs";
+import { buildJobTailorPath, buildGuestAuthHref } from "@/lib/redirect-next";
 
 const INLINE_AUTOSAVE_DELAY_MS = 600;
 
-interface JobBoardDetailProps {
+export interface JobBoardDetailProps {
   job: JobPosting;
   onBack: () => void;
   profiles?: CloudResumeProfile[];
   activeProfile?: CloudResumeProfile | null;
   candidate?: CandidateDashboardContext | null;
+  isGuest?: boolean;
   onSelectActiveProfile?: (profileId: string) => void | Promise<void>;
   onProfilesUpdated?: (payload: ResumeProfilesPayload) => void;
 }
@@ -44,6 +46,7 @@ export function JobBoardDetail({
   profiles: propProfiles,
   activeProfile: propActiveProfile,
   candidate = null,
+  isGuest = false,
   onSelectActiveProfile,
   onProfilesUpdated,
 }: JobBoardDetailProps) {
@@ -65,7 +68,7 @@ export function JobBoardDetail({
   const pendingSaveRef = useRef<{ id: string; content: string } | null>(null);
 
   useEffect(() => {
-    if (propProfiles !== undefined) return;
+    if (isGuest || propProfiles !== undefined) return;
     let cancelled = false;
     fetchResumeProfiles()
       .then((payload) => {
@@ -79,7 +82,7 @@ export function JobBoardDetail({
     return () => {
       cancelled = true;
     };
-  }, [job.id, propProfiles]);
+  }, [isGuest, job.id, propProfiles]);
 
   const flushInlineSave = useCallback(async () => {
     if (saveTimerRef.current) {
@@ -284,7 +287,7 @@ export function JobBoardDetail({
                 via {job.source} · posted {job.postedAt}
               </p>
             </div>
-            <MatchDial score={displayScore} />
+            {!isGuest && <MatchDial score={displayScore} />}
           </div>
           <div className="mt-8 border-t border-line pt-6">
             <h3 className="text-xs font-medium uppercase tracking-wide text-slate">
@@ -296,7 +299,70 @@ export function JobBoardDetail({
           </div>
         </section>
         <section className="min-w-0 space-y-6 overflow-y-auto p-6 md:p-8">
-          {tailorSuccess && (
+          {isGuest ? (
+            <div className="space-y-6">
+              <div className="rounded-2xl border border-sky-deep/15 bg-gradient-to-br from-sky-soft/40 to-white p-6 space-y-4">
+                <span className="inline-flex rounded-full bg-sky-soft px-2.5 py-0.5 text-[11px] font-semibold text-sky-deep">
+                  Guest Preview
+                </span>
+                <h3 className="font-display text-xl font-bold text-ink">
+                  Customize your resume for {job.company}
+                </h3>
+                <p className="text-sm leading-relaxed text-slate">
+                  Create a free FlowFRU account to compute your live 4-axis Match
+                  Score for this role, tick missing keywords, and tailor your CV
+                  with your own BYOK Key.
+                </p>
+                <div className="flex flex-wrap items-center gap-3 pt-1">
+                  <Link
+                    href={buildGuestAuthHref(buildJobTailorPath(job.id), "signup")}
+                    className="rounded-full bg-sky-deep px-6 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-sky"
+                  >
+                    Customize Your Resume
+                  </Link>
+                  <Link
+                    href={buildGuestAuthHref(buildJobTailorPath(job.id), "login")}
+                    className="rounded-full border border-line bg-white px-5 py-3 text-sm font-semibold text-ink transition-colors hover:bg-surface-raised"
+                  >
+                    Sign in
+                  </Link>
+                </div>
+              </div>
+
+              {(matchedSkills.length > 0 || missingSkills.length > 0) && (
+                <div className="space-y-2">
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-slate">
+                    Key Skills Mentioned
+                  </h4>
+                  <div className="flex flex-wrap gap-2">
+                    {[...matchedSkills, ...missingSkills].map((skill) => (
+                      <span
+                        key={skill}
+                        className="rounded-full bg-sky-soft/70 px-2.5 py-1 text-xs font-medium text-sky-deep"
+                      >
+                        {skill}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {job.url && (
+                <div className="border-t border-line pt-5">
+                  <a
+                    href={job.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-full border border-line bg-white px-5 py-2.5 text-sm font-semibold text-ink transition-colors hover:border-sky-deep/30 hover:bg-surface-raised"
+                  >
+                    Apply on employer site ↗
+                  </a>
+                </div>
+              )}
+            </div>
+          ) : (
+            <>
+              {tailorSuccess && (
             <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-xs font-medium text-emerald-800 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <span>✓</span>
@@ -564,19 +630,23 @@ export function JobBoardDetail({
               />
             )}
           </div>
+            </>
+          )}
         </section>
       </motion.div>
 
-      <TailoringSessionModal
-        isOpen={isModalOpen}
-        onClose={() => setIsModalOpen(false)}
-        job={job}
-        profiles={profiles}
-        initialProfileId={selectedProfileId}
-        onProfileSaved={(saved) => {
-          void handleProfileSaved(saved);
-        }}
-      />
+      {!isGuest && (
+        <TailoringSessionModal
+          isOpen={isModalOpen}
+          onClose={() => setIsModalOpen(false)}
+          job={job}
+          profiles={profiles}
+          initialProfileId={selectedProfileId}
+          onProfileSaved={(saved) => {
+            void handleProfileSaved(saved);
+          }}
+        />
+      )}
     </>
   );
 }

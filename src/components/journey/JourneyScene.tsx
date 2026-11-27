@@ -23,15 +23,13 @@ export function JourneyScene() {
     <div className="relative min-h-screen">
       <SkyBackground />
 
-      {/* Deliberately minimal — wordmark and sign-in only, not a full nav. */}
-      <div className="fixed left-4 top-4 z-30 md:left-8 md:top-6">
-        <Link href="/" className="font-display text-lg text-white drop-shadow">
+      {/* Minimal floating brand wordmark — Sign in & Sign up live in the bottom glass dock. */}
+      <div className="fixed left-5 top-5 z-30 md:left-9 md:top-7">
+        <Link
+          href="/"
+          className="font-display text-2xl font-bold tracking-tight text-white drop-shadow-[0_2px_12px_rgba(11,17,48,0.28)] transition-opacity hover:opacity-90 md:text-3xl"
+        >
           FlowFRU
-        </Link>
-      </div>
-      <div className="fixed right-4 top-4 z-30 md:right-8 md:top-6">
-        <Link href="/login" className="text-sm font-medium text-white drop-shadow hover:opacity-80">
-          Sign in
         </Link>
       </div>
 
@@ -109,10 +107,10 @@ export function JourneyScene() {
       </section>
 
       {/* ---- Bottom of the document = start of the journey ---- */}
-      <section className="relative flex min-h-[65vh] flex-col justify-end px-6 pb-32 md:px-16">
+      <section className="relative flex min-h-[65vh] flex-col justify-end px-6 pb-40 md:px-16 md:pb-36">
         <MountainBase />
         <div ref={heroTextRef} className="relative z-10 max-w-xl">
-          <h1 className="font-display text-5xl leading-tight text-white md:text-7xl">
+          <h1 className="font-display text-5xl font-bold leading-tight tracking-tight text-white md:text-7xl">
             Job hunting is exhausting.
             <br />
             FlowFRU carries the weight.
