@@ -27,10 +27,10 @@ export default async function CvCustomizerPage({
   ]);
 
   return (
-    <>
+    <div className="space-y-6">
       <PageHeader
-        title="Resume Profiles &amp; Editor"
-        description="Manage up to 5 cloud Resume Profiles, inline-edit on the paper canvas, select your Active Resume, and export ATS Vector PDFs."
+        title="CV"
+        description="Manage up to 5 structured Resume Profiles, set your Active Resume for Match Scores, sync career history to your Candidate Profile, and export ATS Vector PDFs."
       />
       <ResumeProfileManager
         initialProfiles={resumeLibrary.profiles}
@@ -40,6 +40,6 @@ export default async function CvCustomizerPage({
         targetJob={targetJob ?? undefined}
         jobTitle={targetJob?.title || (jobId ? "Target Role" : undefined)}
       />
-    </>
+    </div>
   );
 }
