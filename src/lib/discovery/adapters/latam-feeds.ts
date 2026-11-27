@@ -32,6 +32,8 @@ export class GetOnBoardAdapter extends FeedAdapter {
   readonly id = "getonboard";
   readonly name = "Get on Board";
   readonly layer = 2 as const;
+  readonly cadence = "direct" as const;
+  readonly sourceKind = "latam_feed" as const;
 
   protected requests(): FeedRequest[] {
     return ["programming", "data-science-analytics"].map((category) => ({
@@ -66,6 +68,8 @@ export class TorreAdapter extends FeedAdapter {
   readonly id = "torre";
   readonly name = "Torre";
   readonly layer = 2 as const;
+  readonly cadence = "direct" as const;
+  readonly sourceKind = "latam_feed" as const;
 
   protected requests(): FeedRequest[] {
     return ["Mexico", "Latin America"].map((term) => ({
@@ -98,6 +102,8 @@ export class RemoteOkAdapter extends FeedAdapter {
   readonly id = "remoteok";
   readonly name = "RemoteOK";
   readonly layer = 2 as const;
+  readonly cadence = "direct" as const;
+  readonly sourceKind = "global_remote_board" as const;
 
   protected requests(): FeedRequest[] {
     return [
@@ -129,6 +135,8 @@ export class RemotiveAdapter extends FeedAdapter {
   readonly id = "remotive";
   readonly name = "Remotive";
   readonly layer = 2 as const;
+  readonly cadence = "direct" as const;
+  readonly sourceKind = "global_remote_board" as const;
 
   protected requests(): FeedRequest[] {
     return ["software-dev", "data"].map((category) => ({
@@ -157,6 +165,8 @@ export class HimalayasAdapter extends FeedAdapter {
   readonly id = "himalayas";
   readonly name = "Himalayas";
   readonly layer = 2 as const;
+  readonly cadence = "direct" as const;
+  readonly sourceKind = "global_remote_board" as const;
 
   protected requests(): FeedRequest[] {
     return [
@@ -188,6 +198,8 @@ export class JobicyAdapter extends FeedAdapter {
   readonly id = "jobicy";
   readonly name = "Jobicy";
   readonly layer = 2 as const;
+  readonly cadence = "direct" as const;
+  readonly sourceKind = "global_remote_board" as const;
 
   protected requests(): FeedRequest[] {
     return [
@@ -229,6 +241,8 @@ export class WeWorkRemotelyAdapter extends FeedAdapter {
   readonly id = "weworkremotely";
   readonly name = "We Work Remotely";
   readonly layer = 2 as const;
+  readonly cadence = "direct" as const;
+  readonly sourceKind = "global_remote_board" as const;
 
   protected requests(): FeedRequest[] {
     return ["remote-programming-jobs", "remote-full-stack-programming-jobs"].map((category) => ({
