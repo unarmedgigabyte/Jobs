@@ -11,6 +11,7 @@ import {
   evaluateCandidateJobEligibility,
   type ScoringOptions,
 } from "@/lib/scoring";
+import { isGlobalMiddlemanRemoteJob } from "@/lib/discovery/source-classification";
 
 export interface CandidateDashboardContext {
   primaryCitizenship: string | null;
@@ -35,6 +36,8 @@ export interface DashboardFilterOptions {
   filterItarOnly?: boolean;
   filterActiveOnly?: boolean;
   sortByMatch?: boolean;
+  /** When true, includes global middleman remote boards (e.g. when Location is set to Worldwide). */
+  includeGlobalRemoteBoards?: boolean;
   activeProfile?: CloudResumeProfile | null;
   candidate?: CandidateDashboardContext | null;
   referenceDate?: Date;
@@ -48,8 +51,15 @@ export function resolveJobHubId(job: Partial<JobPosting>): CanonicalMexicoHubId 
 
 export function matchesCandidateApplyScope(
   job: Partial<JobPosting>,
-  candidate?: CandidateDashboardContext | null
+  candidate?: CandidateDashboardContext | null,
+  options?: { includeGlobalRemoteBoards?: boolean }
 ): boolean {
+  const includeGlobal =
+    options?.includeGlobalRemoteBoards ?? candidate?.applyScope === "worldwide";
+  if (!includeGlobal && isGlobalMiddlemanRemoteJob(job)) {
+    return false;
+  }
+
   if (!candidate || candidate.applyScope === "worldwide") {
     return true;
   }
@@ -125,8 +135,12 @@ export function filterAndScoreDashboardJobs(
       continue;
     }
 
-    // 3. Apply Scope / apply_countries filtering
-    if (!matchesCandidateApplyScope(job, candidate)) {
+    // 3. Apply Scope / apply_countries filtering (excludes global middleman remote boards unless Worldwide)
+    if (
+      !matchesCandidateApplyScope(job, candidate, {
+        includeGlobalRemoteBoards: options.includeGlobalRemoteBoards,
+      })
+    ) {
       continue;
     }
 

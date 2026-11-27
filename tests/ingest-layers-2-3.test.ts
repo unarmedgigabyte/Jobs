@@ -351,5 +351,5 @@ test("cross-layer dedupe: same canonical URL appears once within an adapter", as
 test("default registry exposes Layer 2 adapters; Layer 3 filtered out when unconfigured", () => {
   assert.equal(defaultRegistry.filter({ layer: 2, enabledOnly: true }).length, 7);
   const ids3 = defaultRegistry.getByLayer(3).map((a) => a.id).sort();
-  assert.deepEqual(ids3, ["adzuna-mx", "google-jobs-mx", "jooble-mx"]);
+  assert.deepEqual(ids3, ["adzuna-mx", "fantastic-jobs-mx", "google-jobs-mx", "jooble-mx"]);
 });
