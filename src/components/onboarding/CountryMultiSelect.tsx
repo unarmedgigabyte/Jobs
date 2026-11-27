@@ -1,21 +1,33 @@
 "use client";
 
 import { useState, useRef, useEffect } from "react";
-import { ISO_COUNTRIES, getCountryByCode } from "@/lib/countries";
+import { getCountryByCode, searchCountries } from "@/lib/countries";
+import { CountryFlag } from "@/components/geo/CountryFlag";
 import { LABEL } from "@/lib/field-styles";
 
-interface CountryMultiSelectProps {
+export interface CountryMultiSelectProps {
   name?: string;
   label?: string;
+  value?: string[];
   initialCountries?: string[];
+  placeholder?: string;
+  className?: string;
+  onChange?: (codes: string[]) => void;
 }
 
 export function CountryMultiSelect({
   name = "applyCountries",
   label = "Target application countries",
+  value,
   initialCountries = ["MX"],
+  placeholder = "Search any country to add (e.g. Mexico, Spain, Canada)...",
+  className = "",
+  onChange,
 }: CountryMultiSelectProps) {
-  const [selectedCodes, setSelectedCodes] = useState<string[]>(initialCountries);
+  const isControlled = value !== undefined;
+  const [internalCodes, setInternalCodes] = useState<string[]>(initialCountries);
+  const selectedCodes = isControlled ? value : internalCodes;
+
   const [query, setQuery] = useState("");
   const [isOpen, setIsOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -31,35 +43,33 @@ export function CountryMultiSelect({
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
+  const updateCodes = (next: string[]) => {
+    if (!isControlled) {
+      setInternalCodes(next);
+    }
+    onChange?.(next);
+  };
+
   const addCountry = (code: string) => {
     if (!selectedCodes.includes(code)) {
-      setSelectedCodes([...selectedCodes, code]);
+      updateCodes([...selectedCodes, code]);
     }
     setQuery("");
     inputRef.current?.focus();
   };
 
   const removeCountry = (code: string) => {
-    setSelectedCodes(selectedCodes.filter((c) => c !== code));
+    updateCodes(selectedCodes.filter((c) => c !== code));
   };
 
-  const filtered = query.trim()
-    ? ISO_COUNTRIES.filter(
-        (c) =>
-          !selectedCodes.includes(c.code) &&
-          (c.name.toLowerCase().includes(query.toLowerCase()) ||
-            c.code.toLowerCase().startsWith(query.toLowerCase()))
-      )
-    : ISO_COUNTRIES.filter((c) => !selectedCodes.includes(c.code));
+  const filtered = searchCountries(query).filter((c) => !selectedCodes.includes(c.code));
 
   return (
-    <div ref={containerRef} className="space-y-2">
-      <label className={LABEL}>{label}</label>
+    <div ref={containerRef} className={`space-y-2 ${className}`}>
+      {label && <label className={LABEL}>{label}</label>}
 
-      {/* Hidden input for standard form submission */}
-      <input type="hidden" name={name} value={selectedCodes.join(",")} />
+      {name && <input type="hidden" name={name} value={selectedCodes.join(",")} />}
 
-      {/* Selected country tags */}
       {selectedCodes.length > 0 && (
         <div className="flex flex-wrap gap-2">
           {selectedCodes.map((code) => {
@@ -67,17 +77,24 @@ export function CountryMultiSelect({
             return (
               <span
                 key={code}
-                className="inline-flex items-center gap-1.5 rounded-full border border-sky-deep/30 bg-sky-soft/80 px-3 py-1 text-xs font-medium text-ink shadow-sm"
+                className="inline-flex items-center gap-1.5 rounded-full border border-sky-deep/25 bg-sky-soft/80 px-3 py-1 text-xs font-medium text-ink shadow-2xs"
               >
-                <span>{country?.flag ?? "🌐"}</span>
+                <CountryFlag code={country?.code ?? code} size="xs" />
                 <span>{country?.name ?? code}</span>
                 <button
                   type="button"
                   onClick={() => removeCountry(code)}
                   aria-label={`Remove ${country?.name ?? code}`}
-                  className="ml-0.5 rounded-full p-0.5 text-slate hover:bg-black/10 hover:text-ink"
+                  className="ml-0.5 flex h-4 w-4 items-center justify-center rounded-full text-slate transition-colors hover:bg-ink/10 hover:text-ink"
                 >
-                  ×
+                  <svg viewBox="0 0 12 12" fill="none" className="h-2.5 w-2.5" aria-hidden="true">
+                    <path
+                      d="M3 3l6 6M9 3 3 9"
+                      stroke="currentColor"
+                      strokeWidth="1.6"
+                      strokeLinecap="round"
+                    />
+                  </svg>
                 </button>
               </span>
             );
@@ -85,7 +102,6 @@ export function CountryMultiSelect({
         </div>
       )}
 
-      {/* Search Input Bar */}
       <div className="relative">
         <input
           ref={inputRef}
@@ -96,33 +112,53 @@ export function CountryMultiSelect({
             setIsOpen(true);
           }}
           onFocus={() => setIsOpen(true)}
-          placeholder="Type to search country (e.g. 'M' for Mexico, Morocco...)"
-          className="w-full rounded-xl border border-ink/15 bg-white px-4 py-3 text-sm text-ink placeholder:text-slate focus:border-sky-deep focus:outline-none"
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setIsOpen(false);
+          }}
+          placeholder={placeholder}
+          className="w-full rounded-xl border border-ink/15 bg-white py-2.5 pl-3.5 pr-9 text-sm text-ink shadow-tactile placeholder:text-slate/75 transition-colors focus:border-sky-deep focus:outline-none focus:ring-2 focus:ring-sky-soft"
         />
-        <div className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs text-slate">
-          {isOpen ? "▲" : "▼"}
+        <div className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-slate">
+          <svg
+            viewBox="0 0 16 16"
+            fill="none"
+            aria-hidden="true"
+            className={`h-4 w-4 transition-transform duration-150 ${isOpen ? "rotate-180" : ""}`}
+          >
+            <path
+              d="M4 6l4 4 4-4"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
         </div>
 
-        {/* Dropdown suggestions */}
         {isOpen && (
-          <ul className="absolute z-40 mt-1 max-h-56 w-full overflow-y-auto rounded-xl border border-ink/15 bg-white py-1 shadow-xl shadow-ink/10">
+          <ul
+            role="listbox"
+            className="absolute left-0 right-0 z-50 mt-1.5 max-h-60 overflow-y-auto rounded-2xl border border-line bg-white py-1 shadow-xl shadow-ink/10"
+          >
             {filtered.length === 0 ? (
               <li className="px-4 py-3 text-xs text-slate">No matching countries found</li>
             ) : (
-              filtered.slice(0, 25).map((c) => (
+              filtered.map((country) => (
                 <li
-                  key={c.code}
+                  key={country.code}
+                  role="option"
+                  aria-selected={false}
                   onMouseDown={(e) => {
                     e.preventDefault();
-                    addCountry(c.code);
+                    addCountry(country.code);
                   }}
-                  className="flex cursor-pointer items-center justify-between px-4 py-2.5 text-sm text-ink transition-colors hover:bg-sky-soft/70"
+                  className="flex cursor-pointer items-center justify-between gap-2 px-3.5 py-2 text-sm text-ink transition-colors hover:bg-surface-raised"
                 >
-                  <div className="flex items-center gap-2.5">
-                    <span className="text-base">{c.flag}</span>
-                    <span className="font-medium">{c.name}</span>
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <CountryFlag code={country.code} size="sm" />
+                    <span className="truncate font-medium">{country.name}</span>
                   </div>
-                  <span className="text-xs text-slate font-mono">{c.code}</span>
+                  <span className="shrink-0 font-mono text-xs text-slate">{country.code}</span>
                 </li>
               ))
             )}
