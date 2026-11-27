@@ -1,3 +1,4 @@
+import type { Json } from "./db-types";
 import { ISO_COUNTRIES, POPULAR_LOCATIONS } from "./countries";
 
 export interface StructuredResumeContact {
@@ -62,6 +63,23 @@ export interface SyncedCareerSnapshot {
   education: StructuredEducationEntry[];
   projects: StructuredProjectEntry[];
   syncedAt?: string;
+}
+
+/**
+ * Typed serializer for `profiles.synced_career_json`. Copies each entry into a
+ * plain object literal so the result satisfies the Supabase `Json` type
+ * without `as unknown as Json` casts. Omits `syncedAt` when unset.
+ */
+export function serializeSyncedCareerSnapshot(snapshot: SyncedCareerSnapshot): Json {
+  return {
+    headline: snapshot.headline,
+    summary: snapshot.summary,
+    skills: [...snapshot.skills],
+    experience: snapshot.experience.map((entry) => ({ ...entry, bullets: [...entry.bullets] })),
+    education: snapshot.education.map((entry) => ({ ...entry })),
+    projects: snapshot.projects.map((entry) => ({ ...entry, bullets: [...entry.bullets] })),
+    ...(snapshot.syncedAt ? { syncedAt: snapshot.syncedAt } : {}),
+  };
 }
 
 export const CANONICAL_COMMON_SKILLS = [

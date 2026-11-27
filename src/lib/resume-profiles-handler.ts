@@ -89,6 +89,41 @@ function readStructuredContent(body: Record<string, unknown>): StructuredResumeC
   return body.structuredContent as StructuredResumeContent;
 }
 
+type ResumeProfilesSupabase = Awaited<ReturnType<typeof resolveResumeProfilesSupabase>>;
+type ResumeProfileRecord = Awaited<ReturnType<typeof getResumeProfileRecord>>;
+
+/**
+ * Shared tail of create/override/update: optionally syncs the saved Resume
+ * Profile to the Candidate Profile, then returns the refreshed profile list.
+ */
+async function respondWithProfileList(
+  supabase: ResumeProfilesSupabase,
+  profile: ResumeProfileRecord,
+  syncToProfile: boolean,
+  status: number,
+  extra: Record<string, unknown> = {}
+): Promise<NextResponse> {
+  let syncResult: ProfileSyncResult | null = null;
+  if (syncToProfile) {
+    syncResult = await syncResumeProfileToCandidateProfile(profile.id, { supabase });
+  }
+
+  const list = await listResumeProfiles({ supabase });
+  return NextResponse.json(
+    {
+      profile,
+      profiles: list.profiles,
+      activeProfileId: list.activeProfileId,
+      maxProfiles: MAX_RESUME_PROFILES,
+      ...extra,
+      ...(syncResult
+        ? { profileSynced: true, syncedCareer: syncResult.syncedCareer }
+        : {}),
+    },
+    { status }
+  );
+}
+
 export async function handleCreateResumeProfile(
   request: Request,
   deps: ResumeProfilesDeps = {}
@@ -145,27 +180,12 @@ export async function handleCreateResumeProfile(
             { supabase }
           );
 
-    let syncResult: ProfileSyncResult | null = null;
-    if (syncToProfile) {
-      syncResult = await syncResumeProfileToCandidateProfile(profile.id, { supabase });
-    }
-
-    const list = await listResumeProfiles({ supabase });
-    return NextResponse.json(
-      {
-        profile,
-        profiles: list.profiles,
-        activeProfileId: list.activeProfileId,
-        maxProfiles: MAX_RESUME_PROFILES,
-        ...(isOverride ? { overriddenProfileId: overrideProfileId } : {}),
-        ...(syncResult
-          ? {
-              profileSynced: true,
-              syncedCareer: syncResult.syncedCareer,
-            }
-          : {}),
-      },
-      { status: isOverride ? 200 : 201 }
+    return await respondWithProfileList(
+      supabase,
+      profile,
+      syncToProfile,
+      isOverride ? 200 : 201,
+      isOverride ? { overriddenProfileId: overrideProfileId } : {}
     );
   } catch (error) {
     return mapResumeProfileErrorToResponse(error);
@@ -212,27 +232,7 @@ export async function handleUpdateResumeProfile(
       { supabase }
     );
 
-    let syncResult: ProfileSyncResult | null = null;
-    if (syncToProfile) {
-      syncResult = await syncResumeProfileToCandidateProfile(profile.id, { supabase });
-    }
-
-    const list = await listResumeProfiles({ supabase });
-    return NextResponse.json(
-      {
-        profile,
-        profiles: list.profiles,
-        activeProfileId: list.activeProfileId,
-        maxProfiles: MAX_RESUME_PROFILES,
-        ...(syncResult
-          ? {
-              profileSynced: true,
-              syncedCareer: syncResult.syncedCareer,
-            }
-          : {}),
-      },
-      { status: 200 }
-    );
+    return await respondWithProfileList(supabase, profile, syncToProfile, 200);
   } catch (error) {
     return mapResumeProfileErrorToResponse(error);
   }

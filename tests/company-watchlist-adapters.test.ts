@@ -236,6 +236,11 @@ test("Company Watchlist is the single canonical list: unique entries, Mexico tec
   assert.ok(active.length > 0);
   assert.ok(active.every((e) => e.sector === "tech" || e.sector === "data"));
   assert.ok(active.every((e) => ["greenhouse", "lever", "ashby", "workday"].includes(e.adapter)));
+  // Every active entry has been probed live against its public ATS endpoint.
+  assert.deepEqual(
+    active.filter((e) => !e.verified).map((e) => e.company),
+    []
+  );
 
   const dormant = COMPANY_WATCHLIST.filter((e) => e.dormant);
   assert.ok(dormant.some((e) => e.company === "Safran"));

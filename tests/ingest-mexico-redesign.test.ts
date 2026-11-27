@@ -187,7 +187,7 @@ test("expanded Company Watchlist has 40-60 active Mexico/CDMX employers across W
 
   // Includes major Mexico/CDMX banks, fintechs, consultancies, and tech employers
   const names = new Set(active.map((e) => e.company.toLowerCase()));
-  for (const expected of ["bbva", "santander", "bitso", "kavak", "accenture", "stripe"]) {
+  for (const expected of ["bbva", "santander", "clara", "kavak", "accenture", "stripe"]) {
     assert.ok(
       Array.from(names).some((n) => n.includes(expected)),
       `expected Watchlist to include employer matching "${expected}"`

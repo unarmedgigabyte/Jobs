@@ -295,3 +295,28 @@ test("computeMultidimensionalMatchScore evaluates structured Resume Profiles acc
   assert.equal(score.technicalSkills.missing.length, 0);
   assert.equal(score.experienceTimeline.candidateYears, 5);
 });
+
+test("serializeSyncedCareerSnapshot produces a plain JSON value for profiles.synced_career_json without contact PII", async () => {
+  const { serializeSyncedCareerSnapshot } = await import("../src/lib/structured-resume");
+  const json = serializeSyncedCareerSnapshot({
+    headline: "Data Analyst",
+    summary: "SQL and dashboards.",
+    skills: ["SQL", "Power BI"],
+    experience: [
+      { id: "e1", title: "Analyst", company: "BBVA", location: "CDMX", startDate: "2022", endDate: "", current: true, bullets: ["Built KPIs"] },
+    ],
+    education: [],
+    projects: [],
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(json)), {
+    headline: "Data Analyst",
+    summary: "SQL and dashboards.",
+    skills: ["SQL", "Power BI"],
+    experience: [
+      { id: "e1", title: "Analyst", company: "BBVA", location: "CDMX", startDate: "2022", endDate: "", current: true, bullets: ["Built KPIs"] },
+    ],
+    education: [],
+    projects: [],
+  });
+  assert.equal(JSON.stringify(json).includes("syncedAt"), false);
+});

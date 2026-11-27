@@ -62,23 +62,5 @@ jobs:
             exit 0
           fi
 
-          # Fallback path: secret-authenticated POST /api/jobs/sync
-          if [ -z "${APP_URL:-}" ] || [ -z "${CRON_SECRET:-}" ]; then
-            echo "ERROR: Configure NEXT_PUBLIC_SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY (recommended) or APP_URL + CRON_SECRET." >&2
-            exit 1
-          fi
-
-          ENDPOINT="${APP_URL%/}/api/jobs/sync"
-          PAYLOAD='{"persist":true,"cadence":"direct"}'
-          if [ -n "${SECTOR_INPUT:-}" ] && [ "${SECTOR_INPUT}" != "all" ]; then
-            PAYLOAD="{\"persist\":true,\"cadence\":\"direct\",\"sector\":\"${SECTOR_INPUT}\"}"
-          fi
-
-          echo "Calling POST ${ENDPOINT} (cadence=direct)"
-          curl --silent --show-error --fail-with-body \
-            --max-time 300 \
-            -X POST "${ENDPOINT}" \
-            -H "Authorization: Bearer ${CRON_SECRET}" \
-            -H "Content-Type: application/json" \
-            -d "${PAYLOAD}"
-          echo ""
+          # Fallback path: secret-authenticated POST /api/jobs/sync (shared script)
+          bash scripts/ci-trigger-sync.sh direct
