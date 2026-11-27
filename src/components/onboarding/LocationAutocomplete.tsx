@@ -1,10 +1,13 @@
 "use client";
 
 import { useState, useRef, useEffect } from "react";
-import { ISO_COUNTRIES, POPULAR_LOCATIONS, type RecommendedCity, getCountryFlag } from "@/lib/countries";
+import { ISO_COUNTRIES, searchCountries } from "@/lib/countries";
+import { CountryFlag } from "@/components/geo/CountryFlag";
+import { LocationSearchInput } from "@/components/geo/LocationSearchInput";
+import type { LocationOption } from "@/lib/location-types";
 import { FIELD, LABEL } from "@/lib/field-styles";
 
-interface LocationAutocompleteProps {
+export interface LocationAutocompleteProps {
   initialFullName?: string;
   initialPhone?: string;
   initialAddress?: string;
@@ -28,24 +31,18 @@ export function LocationAutocomplete({
   const [region, setRegion] = useState(initialRegion);
   const [country, setCountry] = useState(initialCountry);
 
-  // Search recommendation bar
-  const [query, setQuery] = useState("");
-  const [isQueryOpen, setIsQueryOpen] = useState(false);
-  const [recommendedCities, setRecommendedCities] = useState<RecommendedCity[]>([]);
+  const [locationQuery, setLocationQuery] = useState(
+    [initialCity, initialRegion, initialCountry].filter(Boolean).join(", ")
+  );
+  const [selectedLocation, setSelectedLocation] = useState<LocationOption | null>(null);
 
-  // Country input autocomplete
+  // Country input autocomplete (all 195+ countries, zero truncation cap)
   const [isCountryOpen, setIsCountryOpen] = useState(false);
   const [countrySuggestions, setCountrySuggestions] = useState(ISO_COUNTRIES);
-
-  const queryRef = useRef<HTMLDivElement>(null);
   const countryRef = useRef<HTMLDivElement>(null);
 
-  // Close dropdowns on click outside
   useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
-      if (queryRef.current && !queryRef.current.contains(e.target as Node)) {
-        setIsQueryOpen(false);
-      }
       if (countryRef.current && !countryRef.current.contains(e.target as Node)) {
         setIsCountryOpen(false);
       }
@@ -54,45 +51,23 @@ export function LocationAutocomplete({
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
-  // Filter recommendations as user types
-  const handleQueryChange = (val: string) => {
-    setQuery(val);
-    const q = val.trim().toLowerCase();
-    if (!q) {
-      setRecommendedCities([]);
-      setIsQueryOpen(false);
-      return;
+  const handleSelectLocation = (loc: LocationOption) => {
+    setSelectedLocation(loc);
+    setLocationQuery(loc.label);
+    if (loc.kind === "city") {
+      setCity(loc.city);
+      setRegion(loc.region);
+      setCountry(loc.countryName);
+    } else if (loc.kind === "country") {
+      setCity("");
+      setRegion("");
+      setCountry(loc.countryName);
     }
-    const filtered = POPULAR_LOCATIONS.filter(
-      (loc) =>
-        loc.city.toLowerCase().includes(q) ||
-        loc.region.toLowerCase().includes(q) ||
-        loc.countryName.toLowerCase().includes(q)
-    );
-    setRecommendedCities(filtered);
-    setIsQueryOpen(true);
-  };
-
-  const handleSelectLocation = (loc: RecommendedCity) => {
-    setCity(loc.city);
-    setRegion(loc.region);
-    setCountry(loc.countryName);
-    setQuery(`${loc.city}, ${loc.region}, ${loc.countryName}`);
-    setIsQueryOpen(false);
   };
 
   const handleCountryChange = (val: string) => {
     setCountry(val);
-    const q = val.trim().toLowerCase();
-    if (!q) {
-      setCountrySuggestions(ISO_COUNTRIES);
-      setIsCountryOpen(true);
-      return;
-    }
-    const filtered = ISO_COUNTRIES.filter(
-      (c) => c.name.toLowerCase().includes(q) || c.code.toLowerCase().startsWith(q)
-    );
-    setCountrySuggestions(filtered);
+    setCountrySuggestions(searchCountries(val));
     setIsCountryOpen(true);
   };
 
@@ -103,7 +78,7 @@ export function LocationAutocomplete({
 
   return (
     <div className="space-y-5">
-      {/* 1. Full Name (only appears once across onboarding) */}
+      {/* 1. Full Name */}
       <div>
         <label className={LABEL}>Full name</label>
         <input
@@ -116,7 +91,7 @@ export function LocationAutocomplete({
         />
       </div>
 
-      {/* 2. Phone (only appears once across onboarding) */}
+      {/* 2. Phone */}
       <div>
         <label className={LABEL}>Phone number</label>
         <input
@@ -128,46 +103,19 @@ export function LocationAutocomplete({
         />
       </div>
 
-      {/* 3. Recommended Location Search Bar */}
-      <div ref={queryRef} className="relative">
-        <label className={LABEL}>
-          Search location &amp; autofill{" "}
-          <span className="font-normal text-slate">(type a few letters of your city or state)</span>
-        </label>
-        <div className="relative">
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => handleQueryChange(e.target.value)}
-            onFocus={() => query.trim() && setIsQueryOpen(true)}
-            placeholder="Type city or region (e.g. Mexico City, Austin, Madrid...)"
-            className={`${FIELD} pr-10`}
-          />
-          <div className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-slate">
-            📍
-          </div>
-        </div>
-
-        {/* Suggestions dropdown */}
-        {isQueryOpen && recommendedCities.length > 0 && (
-          <ul className="absolute z-30 mt-1 max-h-56 w-full overflow-y-auto rounded-xl border border-ink/15 bg-white py-1 shadow-lg shadow-ink/10">
-            {recommendedCities.map((loc, i) => (
-              <li
-                key={`${loc.city}-${loc.region}-${i}`}
-                onMouseDown={() => handleSelectLocation(loc)}
-                className="flex cursor-pointer items-center justify-between px-4 py-2.5 text-sm text-ink transition-colors hover:bg-sky-soft/60"
-              >
-                <div className="flex items-center gap-2">
-                  <span>{getCountryFlag(loc.countryCode)}</span>
-                  <span className="font-medium text-ink">{loc.city}</span>
-                  <span className="text-slate">({loc.region})</span>
-                </div>
-                <span className="text-xs text-slate">{loc.countryName}</span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
+      {/* 3. Worldwide Location Search & Autofill */}
+      <LocationSearchInput
+        label="Search location & autofill"
+        helperText="(type any city, state, or country worldwide)"
+        value={locationQuery}
+        selectedOption={selectedLocation}
+        includeWorldwide={false}
+        includeRemote={false}
+        placeholder="Type any city or country (e.g. CDMX, Monterrey, Madrid, Austin...)"
+        onChange={setLocationQuery}
+        onSelect={handleSelectLocation}
+        onClear={() => setSelectedLocation(null)}
+      />
 
       {/* 4. Street address */}
       <div>
@@ -181,7 +129,7 @@ export function LocationAutocomplete({
         />
       </div>
 
-      {/* 5. City, State/Region, Country (Autofilled or manually editable) */}
+      {/* 5. City, State/Region, Country */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
         <div>
           <label className={LABEL}>City</label>
@@ -210,26 +158,40 @@ export function LocationAutocomplete({
               name="country"
               value={country}
               onChange={(e) => handleCountryChange(e.target.value)}
-              onFocus={() => setIsCountryOpen(true)}
-              placeholder="e.g. Mexico, Morocco"
-              className={`${FIELD} pr-10`}
+              onFocus={() => {
+                setCountrySuggestions(searchCountries(country));
+                setIsCountryOpen(true);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") setIsCountryOpen(false);
+              }}
+              placeholder="e.g. Mexico, Spain"
+              className={`${FIELD} pr-11`}
             />
-            <div className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-lg">
-              {getCountryFlag(country)}
+            <div className="pointer-events-none absolute inset-y-0 right-3 flex items-center">
+              <CountryFlag code={country} size="sm" />
             </div>
           </div>
 
           {isCountryOpen && countrySuggestions.length > 0 && (
-            <ul className="absolute z-30 mt-1 max-h-56 w-full overflow-y-auto rounded-xl border border-ink/15 bg-white py-1 shadow-lg shadow-ink/10">
-              {countrySuggestions.slice(0, 15).map((c) => (
+            <ul
+              role="listbox"
+              className="absolute left-0 right-0 z-40 mt-1.5 max-h-60 overflow-y-auto rounded-2xl border border-line bg-white py-1 shadow-xl shadow-ink/10"
+            >
+              {countrySuggestions.map((c) => (
                 <li
                   key={c.code}
-                  onMouseDown={() => handleSelectCountry(c.name)}
-                  className="flex cursor-pointer items-center gap-2 px-3 py-2 text-sm text-ink transition-colors hover:bg-sky-soft/60"
+                  role="option"
+                  aria-selected={c.name.toLowerCase() === country.trim().toLowerCase()}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    handleSelectCountry(c.name);
+                  }}
+                  className="flex cursor-pointer items-center gap-2.5 px-3 py-2 text-sm text-ink transition-colors hover:bg-surface-raised"
                 >
-                  <span className="text-base">{c.flag}</span>
-                  <span className="font-medium">{c.name}</span>
-                  <span className="ml-auto text-xs text-slate">({c.code})</span>
+                  <CountryFlag code={c.code} size="sm" />
+                  <span className="truncate font-medium">{c.name}</span>
+                  <span className="ml-auto shrink-0 font-mono text-xs text-slate">{c.code}</span>
                 </li>
               ))}
             </ul>
