@@ -8,6 +8,9 @@ const AUTH_ERROR_MESSAGES: Record<string, string> = {
     "Please enter a valid email and a password of at least 8 characters.",
   oauth_code_missing: "Google sign-in did not complete. Please try again.",
   oauth_failed: "Unable to start Google sign-in. Please try again.",
+  access_denied: "Google sign-in was cancelled. Please try again.",
+  provider_disabled:
+    "Google sign-in is not enabled yet. Check your Supabase Google OAuth configuration.",
   signup_failed: "Could not create your account. Please try again.",
   session_expired: "Your session expired. Please sign in again.",
 };
@@ -52,10 +55,28 @@ export function buildJobTailorPath(jobId: string): string {
   return `/cv-customizer?jobId=${encodeURIComponent(jobId)}`;
 }
 
+export function buildGuestAuthHref(
+  targetPath: string,
+  mode: "signup" | "login" = "signup"
+): string {
+  const basePath = mode === "login" ? "/login" : "/signup";
+  const safeTarget = sanitizeNextPath(targetPath);
+  if (!safeTarget) return basePath;
+  return `${basePath}?next=${encodeURIComponent(safeTarget)}`;
+}
+
+export function getGuestGatedHref(
+  targetPath: string,
+  isGuest: boolean,
+  mode: "signup" | "login" = "signup"
+): string {
+  if (!isGuest) return targetPath;
+  return buildGuestAuthHref(targetPath, mode);
+}
+
 export function getPublicJobTailorHref(jobId: string, isSignedIn: boolean): string {
   const targetPath = buildJobTailorPath(jobId);
-  if (isSignedIn) return targetPath;
-  return `/signup?next=${encodeURIComponent(targetPath)}`;
+  return getGuestGatedHref(targetPath, !isSignedIn, "signup");
 }
 
 export function formatAuthErrorMessage(rawError?: string | null): string | null {

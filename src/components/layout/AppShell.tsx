@@ -8,13 +8,19 @@ import { loadCurrentUserInitial } from "@/lib/auth-flow";
 // a working dashboard), just enough tint to keep the "sky" identity
 // consistent across the whole app while staying legible for dense UI.
 export async function AppShell({ children }: { children: ReactNode }) {
-  const { initial, displayName } = await loadCurrentUserInitial();
+  const { initial, displayName, isAuthenticated } =
+    await loadCurrentUserInitial();
+  const isGuest = !isAuthenticated;
 
   return (
     <div className="flex min-h-screen bg-gradient-to-b from-[#EAF6FF] to-white">
-      <SideRail />
+      <SideRail isGuest={isGuest} />
       <div className="flex min-w-0 flex-1 flex-col">
-        <TopBar userInitial={initial} userName={displayName} />
+        <TopBar
+          isGuest={isGuest}
+          userInitial={initial}
+          userName={displayName}
+        />
         <main className="mx-auto w-full max-w-7xl flex-1 px-6 py-10 md:px-12 md:py-12">
           {children}
         </main>

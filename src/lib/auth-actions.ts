@@ -1,5 +1,6 @@
 "use server";
 
+import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import {
@@ -8,13 +9,31 @@ import {
   executeSignup,
 } from "@/lib/auth-flow";
 
+async function resolveRequestOrigin(): Promise<string | undefined> {
+  if (process.env.NEXT_PUBLIC_SITE_URL || process.env.NEXT_PUBLIC_APP_URL) {
+    return undefined;
+  }
+  try {
+    const reqHeaders = await headers();
+    const originHeader = reqHeaders.get("origin");
+    if (originHeader) return originHeader;
+    const host = reqHeaders.get("x-forwarded-host") ?? reqHeaders.get("host");
+    if (!host) return undefined;
+    const proto = reqHeaders.get("x-forwarded-proto") ?? (host.startsWith("localhost") ? "http" : "https");
+    return `${proto}://${host}`;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function login(formData?: FormData) {
   const result = await executeLogin(formData);
   redirect(result.redirectTo);
 }
 
 export async function loginWithGoogle(formData?: FormData) {
-  const result = await executeGoogleOAuth(formData);
+  const originOverride = await resolveRequestOrigin();
+  const result = await executeGoogleOAuth(formData, undefined, originOverride);
   redirect(result.redirectTo);
 }
 
