@@ -4,7 +4,15 @@ import { FreshnessBadge } from "@/components/jobs/FreshnessBadge";
 import { getHubName, getSectorById } from "@/lib/sectors";
 import type { JobPosting } from "@/lib/types";
 
-export function JobBoardCard({ job, onSelect }: { job: JobPosting; onSelect: () => void }) {
+export function JobBoardCard({
+  job,
+  onSelect,
+  isGuest = false,
+}: {
+  job: JobPosting;
+  onSelect: () => void;
+  isGuest?: boolean;
+}) {
   const isClosed = job.status === "closed";
   const hubDisplayName = getHubName(job.hub || job.cluster);
   const sectorDisplayName = job.sector
@@ -70,7 +78,13 @@ export function JobBoardCard({ job, onSelect }: { job: JobPosting; onSelect: () 
           <span>posted {job.postedAt}</span>
         </div>
       </div>
-      <MatchDial score={job.matchScore} />
+      {isGuest ? (
+        <span className="shrink-0 rounded-full border border-line bg-surface-raised px-3 py-1 text-[11px] font-semibold text-sky-deep">
+          View role →
+        </span>
+      ) : (
+        <MatchDial score={job.matchScore} />
+      )}
     </button>
   );
 }
