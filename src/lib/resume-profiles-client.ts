@@ -1,4 +1,9 @@
-import type { CloudResumeProfile, ResumeProfile } from "@/lib/types";
+import type {
+  CloudResumeProfile,
+  ResumeProfile,
+  StructuredResumeContent,
+  SyncedCareerSnapshot,
+} from "@/lib/types";
 
 export const MAX_RESUME_PROFILES = 5;
 export const RESUME_PROFILES_CHANGED_EVENT = "flowfru:resume-profiles-changed";
@@ -11,6 +16,16 @@ export interface ResumeProfilesPayload {
 
 export interface ResumeProfileMutationResponse extends ResumeProfilesPayload {
   profile: CloudResumeProfile;
+  overriddenProfileId?: string;
+  profileSynced?: boolean;
+  syncedCareer?: SyncedCareerSnapshot;
+}
+
+export interface ResumeProfileSyncResponse {
+  profileSynced: boolean;
+  resumeProfileId: string;
+  headline: string | null;
+  syncedCareer: SyncedCareerSnapshot;
 }
 
 export interface ResumeProfileDeleteResponse extends ResumeProfilesPayload {
@@ -73,8 +88,11 @@ export async function createCloudResumeProfile(input: {
   name: string;
   targetRole?: string;
   content?: string;
+  structuredContent?: StructuredResumeContent;
   parsedSkills?: string[];
   isActive?: boolean;
+  overrideProfileId?: string;
+  syncToProfile?: boolean;
 }): Promise<ResumeProfileMutationResponse> {
   const res = await fetch("/api/resumes", {
     method: "POST",
@@ -84,6 +102,24 @@ export async function createCloudResumeProfile(input: {
   const payload = await parseResponseJson<ResumeProfileMutationResponse>(res);
   notifyResumeProfilesChanged(payload);
   return payload;
+}
+
+export async function overrideCloudResumeProfile(
+  overrideProfileId: string,
+  input: {
+    name: string;
+    targetRole?: string;
+    content?: string;
+    structuredContent?: StructuredResumeContent;
+    parsedSkills?: string[];
+    isActive?: boolean;
+    syncToProfile?: boolean;
+  }
+): Promise<ResumeProfileMutationResponse> {
+  return createCloudResumeProfile({
+    ...input,
+    overrideProfileId,
+  });
 }
 
 export async function duplicateCloudResumeProfile(
@@ -110,8 +146,10 @@ export async function updateCloudResumeProfile(
     name?: string;
     targetRole?: string;
     content?: string;
+    structuredContent?: StructuredResumeContent;
     parsedSkills?: string[];
     isActive?: boolean;
+    syncToProfile?: boolean;
   }
 ): Promise<ResumeProfileMutationResponse> {
   const res = await fetch(`/api/resumes/${encodeURIComponent(id)}`, {
@@ -123,6 +161,15 @@ export async function updateCloudResumeProfile(
   const payload = await parseResponseJson<ResumeProfileMutationResponse>(res);
   notifyResumeProfilesChanged(payload);
   return payload;
+}
+
+export async function syncCloudResumeProfileToProfile(
+  id: string
+): Promise<ResumeProfileSyncResponse> {
+  const res = await fetch(`/api/resumes/${encodeURIComponent(id)}/sync-profile`, {
+    method: "POST",
+  });
+  return parseResponseJson<ResumeProfileSyncResponse>(res);
 }
 
 export async function setActiveCloudResumeProfile(

@@ -7,6 +7,20 @@ import type { FreshnessVerdict, WorkplaceType } from "@/lib/db-types";
 
 export type IngestLayer = 1 | 2 | 3 | 4;
 
+/**
+ * Dual zero-cost scheduling cadence (ADR-0002):
+ * - "direct": Unlimited 6-hour sync (open-jobs, LATAM feeds, Company Watchlist ATS).
+ * - "quota": Daily quota-budgeted sync for free-tier Layer 3 / optional Fantastic.jobs APIs (<=150 calls/month).
+ */
+export type IngestCadence = "direct" | "quota";
+
+/** Source classification used to separate direct employer feeds from global middleman remote boards. */
+export type JobSourceKind =
+  | "direct_ats"
+  | "latam_feed"
+  | "mx_aggregator"
+  | "global_remote_board";
+
 export type RawJob = {
   /** The ID the source itself uses — unique within that source, not globally. */
   id: string;
@@ -58,6 +72,8 @@ export type JobFilter = {
   title?: string;
   query?: string;
   limit?: number;
+  /** Optional per-run query budget cap enforced by quota-budgeted Layer 3 adapters. */
+  maxQueries?: number;
   requireEntryLevel?: boolean;
   /** Optional injectable fetch transport for offline/deterministic boundary tests. */
   fetchImpl?: typeof fetch;
@@ -72,6 +88,10 @@ export interface JobAdapter {
   readonly country: string;
   /** Ingest Pipeline layer (1=open-jobs, 2=LATAM/remote, 3=MX aggregators, 4=Company Watchlist ATS). */
   readonly layer?: IngestLayer;
+  /** Scheduling cadence: "direct" (6h unlimited) vs "quota" (daily free-tier capped). */
+  readonly cadence?: IngestCadence;
+  /** Source classification (e.g. direct_ats vs global_remote_board). */
+  readonly sourceKind?: JobSourceKind;
   /** Whether the adapter runs by default in scheduled syncs (defaults to true). */
   readonly enabled?: boolean;
   fetchJobs(filter?: JobFilter): Promise<FetchResult>;

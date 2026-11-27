@@ -1,5 +1,14 @@
-import type { TableInsert, TableRow, TableUpdate } from "@/lib/db-types";
+import type { Json, TableInsert, TableRow, TableUpdate } from "@/lib/db-types";
 import { parseCvTextWithHeuristics } from "@/lib/cv-parser";
+import {
+  extractSyncedCareerSnapshot,
+  normalizeStructuredResume,
+  parseResumeTextToStructured,
+  resolveStructuredResumeContent,
+  serializeStructuredResumeToMarkdown,
+  type StructuredResumeContent,
+  type SyncedCareerSnapshot,
+} from "@/lib/structured-resume";
 import { createClient } from "@/lib/supabase/server";
 import type { CloudResumeProfile } from "@/lib/types";
 
@@ -69,6 +78,13 @@ export interface ResumeProfilesQueryBuilder extends PromiseLike<SupabaseResultLi
   maybeSingle(): PromiseLike<SupabaseResultLike<TableRow<"resume_profiles">>>;
 }
 
+export interface ProfilesSyncQueryBuilder {
+  eq(column: string, value: unknown): ProfilesSyncQueryBuilder;
+  select(columns?: string): ProfilesSyncQueryBuilder;
+  maybeSingle(): PromiseLike<SupabaseResultLike<TableRow<"profiles">>>;
+  then: PromiseLike<SupabaseResultLike<unknown>>["then"];
+}
+
 export interface ResumeProfilesSupabaseClient {
   auth: {
     getUser: () => Promise<{
@@ -82,6 +98,15 @@ export interface ResumeProfilesSupabaseClient {
       options?: { onConflict?: string }
     ): PromiseLike<SupabaseResultLike<unknown>>;
   };
+  from(table: "profiles"): {
+    select(columns?: string): ProfilesSyncQueryBuilder;
+    insert(
+      values: TableInsert<"profiles"> | TableInsert<"profiles">[]
+    ): PromiseLike<SupabaseResultLike<unknown>>;
+    update(values: TableUpdate<"profiles">): ProfilesSyncQueryBuilder;
+  };
+  // Keep `resume_profiles` as the final overload so ReturnType<ResumeProfilesSupabaseClient["from"]>
+  // resolves to the resume_profiles query builder for callers such as dashboard-loader.ts.
   from(table: "resume_profiles"): {
     select(columns?: string): ResumeProfilesQueryBuilder;
     insert(
@@ -105,15 +130,28 @@ export interface ResumeProfileListResult {
   activeProfileId: string | null;
 }
 
+export interface ProfileSyncResult {
+  resumeProfileId: string;
+  syncedCareer: SyncedCareerSnapshot;
+  headline: string | null;
+}
+
 export function mapRowToResumeProfile(
   row: TableRow<"resume_profiles">
 ): CloudResumeProfile {
+  const parsedSkills = Array.isArray(row.parsed_skills) ? row.parsed_skills : [];
+  const structuredContent = resolveStructuredResumeContent({
+    content: row.content,
+    structuredContent: row.structured_content,
+    parsedSkills,
+  });
   return {
     id: row.id,
     name: row.name,
     targetRole: row.target_role,
     content: row.content,
-    parsedSkills: Array.isArray(row.parsed_skills) ? row.parsed_skills : [],
+    structuredContent,
+    parsedSkills,
     isActive: Boolean(row.is_active),
     isMaster: Boolean(row.is_master),
     createdAt: row.created_at,
@@ -145,9 +183,12 @@ export interface CreateResumeProfileInput {
   name: string;
   targetRole?: string;
   content?: string;
+  structuredContent?: StructuredResumeContent;
   parsedSkills?: string[];
   isActive?: boolean;
   isMaster?: boolean;
+  overrideProfileId?: string;
+  syncToProfile?: boolean;
 }
 
 export function isResumeProfileCapError(
@@ -161,38 +202,54 @@ export function isResumeProfileCapError(
   );
 }
 
+export function buildDefaultStructuredResume(
+  name: string,
+  targetRole: string
+): StructuredResumeContent {
+  const safeName = name.trim() || "Untitled Resume";
+  const safeRole = targetRole.trim() || DEFAULT_TARGET_ROLE;
+  return {
+    contact: {
+      fullName: safeName,
+      email: "your.email@example.com",
+      phone: "+52 00 0000 0000",
+      location: "Mexico",
+    },
+    summary: `Brief 2-3 sentence summary highlighting your experience for ${safeRole} roles and measurable results.`,
+    skills: ["SQL", "Python", "Analytics", "Cloud Tools"],
+    experience: [
+      {
+        id: "exp-1",
+        title: "Role Title",
+        company: "Company Name",
+        location: "City, Mexico",
+        startDate: "2023",
+        endDate: "Present",
+        current: true,
+        bullets: [`Delivered measurable impact aligned with ${safeRole}.`],
+      },
+    ],
+    education: [
+      {
+        id: "edu-1",
+        school: "University Name",
+        degree: "Degree",
+        field: "",
+        startDate: "",
+        endDate: "Year",
+      },
+    ],
+    projects: [],
+  };
+}
+
 export function buildDefaultResumeContent(
   name: string,
   targetRole: string
 ): string {
-  const safeName = name.trim() || "Untitled Resume";
-  const safeRole = targetRole.trim() || DEFAULT_TARGET_ROLE;
-  return `# ${safeName}
-**Email:** your.email@example.com | **Phone:** +52 00 0000 0000 | **Location:** Mexico
-
----
-
-## Professional Summary
-Brief 2-3 sentence summary highlighting your experience for ${safeRole} roles and measurable results.
-
----
-
-## Technical Skills
-- **Core Stack:** SQL, Python, Analytics, Cloud Tools
-
----
-
-## Professional Experience
-
-### Role Title | Company Name
-*City, Mexico | 2023 - Present*
-- Delivered measurable impact aligned with ${safeRole}.
-
----
-
-## Education
-- **Degree** — University Name (Year)
-`;
+  return serializeStructuredResumeToMarkdown(
+    buildDefaultStructuredResume(name, targetRole)
+  );
 }
 
 function sanitizeSkillsList(skills: string[]): string[] {
@@ -211,12 +268,80 @@ function sanitizeSkillsList(skills: string[]): string[] {
   return normalized;
 }
 
-function resolveParsedSkills(content: string, explicitSkills?: string[]): string[] {
+function resolveParsedSkills(
+  content: string,
+  explicitSkills?: string[],
+  structuredSkills?: string[]
+): string[] {
   if (Array.isArray(explicitSkills)) {
     return sanitizeSkillsList(explicitSkills);
   }
-  if (!content.trim()) return [];
-  return sanitizeSkillsList(parseCvTextWithHeuristics(content).skills);
+  const combined: string[] = [];
+  if (Array.isArray(structuredSkills)) {
+    combined.push(...structuredSkills);
+  }
+  if (content.trim()) {
+    combined.push(...parseCvTextWithHeuristics(content).skills);
+  }
+  return sanitizeSkillsList(combined);
+}
+
+function resolveContentAndStructuredPair(input: {
+  name: string;
+  targetRole: string;
+  content?: string;
+  structuredContent?: StructuredResumeContent;
+  parsedSkills?: string[];
+}): {
+  content: string;
+  structuredContent: StructuredResumeContent;
+  parsedSkills: string[];
+} {
+  const normalizedStructured = normalizeStructuredResume(input.structuredContent);
+
+  if (normalizedStructured) {
+    const content =
+      typeof input.content === "string" && input.content.trim().length > 0
+        ? input.content
+        : serializeStructuredResumeToMarkdown(normalizedStructured);
+    const parsedSkills = resolveParsedSkills(
+      content,
+      input.parsedSkills,
+      normalizedStructured.skills
+    );
+    return {
+      content,
+      structuredContent: normalizedStructured,
+      parsedSkills,
+    };
+  }
+
+  if (typeof input.content === "string") {
+    const parsedStructured = parseResumeTextToStructured(input.content);
+    const parsedSkills = resolveParsedSkills(
+      input.content,
+      input.parsedSkills,
+      parsedStructured.skills
+    );
+    return {
+      content: input.content,
+      structuredContent: parsedStructured,
+      parsedSkills,
+    };
+  }
+
+  const defaultStructured = buildDefaultStructuredResume(input.name, input.targetRole);
+  const defaultContent = serializeStructuredResumeToMarkdown(defaultStructured);
+  const parsedSkills = resolveParsedSkills(
+    defaultContent,
+    input.parsedSkills,
+    defaultStructured.skills
+  );
+  return {
+    content: defaultContent,
+    structuredContent: defaultStructured,
+    parsedSkills,
+  };
 }
 
 async function ensurePublicUserRow(
@@ -289,11 +414,14 @@ export async function createResumeProfileRecord(
     typeof input.targetRole === "string" && input.targetRole.trim()
       ? input.targetRole.trim()
       : DEFAULT_TARGET_ROLE;
-  const content =
-    typeof input.content === "string"
-      ? input.content
-      : buildDefaultResumeContent(name, targetRole);
-  const parsedSkills = resolveParsedSkills(content, input.parsedSkills);
+
+  const { content, structuredContent, parsedSkills } = resolveContentAndStructuredPair({
+    name,
+    targetRole,
+    content: input.content,
+    structuredContent: input.structuredContent,
+    parsedSkills: input.parsedSkills,
+  });
 
   await ensurePublicUserRow(supabase, user);
 
@@ -322,6 +450,7 @@ export async function createResumeProfileRecord(
       name,
       target_role: targetRole,
       content,
+      structured_content: structuredContent as unknown as Json,
       parsed_skills: parsedSkills,
       is_active: shouldActivate,
       is_master: input.isMaster ?? !hasActive,
@@ -348,13 +477,92 @@ export async function createResumeProfileRecord(
   return mapRowToResumeProfile(data);
 }
 
+/**
+ * Atomically replaces an existing Resume Profile slot owned by the authenticated user.
+ * Unblocks saving a tailored Resume Profile when all 5 slots are already occupied (ADR-0005).
+ */
+export async function overrideResumeProfileRecord(
+  overrideId: string,
+  input: Omit<CreateResumeProfileInput, "overrideProfileId">,
+  deps: ResumeProfilesDeps = {}
+): Promise<CloudResumeProfile> {
+  const supabase = await resolveResumeProfilesSupabase(deps);
+  const user = await requireResumeProfilesUser(supabase);
+
+  const trimmedId = overrideId.trim();
+  if (!trimmedId) {
+    throw new ResumeProfileValidationError("Target Resume Profile id to override is required.");
+  }
+
+  const name = typeof input.name === "string" ? input.name.trim() : "";
+  if (!name) {
+    throw new ResumeProfileValidationError("Resume Profile name is required.");
+  }
+  if (name.length > 120) {
+    throw new ResumeProfileValidationError(
+      "Resume Profile name must be 120 characters or fewer."
+    );
+  }
+
+  const targetRole =
+    typeof input.targetRole === "string" && input.targetRole.trim()
+      ? input.targetRole.trim()
+      : DEFAULT_TARGET_ROLE;
+
+  const { content, structuredContent, parsedSkills } = resolveContentAndStructuredPair({
+    name,
+    targetRole,
+    content: input.content,
+    structuredContent: input.structuredContent,
+    parsedSkills: input.parsedSkills,
+  });
+
+  const patch: TableUpdate<"resume_profiles"> = {
+    name,
+    target_role: targetRole,
+    content,
+    structured_content: structuredContent as unknown as Json,
+    parsed_skills: parsedSkills,
+  };
+
+  if (input.isActive === true) {
+    patch.is_active = true;
+  }
+  if (input.isMaster !== undefined) {
+    patch.is_master = Boolean(input.isMaster);
+  }
+
+  const { data, error } = await supabase
+    .from("resume_profiles")
+    .update(patch)
+    .eq("id", trimmedId)
+    .eq("user_id", user.id)
+    .select("*")
+    .maybeSingle();
+
+  if (error) {
+    throw new ResumeProfilePersistenceError(
+      `Failed to override Resume Profile slot: ${error.message}`,
+      { cause: error }
+    );
+  }
+
+  if (!data) {
+    throw new ResumeProfileNotFoundError();
+  }
+
+  return mapRowToResumeProfile(data);
+}
+
 export interface UpdateResumeProfileInput {
   name?: string;
   targetRole?: string;
   content?: string;
+  structuredContent?: StructuredResumeContent;
   parsedSkills?: string[];
   isActive?: boolean;
   isMaster?: boolean;
+  syncToProfile?: boolean;
 }
 
 export async function getResumeProfileRecord(
@@ -429,10 +637,38 @@ export async function updateResumeProfileRecord(
     patch.target_role = trimmedRole || DEFAULT_TARGET_ROLE;
   }
 
-  if (input.content !== undefined) {
-    patch.content = input.content;
+  const normalizedStructured =
+    input.structuredContent !== undefined
+      ? normalizeStructuredResume(input.structuredContent)
+      : null;
+  if (input.structuredContent !== undefined && !normalizedStructured) {
+    throw new ResumeProfileValidationError("Invalid structuredContent payload.");
+  }
+
+  if (normalizedStructured) {
+    const derivedContent =
+      input.content !== undefined && input.content.trim().length > 0
+        ? input.content
+        : serializeStructuredResumeToMarkdown(normalizedStructured);
+    patch.structured_content = normalizedStructured as unknown as Json;
+    patch.content = derivedContent;
     if (input.parsedSkills === undefined) {
-      patch.parsed_skills = resolveParsedSkills(input.content);
+      patch.parsed_skills = resolveParsedSkills(
+        derivedContent,
+        undefined,
+        normalizedStructured.skills
+      );
+    }
+  } else if (input.content !== undefined) {
+    patch.content = input.content;
+    const derivedStructured = parseResumeTextToStructured(input.content);
+    patch.structured_content = derivedStructured as unknown as Json;
+    if (input.parsedSkills === undefined) {
+      patch.parsed_skills = resolveParsedSkills(
+        input.content,
+        undefined,
+        derivedStructured.skills
+      );
     }
   }
 
@@ -476,6 +712,90 @@ export async function updateResumeProfileRecord(
   return mapRowToResumeProfile(data);
 }
 
+/**
+ * Syncs ONLY structured career fields (headline/summary, skills, work experience, education,
+ * projects) and `synced_resume_id` from a Resume Profile into `profiles` (ADR-0005).
+ * Never touches encrypted phone/address PII, location, Citizenship, Apply Scope,
+ * employment types, or isolated `eeo_responses`.
+ */
+export async function syncResumeProfileToCandidateProfile(
+  resumeProfileId: string,
+  deps: ResumeProfilesDeps = {}
+): Promise<ProfileSyncResult> {
+  const supabase = await resolveResumeProfilesSupabase(deps);
+  const user = await requireResumeProfilesUser(supabase);
+  const resume = await getResumeProfileRecord(resumeProfileId, { supabase });
+
+  const syncedCareer = extractSyncedCareerSnapshot(
+    resolveStructuredResumeContent(resume),
+    resume.targetRole
+  );
+  const syncedHeadline = syncedCareer.headline || null;
+
+  const { data: existingProfile, error: lookupError } = await supabase
+    .from("profiles")
+    .select("id, headline")
+    .eq("user_id", user.id)
+    .maybeSingle();
+
+  if (lookupError) {
+    throw new ResumeProfilePersistenceError(
+      `Failed to read Candidate Profile for sync: ${lookupError.message}`,
+      { cause: lookupError }
+    );
+  }
+
+  if (existingProfile) {
+    const updatePatch: TableUpdate<"profiles"> = {
+      synced_resume_id: resume.id,
+      synced_career_json: syncedCareer as unknown as Json,
+    };
+    if (syncedHeadline) {
+      updatePatch.headline = syncedHeadline;
+    }
+
+    const { error: updateError } = await supabase
+      .from("profiles")
+      .update(updatePatch)
+      .eq("user_id", user.id);
+
+    if (updateError) {
+      throw new ResumeProfilePersistenceError(
+        `Failed to sync Resume Profile to Candidate Profile: ${updateError.message}`,
+        { cause: updateError }
+      );
+    }
+
+    return {
+      resumeProfileId: resume.id,
+      syncedCareer,
+      headline: syncedHeadline ?? existingProfile.headline ?? null,
+    };
+  }
+
+  await ensurePublicUserRow(supabase, user);
+
+  const { error: insertError } = await supabase.from("profiles").insert({
+    user_id: user.id,
+    headline: syncedHeadline,
+    synced_resume_id: resume.id,
+    synced_career_json: syncedCareer as unknown as Json,
+  });
+
+  if (insertError) {
+    throw new ResumeProfilePersistenceError(
+      `Failed to initialize Candidate Profile during sync: ${insertError.message}`,
+      { cause: insertError }
+    );
+  }
+
+  return {
+    resumeProfileId: resume.id,
+    syncedCareer,
+    headline: syncedHeadline,
+  };
+}
+
 export async function duplicateResumeProfileRecord(
   sourceId: string,
   options: { name?: string; isActive?: boolean } = {},
@@ -492,6 +812,7 @@ export async function duplicateResumeProfileRecord(
       name: truncatedName,
       targetRole: source.targetRole,
       content: source.content,
+      structuredContent: source.structuredContent,
       parsedSkills: source.parsedSkills,
       isActive: options.isActive ?? false,
       isMaster: false,

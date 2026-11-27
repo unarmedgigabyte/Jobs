@@ -1,3 +1,5 @@
+import type { StructuredResumeContent } from "./structured-resume";
+
 export type MultidimensionalScoreBreakdown = {
   overall: number; // 0-100 composite percentage
   titleSeniority: {
@@ -86,6 +88,7 @@ export type ResumeProfile = {
   name: string;
   targetRole: string;
   content: string;
+  structuredContent?: StructuredResumeContent;
   updatedAt: string;
   parsedSkills?: string[];
   isActive?: boolean;
@@ -98,6 +101,7 @@ export type CloudResumeProfile = {
   name: string;
   targetRole: string;
   content: string;
+  structuredContent?: StructuredResumeContent;
   parsedSkills: string[];
   isActive: boolean;
   isMaster: boolean;
@@ -118,4 +122,5 @@ export type BackupArchive = {
 
 export * from "./llm/types";
 export * from "./llm/tailoring-engine";
+export * from "./structured-resume";
 

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { jsPDF } from "jspdf";
 import {
   extractTextFromFile,
   parseCvTextWithHeuristics,
@@ -137,4 +138,200 @@ test("extractTextFromFile rejects corrupted PDF/DOCX binaries and unsupported fo
   await assert.rejects(() => extractTextFromFile(garbage, "broken.pdf"));
   await assert.rejects(() => extractTextFromFile(garbage, "broken.docx"));
   await assert.rejects(() => extractTextFromFile(garbage, "photo.png"));
+});
+
+test("parseCvTextWithHeuristics segments English multi-job experience, multi-education, and projects", () => {
+  const multiJobResume = `
+Valeria Cruz Mendoza
+valeria.cruz@example.com | +52 55 8765 4321 | Mexico City, Mexico | https://linkedin.com/in/valeriacruz
+
+Professional Summary
+Staff Analytics Engineer specializing in Snowflake, dbt, Python, and executive BI systems across LatAm fintechs.
+
+Technical Skills
+SQL, Python, dbt, Snowflake, Power BI, Airflow, TypeScript, C++, C#, .NET
+
+Work Experience
+Senior Analytics Engineer | Nubank
+Mexico City, Mexico | Jan 2022 – Present
+- Built incremental dbt Core models powering credit-risk reporting for 12M accounts.
+- Cut warehouse query spend by 38% via Snowflake clustering and partition pruning.
+
+Data Engineer — Mercado Libre | Mar 2020 - Dec 2021
+- Designed Airflow + PySpark ETL pipelines processing 1.5B daily marketplace events.
+- Mentored 4 junior analysts on dimensional modeling and automated SQL testing.
+
+Junior Business Intelligence Analyst at BBVA México (2018 - 2020)
+- Automated weekly Power BI executive dashboards for retail banking leadership.
+
+Education
+M.S. in Data Science | Tecnológico de Monterrey | 2020 - 2022 | GPA: 3.95
+B.S. in Applied Mathematics — UNAM (2014 - 2018)
+
+Projects
+MX FinTech Benchmark | Lead Maintainer | 2023 - 2024 | https://github.com/valeriacruz/mx-fintech
+- Open-source dbt package benchmarking Mexican banking KPIs.
+  `;
+
+  const parsed = parseCvTextWithHeuristics(multiJobResume);
+
+  assert.equal(parsed.fullName, "Valeria Cruz Mendoza");
+  assert.equal(parsed.linkedin, "https://linkedin.com/in/valeriacruz");
+  assert.equal(parsed.experienceEntries.length, 3);
+
+  assert.equal(parsed.experienceEntries[0].title, "Senior Analytics Engineer");
+  assert.equal(parsed.experienceEntries[0].company, "Nubank");
+  assert.equal(parsed.experienceEntries[0].location, "Mexico City, Mexico");
+  assert.equal(parsed.experienceEntries[0].startDate, "Jan 2022");
+  assert.equal(parsed.experienceEntries[0].endDate, "Present");
+  assert.equal(parsed.experienceEntries[0].current, true);
+  assert.equal(parsed.experienceEntries[0].bullets.length, 2);
+
+  assert.equal(parsed.experienceEntries[1].title, "Data Engineer");
+  assert.equal(parsed.experienceEntries[1].company, "Mercado Libre");
+  assert.equal(parsed.experienceEntries[1].startDate, "Mar 2020");
+  assert.equal(parsed.experienceEntries[1].endDate, "Dec 2021");
+  assert.equal(parsed.experienceEntries[1].current, false);
+  assert.equal(parsed.experienceEntries[1].bullets.length, 2);
+
+  assert.equal(parsed.experienceEntries[2].title, "Junior Business Intelligence Analyst");
+  assert.equal(parsed.experienceEntries[2].company, "BBVA México");
+  assert.equal(parsed.experienceEntries[2].startDate, "2018");
+  assert.equal(parsed.experienceEntries[2].endDate, "2020");
+  assert.equal(parsed.experienceEntries[2].current, false);
+  assert.equal(parsed.experienceEntries[2].bullets.length, 1);
+
+  assert.equal(parsed.educationEntries.length, 2);
+  assert.equal(parsed.educationEntries[0].school, "Tecnológico de Monterrey");
+  assert.equal(parsed.educationEntries[0].degree, "M.S.");
+  assert.equal(parsed.educationEntries[0].field, "Data Science");
+  assert.equal(parsed.educationEntries[0].startDate, "2020");
+  assert.equal(parsed.educationEntries[0].endDate, "2022");
+  assert.equal(parsed.educationEntries[0].gpa, "3.95");
+
+  assert.equal(parsed.educationEntries[1].school, "UNAM");
+  assert.equal(parsed.educationEntries[1].degree, "B.S.");
+  assert.equal(parsed.educationEntries[1].field, "Applied Mathematics");
+  assert.equal(parsed.educationEntries[1].startDate, "2014");
+  assert.equal(parsed.educationEntries[1].endDate, "2018");
+
+  assert.equal(parsed.projectEntries.length, 1);
+  assert.equal(parsed.projectEntries[0].name, "MX FinTech Benchmark");
+  assert.equal(parsed.projectEntries[0].role, "Lead Maintainer");
+  assert.equal(parsed.projectEntries[0].url, "https://github.com/valeriacruz/mx-fintech");
+  assert.equal(parsed.projectEntries[0].bullets.length, 1);
+
+  // structuredContent mirrors parsed entries
+  assert.deepEqual(parsed.structuredContent.experience, parsed.experienceEntries);
+  assert.deepEqual(parsed.structuredContent.education, parsed.educationEntries);
+  assert.deepEqual(parsed.structuredContent.projects, parsed.projectEntries);
+});
+
+test("parseCvTextWithHeuristics segments Spanish sections, dates, diacritics, and punctuation skills", () => {
+  const spanishResume = `
+Andrés Felipe García López
+andres.garcia@ejemplo.net | +52 81 5555 0102 | Monterrey, Nuevo León
+
+Perfil Profesional
+Ingeniero de Datos Senior con experiencia en arquitectura cloud, SQL, Python y C++.
+
+Habilidades Técnicas
+SQL, Python, Power BI, C++, C#, .NET, Databricks, Spark
+
+Experiencia Laboral
+Ingeniero de Datos Senior | Banorte
+Monterrey, México | Ene 2021 – Actualidad
+- Lideré la migración de 60 flujos ETL hacia Databricks y Spark.
+- Reduje tiempos de procesamiento nocturno en 52%.
+
+Analista de Datos en Konfío | Ago 2018 – Dic 2020
+- Desarrollé tableros ejecutivos en Power BI para riesgo crediticio.
+
+Formación Académica
+Maestría en Ciencia de Datos — Tecnológico de Monterrey (2019 - 2021)
+Ingeniería en Sistemas Computacionales | UANL | 2013 - 2018
+
+Proyectos Destacados
+Monitor de Liquidez MX (2022 - 2023)
+- Pipeline en Python y PostgreSQL para métricas bancarias.
+  `;
+
+  const parsed = parseCvTextWithHeuristics(spanishResume);
+
+  assert.equal(parsed.fullName, "Andrés Felipe García López");
+  assert.equal(parsed.city, "Monterrey");
+  assert.ok(parsed.skills.includes("C++"));
+  assert.ok(parsed.skills.includes("C#"));
+  assert.ok(parsed.skills.includes(".NET"));
+  assert.ok(parsed.skills.includes("Databricks"));
+
+  assert.equal(parsed.experienceEntries.length, 2);
+  assert.equal(parsed.experienceEntries[0].title, "Ingeniero de Datos Senior");
+  assert.equal(parsed.experienceEntries[0].company, "Banorte");
+  assert.equal(parsed.experienceEntries[0].startDate, "Ene 2021");
+  assert.equal(parsed.experienceEntries[0].endDate, "Actualidad");
+  assert.equal(parsed.experienceEntries[0].current, true);
+  assert.equal(parsed.experienceEntries[0].bullets.length, 2);
+
+  assert.equal(parsed.experienceEntries[1].title, "Analista de Datos");
+  assert.equal(parsed.experienceEntries[1].company, "Konfío");
+  assert.equal(parsed.experienceEntries[1].startDate, "Ago 2018");
+  assert.equal(parsed.experienceEntries[1].endDate, "Dic 2020");
+  assert.equal(parsed.experienceEntries[1].current, false);
+  assert.equal(parsed.experienceEntries[1].bullets.length, 1);
+
+  assert.equal(parsed.educationEntries.length, 2);
+  assert.equal(parsed.educationEntries[0].school, "Tecnológico de Monterrey");
+  assert.equal(parsed.educationEntries[0].degree, "Maestría");
+  assert.equal(parsed.educationEntries[0].field, "Ciencia de Datos");
+  assert.equal(parsed.educationEntries[1].school, "UANL");
+  assert.equal(parsed.educationEntries[1].degree, "Ingeniería");
+  assert.equal(parsed.educationEntries[1].field, "Sistemas Computacionales");
+
+  assert.equal(parsed.projectEntries.length, 1);
+  assert.equal(parsed.projectEntries[0].name, "Monitor de Liquidez MX");
+});
+
+test("extractTextFromFile + parseCvTextWithHeuristics parses multi-job PDF cleanly without page markers", async () => {
+  const doc = new jsPDF({ unit: "pt", format: "letter" });
+  const lines = [
+    "Lucía Fernández Ramírez",
+    "lucia.fernandez@example.com | +52 55 2222 3333 | Mexico City, Mexico",
+    "Summary",
+    "Analytics Engineer building SQL and Python pipelines.",
+    "Skills",
+    "SQL, Python, dbt, Power BI, C++, .NET",
+    "Work Experience",
+    "Senior Data Engineer | Clip",
+    "Mexico City, Mexico | Feb 2022 - Present",
+    "- Built real-time merchant settlement pipelines in Python and Snowflake.",
+    "Data Analyst | Kavak",
+    "CDMX | Jan 2020 - Jan 2022",
+    "- Created Power BI inventory dashboards for Mexico operations.",
+    "Education",
+    "B.S. in Computer Science | UNAM | 2015 - 2019",
+  ];
+  let y = 50;
+  for (const line of lines) {
+    doc.text(line, 40, y);
+    y += 18;
+  }
+
+  const pdfBuf = Buffer.from(doc.output("arraybuffer"));
+  const text = await extractTextFromFile(pdfBuf, "multi-job.pdf");
+  const parsed = parseCvTextWithHeuristics(text);
+
+  assert.equal(parsed.fullName, "Lucía Fernández Ramírez");
+  assert.equal(parsed.experienceEntries.length, 2);
+  assert.equal(parsed.experienceEntries[0].company, "Clip");
+  assert.equal(parsed.experienceEntries[0].current, true);
+  assert.equal(parsed.experienceEntries[1].company, "Kavak");
+  assert.equal(parsed.experienceEntries[1].current, false);
+  assert.equal(parsed.educationEntries.length, 1);
+  assert.equal(parsed.educationEntries[0].school, "UNAM");
+  // Ensure pdf-parse page footer marker "-- 1 of 1 --" did not leak into education
+  assert.ok(
+    !parsed.educationEntries.some((e) => e.school.includes("1 of 1") || e.degree.includes("1 of 1")),
+    `Page footer marker leaked into education: ${JSON.stringify(parsed.educationEntries)}`
+  );
 });

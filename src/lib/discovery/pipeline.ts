@@ -8,7 +8,7 @@ import { mapJobPostingRow } from "@/lib/public-jobs";
 import { createServiceRoleClient } from "@/lib/supabase/service-role";
 import type { TableInsert, TableRow, TableUpdate } from "@/lib/db-types";
 import type { JobPosting } from "@/lib/types";
-import type { IngestLayer, JobAdapter, JobFilter, RawJob } from "./types";
+import type { IngestCadence, IngestLayer, JobAdapter, JobFilter, RawJob } from "./types";
 
 const DB_CHUNK_SIZE = 100;
 
@@ -76,6 +76,12 @@ export interface SyncOptions {
   title?: string;
   limit?: number;
   layer?: IngestLayer;
+  /** Optional scheduling cadence filter ("direct" for 6h unlimited, "quota" for daily Layer 3). */
+  cadence?: IngestCadence;
+  /** Optional per-run query cap forwarded to quota-budgeted Layer 3 adapters. */
+  maxQueries?: number;
+  /** When true, skips global middleman remote boards during sync. */
+  excludeGlobalRemoteBoards?: boolean;
   adapterId?: string;
   persist?: boolean;
   registry?: AdapterRegistry;
@@ -351,6 +357,10 @@ export async function runJobSync(options: SyncOptions = {}): Promise<SyncResult>
   const targetAdapters: JobAdapter[] = registry.filter({
     id: options.adapterId,
     layer: options.layer,
+    cadence: options.cadence,
+    excludeSourceKinds: options.excludeGlobalRemoteBoards
+      ? ["global_remote_board"]
+      : undefined,
     sector: sector && sector.toLowerCase() !== "all" ? sector : undefined,
     country,
     enabledOnly: true,
@@ -362,6 +372,7 @@ export async function runJobSync(options: SyncOptions = {}): Promise<SyncResult>
     location,
     title: options.title,
     limit: options.limit,
+    maxQueries: options.maxQueries,
     requireEntryLevel: options.requireEntryLevel,
     fetchImpl: options.fetchImpl,
     now,

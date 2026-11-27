@@ -1,4 +1,4 @@
-import type { IngestLayer, JobAdapter } from "./types";
+import type { IngestCadence, IngestLayer, JobAdapter, JobSourceKind } from "./types";
 import { createOpenJobsAdapter, openJobsAdapter, type OpenJobsAdapterConfig } from "./adapters/open-jobs";
 import { createSafranAdapter, type SafranAdapterConfig } from "./adapters/safran-drupal";
 import { createWorkdayAdapter, type WorkdayAdapterConfig } from "./adapters/workday";
@@ -44,7 +44,13 @@ export interface AdapterFilterCriteria {
   location?: string;
   id?: string;
   layer?: IngestLayer;
+  cadence?: IngestCadence;
+  excludeSourceKinds?: readonly JobSourceKind[];
   enabledOnly?: boolean;
+}
+
+export function resolveAdapterCadence(adapter: JobAdapter): IngestCadence {
+  return adapter.cadence ?? (adapter.layer === 3 ? "quota" : "direct");
 }
 
 function normalizeCountryToken(value?: string): string {
@@ -99,10 +105,15 @@ export class AdapterRegistry {
 
   filter(criteria: AdapterFilterCriteria): JobAdapter[] {
     const enabledOnly = criteria.enabledOnly ?? false;
+    const excludedKinds = criteria.excludeSourceKinds?.length
+      ? new Set<JobSourceKind>(criteria.excludeSourceKinds)
+      : null;
     return this.getAll().filter((a) => {
       if (enabledOnly && a.enabled === false) return false;
       if (criteria.id && a.id.toLowerCase() !== criteria.id.toLowerCase()) return false;
       if (criteria.layer !== undefined && a.layer !== criteria.layer) return false;
+      if (criteria.cadence && resolveAdapterCadence(a) !== criteria.cadence) return false;
+      if (excludedKinds && a.sourceKind && excludedKinds.has(a.sourceKind)) return false;
       if (
         criteria.sector &&
         criteria.sector.toLowerCase() !== "all" &&

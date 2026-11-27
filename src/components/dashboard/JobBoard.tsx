@@ -2,7 +2,6 @@
 
 import { useState, useMemo, useEffect } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { JobBoardCard } from "./JobBoardCard";
 import { JobBoardDetail } from "./JobBoardDetail";
 import { WindLines } from "./WindLines";
@@ -49,7 +48,6 @@ export function JobBoard({
   onProfilesUpdated,
   onSelectionChange,
 }: JobBoardProps) {
-  const router = useRouter();
   const [selectedId, setSelectedId] = useState<string | null>(
     initialSelectedJobId && jobs.some((job) => job.id === initialSelectedJobId)
       ? initialSelectedJobId
@@ -67,11 +65,6 @@ export function JobBoard({
     propActiveProfile?.id ?? null
   );
   const [sortByMatch, setSortByMatch] = useState<boolean>(false);
-  const [isSyncing, setIsSyncing] = useState<boolean>(false);
-  const [syncFeedback, setSyncFeedback] = useState<{
-    kind: "success" | "error";
-    message: string;
-  } | null>(null);
 
   const enabledSectors = getEnabledSectors();
   const mexicoHubs = getMexicoHubs();
@@ -125,51 +118,6 @@ export function JobBoard({
     }
     setLocalProfiles(payload.profiles);
     setLocalActiveProfileId(payload.activeProfileId);
-  };
-
-  const handleSyncNow = async () => {
-    if (isSyncing) return;
-    setIsSyncing(true);
-    setSyncFeedback(null);
-    try {
-      const response = await fetch("/api/jobs/sync", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sector: activeSector !== "all" ? activeSector : undefined,
-        }),
-      });
-      const payload = (await response.json().catch(() => null)) as {
-        success?: boolean;
-        upserted?: number;
-        total?: number;
-        removedClosed?: number;
-        staleClosed?: number;
-        error?: string;
-      } | null;
-
-      if (!response.ok || !payload?.success) {
-        throw new Error(payload?.error || `Sync failed (HTTP ${response.status})`);
-      }
-
-      const upserted = payload.upserted ?? payload.total ?? 0;
-      const closed = (payload.removedClosed ?? 0) + (payload.staleClosed ?? 0);
-      setSyncFeedback({
-        kind: "success",
-        message:
-          closed > 0
-            ? `Synced ${upserted} Job Postings (${closed} closed).`
-            : `Synced ${upserted} Job Postings.`,
-      });
-      router.refresh();
-    } catch (err) {
-      setSyncFeedback({
-        kind: "error",
-        message: err instanceof Error ? err.message : "Failed to sync Job Postings.",
-      });
-    } finally {
-      setIsSyncing(false);
-    }
   };
 
   // Compute live 4-axis Match Score & apply strict Sector, unified Hub, Location, Experience, Citizenship/ITAR, and Apply Scope filters
@@ -266,30 +214,9 @@ export function JobBoard({
               </>
             )}
           </p>
-          {syncFeedback && (
-            <p
-              role="status"
-              className={`mt-1.5 text-xs font-medium ${
-                syncFeedback.kind === "error" ? "text-red-600" : "text-emerald-700"
-              }`}
-            >
-              {syncFeedback.message}
-            </p>
-          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {!isGuest && (
-            <button
-              type="button"
-              onClick={handleSyncNow}
-              disabled={isSyncing}
-              className="rounded-full border border-line bg-white px-3.5 py-1.5 text-xs font-semibold text-sky-deep shadow-2xs transition-colors hover:bg-sky-soft disabled:opacity-60 flex items-center gap-1.5"
-            >
-              {isSyncing ? "Syncing..." : "Sync Now"}
-            </button>
-          )}
-
           <Link
             href={getGuestGatedHref("/cv-customizer", isGuest, "signup")}
             className="rounded-full border border-line bg-white px-3.5 py-1.5 text-xs font-semibold text-slate shadow-2xs transition-colors hover:bg-surface hover:text-ink flex items-center gap-1.5"
