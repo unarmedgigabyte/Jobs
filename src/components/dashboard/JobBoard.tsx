@@ -1,22 +1,44 @@
 "use client";
 
-import { useState, useMemo, useEffect } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { JobBoardCard } from "./JobBoardCard";
 import { JobBoardDetail } from "./JobBoardDetail";
+import { FilterDropdownPill, type DropdownPillOption } from "./FilterDropdownPill";
 import { WindLines } from "./WindLines";
+import { LocationSearchInput } from "@/components/geo";
+import {
+  MEXICO_CITY_LOCATION_OPTION,
+  REMOTE_LOCATION_OPTION,
+  WORLDWIDE_LOCATION_OPTION,
+  type LocationOption,
+} from "@/lib/location-types";
 import type { CloudResumeProfile, JobPosting } from "@/lib/types";
-import { getEnabledSectors, getMexicoHubs, getSectorById } from "@/lib/sectors";
+import { getEnabledSectors, getSectorById } from "@/lib/sectors";
 import {
   fetchResumeProfiles,
-  setActiveCloudResumeProfile,
   type ResumeProfilesPayload,
 } from "@/lib/resume-profiles-client";
 import {
+  DEFAULT_FEED_LOCATION,
+  extractAvailableCompanies,
   filterAndScoreDashboardJobs,
+  isWorldwideLocationQuery,
   type CandidateDashboardContext,
 } from "@/lib/dashboard-jobs";
-import { getExperienceTierOption } from "@/lib/landing-search";
+import {
+  EXPERIENCE_TIERS,
+  normalizeExperienceTier,
+} from "@/lib/landing-search";
+import {
+  DATE_POSTED_OPTIONS,
+  EMPLOYMENT_TYPE_OPTIONS,
+  WORKPLACE_TYPE_OPTIONS,
+  type DatePostedFilter,
+  type EmploymentTypeFilter,
+  type WorkplaceTypeFilter,
+} from "@/lib/job-feed-format";
+import { normalizeGeoText } from "@/lib/countries";
 import { getGuestGatedHref } from "@/lib/redirect-next";
 
 export interface JobBoardProps {
@@ -32,6 +54,48 @@ export interface JobBoardProps {
   onSelectActiveProfile?: (profileId: string) => void | Promise<void>;
   onProfilesUpdated?: (payload: ResumeProfilesPayload) => void;
   onSelectionChange?: (hasSelectedJob: boolean) => void;
+  /**
+   * Hook point for downstream #46 (Slide-over AI Tailoring Session Drawer).
+   */
+  onCustomizeResume?: (job: JobPosting) => void;
+}
+
+function resolveInitialLocationState(initialLocationQuery: string): {
+  query: string;
+  option: LocationOption | null;
+} {
+  const trimmed = initialLocationQuery.trim();
+  if (!trimmed) {
+    return {
+      query: DEFAULT_FEED_LOCATION.label,
+      option: DEFAULT_FEED_LOCATION,
+    };
+  }
+  const norm = normalizeGeoText(trimmed);
+  if (norm === "worldwide" || norm === "global") {
+    return {
+      query: WORLDWIDE_LOCATION_OPTION.label,
+      option: WORLDWIDE_LOCATION_OPTION,
+    };
+  }
+  if (norm === "remote" || norm === "remoto") {
+    return {
+      query: REMOTE_LOCATION_OPTION.label,
+      option: REMOTE_LOCATION_OPTION,
+    };
+  }
+  if (
+    norm === "mexico city" ||
+    norm === "cdmx" ||
+    norm === "ciudad de mexico" ||
+    norm.startsWith("mexico city,")
+  ) {
+    return {
+      query: MEXICO_CITY_LOCATION_OPTION.label,
+      option: MEXICO_CITY_LOCATION_OPTION,
+    };
+  }
+  return { query: trimmed, option: null };
 }
 
 export function JobBoard({
@@ -44,30 +108,48 @@ export function JobBoard({
   initialLocationQuery = "",
   initialExperienceLevel = "",
   initialSelectedJobId = null,
-  onSelectActiveProfile,
   onProfilesUpdated,
   onSelectionChange,
+  onCustomizeResume,
 }: JobBoardProps) {
+  const initialLocation = useMemo(
+    () => resolveInitialLocationState(initialLocationQuery),
+    [initialLocationQuery]
+  );
+
   const [selectedId, setSelectedId] = useState<string | null>(
     initialSelectedJobId && jobs.some((job) => job.id === initialSelectedJobId)
       ? initialSelectedJobId
       : null
   );
-  const [activeSector, setActiveSector] = useState<string>("all");
-  const [activeHub, setActiveHub] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState<string>(initialSearchQuery);
-  const [locationQuery, setLocationQuery] = useState<string>(initialLocationQuery);
-  const [experienceLevel, setExperienceLevel] = useState<string>(initialExperienceLevel);
-  const [filterItarOnly, setFilterItarOnly] = useState<boolean>(false);
-  const [filterActiveOnly, setFilterActiveOnly] = useState<boolean>(false);
-  const [localProfiles, setLocalProfiles] = useState<CloudResumeProfile[]>(propProfiles ?? []);
+  const [locationQuery, setLocationQuery] = useState<string>(initialLocation.query);
+  const [locationOption, setLocationOption] = useState<LocationOption | null>(
+    initialLocation.option
+  );
+  const [datePosted, setDatePosted] = useState<DatePostedFilter>("any");
+  const [selectedCompany, setSelectedCompany] = useState<string>("all");
+  const [workplaceType, setWorkplaceType] = useState<WorkplaceTypeFilter>("all");
+  const [experienceLevel, setExperienceLevel] = useState<string>(
+    normalizeExperienceTier(initialExperienceLevel)
+  );
+  const [employmentType, setEmploymentType] = useState<EmploymentTypeFilter>("all");
+  const [activeSector, setActiveSector] = useState<string>("all");
+  const [sortByMatch, setSortByMatch] = useState<boolean>(false);
+
+  const [localProfiles, setLocalProfiles] = useState<CloudResumeProfile[]>(
+    propProfiles ?? []
+  );
   const [localActiveProfileId, setLocalActiveProfileId] = useState<string | null>(
     propActiveProfile?.id ?? null
   );
-  const [sortByMatch, setSortByMatch] = useState<boolean>(false);
 
-  const enabledSectors = getEnabledSectors();
-  const mexicoHubs = getMexicoHubs();
+  // Kept mounted across split-pane transitions so clicking between roles preserves exact list scroll position
+  const listScrollRef = useRef<HTMLDivElement>(null);
+
+  const enabledSectors = useMemo(() => getEnabledSectors(), []);
+  const availableCompanies = useMemo(() => extractAvailableCompanies(jobs), [jobs]);
+
   const activeSectorLabel =
     activeSector === "all"
       ? "All Sectors"
@@ -100,17 +182,6 @@ export function JobBoard({
         profiles[0] ??
         null;
 
-  const handleSelectActiveProfile = async (profileId: string) => {
-    if (onSelectActiveProfile) {
-      await onSelectActiveProfile(profileId);
-      return;
-    }
-    setLocalActiveProfileId(profileId);
-    const payload = await setActiveCloudResumeProfile(profileId);
-    setLocalProfiles(payload.profiles);
-    setLocalActiveProfileId(payload.activeProfileId);
-  };
-
   const handleProfilesUpdated = (payload: ResumeProfilesPayload) => {
     if (onProfilesUpdated) {
       onProfilesUpdated(payload);
@@ -120,17 +191,25 @@ export function JobBoard({
     setLocalActiveProfileId(payload.activeProfileId);
   };
 
-  // Compute live 4-axis Match Score & apply strict Sector, unified Hub, Location, Experience, Citizenship/ITAR, and Apply Scope filters
+  const includeGlobalRemoteBoards = isWorldwideLocationQuery(
+    locationQuery,
+    locationOption
+  );
+
+  // Live 4-axis Match Score + unified Location + full LinkedIn filter bar
   const filteredJobs = useMemo(
     () =>
       filterAndScoreDashboardJobs(jobs, {
         activeSector,
-        activeHub,
         searchQuery,
         locationQuery,
+        locationOption,
+        datePosted,
+        company: selectedCompany,
+        workplaceType,
         experienceLevel,
-        filterItarOnly,
-        filterActiveOnly,
+        employmentType,
+        includeGlobalRemoteBoards,
         sortByMatch: isGuest ? false : sortByMatch,
         activeProfile: isGuest ? null : activeProfile,
         candidate,
@@ -138,12 +217,15 @@ export function JobBoard({
     [
       jobs,
       activeSector,
-      activeHub,
       searchQuery,
       locationQuery,
+      locationOption,
+      datePosted,
+      selectedCompany,
+      workplaceType,
       experienceLevel,
-      filterItarOnly,
-      filterActiveOnly,
+      employmentType,
+      includeGlobalRemoteBoards,
       sortByMatch,
       isGuest,
       activeProfile,
@@ -151,7 +233,7 @@ export function JobBoard({
     ]
   );
 
-  // Also keep selected Job Posting dynamically scored against the current Active Resume
+  // Keep selected Job Posting dynamically scored against the current Active Resume
   const selected = useMemo(() => {
     if (!selectedId) return null;
     const inFiltered = filteredJobs.find((job) => job.id === selectedId);
@@ -160,75 +242,155 @@ export function JobBoard({
     if (!raw) return null;
     const rescored = filterAndScoreDashboardJobs([raw], {
       activeSector: "all",
-      activeHub: "all",
-      activeProfile,
+      includeGlobalRemoteBoards: true,
+      activeProfile: isGuest ? null : activeProfile,
       candidate: candidate
         ? { ...candidate, hideRestrictedCitizenshipJobs: false, applyScope: "worldwide" }
         : null,
     });
     return rescored[0] ?? raw;
-  }, [selectedId, filteredJobs, jobs, activeProfile, candidate]);
+  }, [selectedId, filteredJobs, jobs, isGuest, activeProfile, candidate]);
 
   const selectJob = (id: string | null) => {
     setSelectedId(id);
     onSelectionChange?.(Boolean(id));
   };
 
+  // Dropdown options
+  const datePostedOptions: DropdownPillOption[] = useMemo(
+    () => DATE_POSTED_OPTIONS.map((o) => ({ value: o.value, label: o.label })),
+    []
+  );
+
+  const companyOptions: DropdownPillOption[] = useMemo(
+    () => [
+      { value: "all", label: "All companies" },
+      ...availableCompanies.map((c) => ({
+        value: c.name,
+        label: c.name,
+        count: c.count,
+      })),
+    ],
+    [availableCompanies]
+  );
+
+  const workplaceOptions: DropdownPillOption[] = useMemo(
+    () => [
+      { value: "all", label: "All workplaces" },
+      ...WORKPLACE_TYPE_OPTIONS.filter((o) => o.value !== "all").map((o) => ({
+        value: o.value,
+        label: o.label,
+      })),
+    ],
+    []
+  );
+
+  const experienceOptions: DropdownPillOption[] = useMemo(
+    () =>
+      EXPERIENCE_TIERS.map((tier) => ({
+        value: tier.id,
+        label: tier.shortLabel,
+        subtitle: tier.yearsRange || undefined,
+      })),
+    []
+  );
+
+  const employmentOptions: DropdownPillOption[] = useMemo(
+    () => [
+      { value: "all", label: "All types" },
+      ...EMPLOYMENT_TYPE_OPTIONS.filter((o) => o.value !== "all").map((o) => ({
+        value: o.value,
+        label: o.label,
+      })),
+    ],
+    []
+  );
+
+  const sectorOptions: DropdownPillOption[] = useMemo(
+    () => [
+      { value: "all", label: "All Sectors" },
+      ...enabledSectors.map((sec) => ({ value: sec.id, label: sec.name })),
+    ],
+    [enabledSectors]
+  );
+
+  const hasNonDefaultFilters =
+    Boolean(searchQuery.trim()) ||
+    locationQuery !== DEFAULT_FEED_LOCATION.label ||
+    datePosted !== "any" ||
+    selectedCompany !== "all" ||
+    workplaceType !== "all" ||
+    experienceLevel !== "" ||
+    employmentType !== "all" ||
+    activeSector !== "all";
+
+  const resetAllFilters = () => {
+    setSearchQuery("");
+    setLocationQuery(DEFAULT_FEED_LOCATION.label);
+    setLocationOption(DEFAULT_FEED_LOCATION);
+    setDatePosted("any");
+    setSelectedCompany("all");
+    setWorkplaceType("all");
+    setExperienceLevel("");
+    setEmploymentType("all");
+    setActiveSector("all");
+  };
+
+  const isSplitPane = Boolean(selected);
+
   return (
-    <div className="flex h-full flex-col space-y-6">
-      {/* Top Header & Mode Bar */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+    <div className="flex h-full min-w-0 flex-col space-y-4">
+      {/* Compact Header Row */}
+      <div className="flex flex-col justify-between gap-3 md:flex-row md:items-center">
         <div>
           <h1 className="font-display text-2xl font-bold tracking-tight text-ink">
             Job Feed
           </h1>
-          <p className="text-xs text-slate mt-1">
+          <p className="mt-0.5 text-xs text-slate">
             {isGuest ? (
               <>
                 Browsing live Job Postings in{" "}
                 <span className="font-semibold text-sky-deep">Guest Preview</span>.{" "}
                 <Link
                   href="/signup?next=%2Fdashboard"
-                  className="text-sky-deep underline"
+                  className="font-semibold text-sky-deep underline"
                 >
                   Sign up free
                 </Link>{" "}
                 for personalized Match Scores &amp; AI tailoring.
               </>
+            ) : activeProfile ? (
+              <>
+                Scoring against Active Resume:{" "}
+                <strong className="font-semibold text-sky-deep">
+                  {activeProfile.name}
+                </strong>
+              </>
             ) : (
               <>
-                Live Match Scores computed against your cloud Active Resume.
-                {activeProfile ? (
-                  <span className="ml-1 font-medium text-sky-deep">
-                    Scoring against: <strong>{activeProfile.name}</strong>
-                  </span>
-                ) : (
-                  <span className="ml-1 text-slate">
-                    No Active Resume yet —{" "}
-                    <Link href="/cv-customizer" className="text-sky-deep underline">
-                      create one
-                    </Link>
-                    .
-                  </span>
-                )}
+                No Active Resume yet —{" "}
+                <Link href="/cv-customizer" className="font-semibold text-sky-deep underline">
+                  upload or create one
+                </Link>{" "}
+                to see your 0–100 Match Scores.
               </>
             )}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2.5">
           <Link
-            href={getGuestGatedHref("/cv-customizer", isGuest, "signup")}
-            className="rounded-full border border-line bg-white px-3.5 py-1.5 text-xs font-semibold text-slate shadow-2xs transition-colors hover:bg-surface hover:text-ink flex items-center gap-1.5"
+            href={getGuestGatedHref("/dashboard/add-job", isGuest, "signup")}
+            className="rounded-full border border-line bg-white px-3.5 py-1.5 text-xs font-semibold text-sky-deep transition-colors hover:border-sky-deep/40 hover:bg-sky-soft/45"
           >
-            Resume Profiles
+            + Add job
           </Link>
 
-          <div className="flex items-center gap-1 rounded-full bg-white p-1 shadow-sm shadow-ink/5 border border-line">
+          <div className="flex items-center gap-1 rounded-full border border-line bg-white p-1 shadow-2xs">
             <button
               type="button"
               onClick={() => setSortByMatch(false)}
-              className={`rounded-full px-4 py-1.5 text-xs font-semibold transition-all ${
+              className={`rounded-full px-3.5 py-1 text-xs font-semibold transition-all ${
                 !sortByMatch || isGuest
                   ? "bg-sky-soft text-sky-deep"
                   : "text-slate hover:text-ink"
@@ -239,7 +401,7 @@ export function JobBoard({
             {isGuest ? (
               <Link
                 href="/signup?next=%2Fdashboard"
-                className="rounded-full px-4 py-1.5 text-xs font-semibold text-slate transition-all hover:text-sky-deep"
+                className="rounded-full px-3.5 py-1 text-xs font-semibold text-slate transition-all hover:text-sky-deep"
                 title="Sign up to sort by Match Score"
               >
                 Best Match Score
@@ -248,7 +410,7 @@ export function JobBoard({
               <button
                 type="button"
                 onClick={() => setSortByMatch(true)}
-                className={`rounded-full px-4 py-1.5 text-xs font-semibold transition-all ${
+                className={`rounded-full px-3.5 py-1 text-xs font-semibold transition-all ${
                   sortByMatch
                     ? "bg-sky-soft text-sky-deep"
                     : "text-slate hover:text-ink"
@@ -261,153 +423,255 @@ export function JobBoard({
         </div>
       </div>
 
-      {/* Strict Sector & Unified Mexico Hub filter selectors */}
-      <div className="flex flex-col gap-4 rounded-2xl border border-line bg-surface p-4 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex flex-wrap items-center gap-3">
-          <label className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate">
-            Sector
-            <select
-              aria-label="Sector"
-              value={activeSector}
-              onChange={(e) => {
-                setActiveSector(e.target.value);
-              }}
-              className="rounded-xl border border-line bg-white px-3 py-2 text-xs font-medium normal-case tracking-normal text-ink focus:border-sky-deep focus:outline-none"
+      {/* LinkedIn + Jobright Unified Filter Bar */}
+      <section
+        aria-label="Job Feed filters"
+        className="space-y-3 rounded-2xl border border-line bg-white/95 p-3.5 shadow-sm shadow-ink/5 backdrop-blur-xs"
+      >
+        {/* Primary Search Row: Role/Keyword + Unified Flagged Location Autocomplete */}
+        <div className="grid grid-cols-1 gap-2.5 md:grid-cols-[minmax(0,1.25fr)_minmax(240px,0.95fr)]">
+          <div className="relative flex items-center rounded-xl border border-line bg-surface-raised/40 px-3 py-2 transition-colors focus-within:border-sky-deep focus-within:bg-white focus-within:ring-2 focus-within:ring-sky-soft">
+            <svg
+              viewBox="0 0 20 20"
+              fill="none"
+              aria-hidden="true"
+              className="mr-2 h-4 w-4 shrink-0 text-slate/70"
             >
-              <option value="all">All Sectors</option>
-              {enabledSectors.map((sec) => (
-                <option key={sec.id} value={sec.id}>
-                  {sec.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate">
-            Hub
-            <select
-              aria-label="Hub"
-              value={activeHub}
-              onChange={(e) => setActiveHub(e.target.value)}
-              className="rounded-xl border border-line bg-white px-3 py-2 text-xs font-medium normal-case tracking-normal text-ink focus:border-sky-deep focus:outline-none"
-            >
-              <option value="all">All Hubs</option>
-              {mexicoHubs.map((hub) => (
-                <option key={hub.id} value={hub.id}>
-                  {hub.name}
-                </option>
-              ))}
-            </select>
-          </label>
+              <circle
+                cx="9"
+                cy="9"
+                r="5.75"
+                stroke="currentColor"
+                strokeWidth="1.6"
+              />
+              <path
+                d="m13.5 13.5 3.25 3.25"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+              />
+            </svg>
+            <input
+              type="text"
+              aria-label="Search roles, skills, or companies"
+              placeholder="Search title, skill, or keyword (e.g. Data Analyst, SQL)..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="w-full bg-transparent text-xs font-medium text-ink placeholder:font-normal placeholder:text-slate/70 focus:outline-none"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                aria-label="Clear search query"
+                onClick={() => setSearchQuery("")}
+                className="ml-1.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-slate/70 hover:bg-ink/5 hover:text-ink"
+              >
+                ×
+              </button>
+            )}
+          </div>
+
+          <LocationSearchInput
+            aria-label="Location filter"
+            variant="compact"
+            value={locationQuery}
+            selectedOption={locationOption}
+            includeWorldwide={true}
+            includeRemote={true}
+            clearable={true}
+            placeholder="City, country, Remote, or Worldwide..."
+            onChange={(nextText) => {
+              setLocationQuery(nextText);
+              setLocationOption(null);
+            }}
+            onSelect={(option) => {
+              setLocationQuery(option.label);
+              setLocationOption(option);
+            }}
+            onClear={() => {
+              setLocationQuery("");
+              setLocationOption(null);
+            }}
+          />
         </div>
 
-        {/* Search and Boolean Filters */}
-        <div className="flex flex-wrap items-center gap-3">
-          <input
-            type="text"
-            placeholder="Search keywords, titles, companies..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="rounded-full border border-line bg-white px-4 py-1.5 text-xs text-ink placeholder:text-slate/60 focus:border-sky-deep focus:outline-none w-full sm:w-64"
+        {/* LinkedIn Filter Pill Dropdowns Row */}
+        <div className="flex flex-wrap items-center gap-2">
+          <FilterDropdownPill
+            label="Date posted"
+            value={datePosted}
+            defaultValue="any"
+            options={datePostedOptions}
+            onChange={(v) => setDatePosted(v as DatePostedFilter)}
           />
 
-          <Link
-            href={getGuestGatedHref("/dashboard/add-job", isGuest, "signup")}
-            className="text-xs font-medium text-sky-deep underline"
-          >
-            + Add a job manually
-          </Link>
+          <FilterDropdownPill
+            label="Company"
+            value={selectedCompany}
+            defaultValue="all"
+            options={companyOptions}
+            searchable={true}
+            searchPlaceholder="Search company..."
+            onChange={(v) => setSelectedCompany(v)}
+          />
 
-          <label className="flex items-center gap-1.5 text-xs text-slate cursor-pointer font-medium select-none">
-            <input
-              type="checkbox"
-              checked={filterItarOnly}
-              onChange={(e) => setFilterItarOnly(e.target.checked)}
-              className="rounded border-line text-sky-deep focus:ring-0"
-            />
-            <span>ITAR only</span>
-          </label>
+          <FilterDropdownPill
+            label="Workplace"
+            value={workplaceType}
+            defaultValue="all"
+            options={workplaceOptions}
+            onChange={(v) => setWorkplaceType(v as WorkplaceTypeFilter)}
+          />
 
-          <label className="flex items-center gap-1.5 text-xs text-slate cursor-pointer font-medium select-none">
-            <input
-              type="checkbox"
-              checked={filterActiveOnly}
-              onChange={(e) => setFilterActiveOnly(e.target.checked)}
-              className="rounded border-line text-sky-deep focus:ring-0"
-            />
-            <span>Active only</span>
-          </label>
-        </div>
-      </div>
+          <FilterDropdownPill
+            label="Experience"
+            value={experienceLevel}
+            defaultValue=""
+            options={experienceOptions}
+            onChange={(v) => setExperienceLevel(v)}
+          />
 
-      {/* Active pre-applied landing filter chips */}
-      {(locationQuery || experienceLevel) && (
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="font-medium text-slate">Active filters:</span>
-          {locationQuery && (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-deep/20 bg-sky-soft/70 px-3 py-1 font-medium text-sky-deep">
-              Location: {locationQuery}
-              <button
-                type="button"
-                onClick={() => setLocationQuery("")}
-                aria-label="Clear location filter"
-                className="ml-0.5 rounded-full px-1 hover:bg-sky-deep/15"
-              >
-                ×
-              </button>
-            </span>
-          )}
-          {experienceLevel && (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-deep/20 bg-sky-soft/70 px-3 py-1 font-medium text-sky-deep">
-              Experience: {getExperienceTierOption(experienceLevel).label}
-              <button
-                type="button"
-                onClick={() => setExperienceLevel("")}
-                aria-label="Clear experience filter"
-                className="ml-0.5 rounded-full px-1 hover:bg-sky-deep/15"
-              >
-                ×
-              </button>
-            </span>
+          <FilterDropdownPill
+            label="Employment"
+            value={employmentType}
+            defaultValue="all"
+            options={employmentOptions}
+            onChange={(v) => setEmploymentType(v as EmploymentTypeFilter)}
+          />
+
+          <FilterDropdownPill
+            label="Sector"
+            value={activeSector}
+            defaultValue="all"
+            options={sectorOptions}
+            onChange={(v) => setActiveSector(v)}
+          />
+
+          {hasNonDefaultFilters && (
+            <button
+              type="button"
+              onClick={resetAllFilters}
+              className="ml-auto rounded-full px-3 py-1.5 text-xs font-semibold text-slate transition-colors hover:bg-surface-raised hover:text-ink"
+            >
+              Reset
+            </button>
           )}
         </div>
-      )}
+      </section>
 
-      {/* Main Content Area */}
-      {selected ? (
-        <JobBoardDetail
-          job={selected}
-          onBack={() => selectJob(null)}
-          profiles={profiles}
-          activeProfile={activeProfile}
-          candidate={candidate}
-          isGuest={isGuest}
-          onSelectActiveProfile={handleSelectActiveProfile}
-          onProfilesUpdated={handleProfilesUpdated}
-        />
-      ) : filteredJobs.length === 0 ? (
-        <div className="rounded-2xl bg-white py-16 text-center shadow-md shadow-ink/5 border border-line">
-          <WindLines className="mx-auto mb-4 h-8 w-32 text-sky" />
-          <p className="font-display text-lg text-ink">No matching Job Postings found.</p>
-          <p className="mt-2 text-sm text-slate">
-            Try selecting &ldquo;All Hubs&rdquo;, &ldquo;All Sectors&rdquo;, or clearing search filters to see all available Job Postings.
-          </p>
-        </div>
-      ) : (
-        <div className="space-y-3 overflow-y-auto">
-          <div className="text-xs text-slate font-medium px-1">
-            Showing <strong>{filteredJobs.length}</strong> Job Postings across{" "}
-            {activeSectorLabel}
+      {/* Main Feed / LinkedIn Split-Pane Workspace */}
+      <div
+        className={
+          isSplitPane
+            ? "grid min-h-0 flex-1 grid-cols-1 gap-4 lg:h-[calc(100vh-14.5rem)] lg:grid-cols-[minmax(340px,410px)_minmax(0,1fr)]"
+            : "flex min-h-0 flex-1 flex-col"
+        }
+      >
+        {/* Persistent Scrollable Job List Column (stays mounted across role switches to preserve scrollTop) */}
+        <div
+          ref={listScrollRef}
+          className={`min-w-0 space-y-2.5 ${
+            isSplitPane
+              ? "hidden lg:block lg:h-full lg:overflow-y-auto lg:pr-1"
+              : "w-full"
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-slate">
+            <span>
+              Showing <strong className="text-ink">{filteredJobs.length}</strong>{" "}
+              {filteredJobs.length === 1 ? "Job Posting" : "Job Postings"}
+              {locationQuery ? (
+                <>
+                  {" "}
+                  in <strong className="text-ink">{locationQuery}</strong>
+                </>
+              ) : null}
+              {activeSector !== "all" ? ` · ${activeSectorLabel}` : ""}
+            </span>
+
+            {!includeGlobalRemoteBoards && (
+              <button
+                type="button"
+                onClick={() => {
+                  setLocationQuery(WORLDWIDE_LOCATION_OPTION.label);
+                  setLocationOption(WORLDWIDE_LOCATION_OPTION);
+                }}
+                className="text-[11px] font-medium text-sky-deep hover:underline"
+              >
+                Expand to Worldwide
+              </button>
+            )}
           </div>
-          {filteredJobs.map((job) => (
-            <JobBoardCard
-              key={job.id}
-              job={job}
-              isGuest={isGuest}
-              onSelect={() => selectJob(job.id)}
-            />
-          ))}
+
+          {filteredJobs.length === 0 ? (
+            <div className="rounded-2xl border border-line bg-white px-6 py-14 text-center shadow-sm shadow-ink/5">
+              <WindLines className="mx-auto mb-4 h-7 w-28 text-sky" />
+              <p className="font-display text-base font-bold text-ink">
+                No matching Job Postings found.
+              </p>
+              <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-slate">
+                Try switching Location to{" "}
+                <strong className="text-ink">Mexico</strong> or{" "}
+                <strong className="text-ink">Worldwide</strong>, or reset your active
+                filter pills.
+              </p>
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                {!includeGlobalRemoteBoards && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLocationQuery(WORLDWIDE_LOCATION_OPTION.label);
+                      setLocationOption(WORLDWIDE_LOCATION_OPTION);
+                    }}
+                    className="rounded-full bg-sky-deep px-4 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-sky"
+                  >
+                    Search Worldwide
+                  </button>
+                )}
+                {hasNonDefaultFilters && (
+                  <button
+                    type="button"
+                    onClick={resetAllFilters}
+                    className="rounded-full border border-line bg-white px-4 py-1.5 text-xs font-semibold text-ink transition-colors hover:bg-surface-raised"
+                  >
+                    Reset filters
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            filteredJobs.map((job) => (
+              <JobBoardCard
+                key={job.id}
+                job={job}
+                isSelected={job.id === selectedId}
+                compact={isSplitPane}
+                isGuest={isGuest}
+                hasActiveResume={Boolean(activeProfile)}
+                onSelect={() => selectJob(job.id)}
+              />
+            ))
+          )}
         </div>
-      )}
+
+        {/* Right Split-Pane Jobright Detail Panel */}
+        {selected && (
+          <div className="min-h-0 min-w-0 lg:h-full">
+            <JobBoardDetail
+              job={selected}
+              allJobs={jobs}
+              onBack={() => selectJob(null)}
+              onSelectJob={(nextJobId) => selectJob(nextJobId)}
+              onCustomizeResume={onCustomizeResume}
+              profiles={profiles}
+              activeProfile={activeProfile}
+              candidate={candidate}
+              isGuest={isGuest}
+              onProfilesUpdated={handleProfilesUpdated}
+            />
+          </div>
+        )}
+      </div>
     </div>
   );
 }
