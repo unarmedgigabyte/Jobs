@@ -2,7 +2,16 @@ import type { WorkplaceType } from "@/lib/db-types";
 import { classifyJobSectorAndHub } from "@/lib/sectors";
 import { computeFreshnessVerdict } from "../freshness";
 import { isMexicoOrLatamEligible } from "../location";
-import type { FetchResult, IngestLayer, JobAdapter, JobFilter, RawJob } from "../types";
+import { GLOBAL_MIDDLEMAN_REMOTE_PREFIX } from "../source-classification";
+import type {
+  FetchResult,
+  IngestCadence,
+  IngestLayer,
+  JobAdapter,
+  JobFilter,
+  JobSourceKind,
+  RawJob,
+} from "../types";
 import { canonicalizeSourceUrl } from "../url";
 import { ATS_FETCH_TIMEOUT_MS, ATS_MAX_CONCURRENCY, atsFetch, mapWithConcurrency } from "./ats-http";
 
@@ -90,6 +99,8 @@ export abstract class FeedAdapter implements JobAdapter {
   abstract readonly id: string;
   abstract readonly name: string;
   abstract readonly layer: IngestLayer;
+  readonly cadence?: IngestCadence;
+  readonly sourceKind?: JobSourceKind;
   readonly sector = "all";
   readonly country = "MX";
 
@@ -189,10 +200,14 @@ export abstract class FeedAdapter implements JobAdapter {
       if (requestedSector && sector !== requestedSector) continue;
 
       seen.add(canonical);
+      const sourceTag =
+        this.sourceKind === "global_remote_board"
+          ? `${GLOBAL_MIDDLEMAN_REMOTE_PREFIX}${this.id}`
+          : this.id;
       jobs.push({
         id: c.id,
         externalKey: `${this.id}:${c.id}`,
-        source: this.id,
+        source: sourceTag,
         title,
         company: c.company.trim() || "Unknown Company",
         location,

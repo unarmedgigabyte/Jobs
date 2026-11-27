@@ -1,6 +1,23 @@
 export type Country = { code: string; name: string; flag: string };
 
-// Converts ISO 3166-1 alpha-2 code to emoji flag
+/**
+ * Normalize geographic text for diacritic-insensitive, case-insensitive lookup.
+ * Example: "España" -> "espana", "Ciudad de México" -> "ciudad de mexico".
+ */
+export function normalizeGeoText(value: string): string {
+  return value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[.'’`]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * @deprecated UI components must render inline SVG flags via `<CountryFlag />`.
+ * Retained only for non-UI legacy compatibility.
+ */
 export function getFlagEmoji(countryCode: string): string {
   if (!countryCode || countryCode.length !== 2) return "🌐";
   const codePoints = countryCode
@@ -31,16 +48,74 @@ export const ISO_COUNTRIES: Country[] = RAW_COUNTRIES.map(([code, name]) => ({
   flag: getFlagEmoji(code),
 }));
 
+// Common Spanish, local-language, and shorthand country aliases (keys are normalized via normalizeGeoText)
+export const COUNTRY_ALIASES_BY_CODE: Record<string, string[]> = {
+  AE: ["uae", "emiratos arabes unidos", "emiratos arabes"],
+  AT: ["osterreich"],
+  BE: ["belgica", "belgique"],
+  BR: ["brasil"],
+  CA: ["canada"],
+  CH: ["suiza", "schweiz", "suisse"],
+  CN: ["prc"],
+  CZ: ["czech republic", "republica checa"],
+  DE: ["alemania", "deutschland"],
+  DK: ["dinamarca"],
+  DO: ["republica dominicana"],
+  EG: ["egipto"],
+  ES: ["espana", "spain"],
+  FI: ["finlandia"],
+  FR: ["francia"],
+  GB: ["uk", "great britain", "england", "britain", "reino unido", "inglaterra"],
+  GR: ["grecia"],
+  IE: ["irlanda"],
+  IT: ["italia"],
+  JP: ["japon", "nippon"],
+  KR: ["corea del sur", "korea"],
+  MA: ["marruecos", "maroc"],
+  MX: ["mex", "mexico"],
+  NL: ["holland", "holanda", "paises bajos"],
+  NO: ["noruega"],
+  NZ: ["nueva zelanda"],
+  PE: ["peru"],
+  PL: ["polonia"],
+  RU: ["rusia"],
+  SE: ["suecia"],
+  SG: ["singapur"],
+  TR: ["turkey", "turquia", "turkiye"],
+  US: ["usa", "united states of america", "estados unidos", "eeuu", "ee uu"],
+  ZA: ["sudafrica"],
+};
+
+const COUNTRY_BY_CODE_MAP = new Map<string, Country>(
+  ISO_COUNTRIES.map((country) => [country.code, country])
+);
+
+const COUNTRY_BY_NORMALIZED_KEY = new Map<string, Country>();
+for (const country of ISO_COUNTRIES) {
+  COUNTRY_BY_NORMALIZED_KEY.set(normalizeGeoText(country.code), country);
+  COUNTRY_BY_NORMALIZED_KEY.set(normalizeGeoText(country.name), country);
+  const aliases = COUNTRY_ALIASES_BY_CODE[country.code] ?? [];
+  for (const alias of aliases) {
+    COUNTRY_BY_NORMALIZED_KEY.set(normalizeGeoText(alias), country);
+  }
+}
+
 export function getCountryByCode(code?: string): Country | undefined {
   if (!code) return undefined;
-  const upper = code.toUpperCase().trim();
-  return ISO_COUNTRIES.find((c) => c.code === upper || c.name.toUpperCase() === upper);
+  const trimmed = code.trim();
+  if (!trimmed) return undefined;
+  const byCode = COUNTRY_BY_CODE_MAP.get(trimmed.toUpperCase());
+  if (byCode) return byCode;
+  return COUNTRY_BY_NORMALIZED_KEY.get(normalizeGeoText(trimmed));
 }
 
 export function getCountryName(code?: string): string {
   return getCountryByCode(code)?.name || code || "";
 }
 
+/**
+ * @deprecated UI components must render inline SVG flags via `<CountryFlag />`.
+ */
 export function getCountryFlag(codeOrName?: string): string {
   if (!codeOrName) return "🌐";
   const found = getCountryByCode(codeOrName);
@@ -50,14 +125,36 @@ export function getCountryFlag(codeOrName?: string): string {
 }
 
 export function searchCountries(query: string): Country[] {
-  const q = query.trim().toLowerCase();
+  const q = normalizeGeoText(query);
   if (!q) return ISO_COUNTRIES;
-  return ISO_COUNTRIES.filter(
-    (c) => c.name.toLowerCase().includes(q) || c.code.toLowerCase().startsWith(q)
-  );
+
+  const scored: Array<{ country: Country; score: number }> = [];
+  for (const country of ISO_COUNTRIES) {
+    const normName = normalizeGeoText(country.name);
+    const normCode = country.code.toLowerCase();
+    const aliases = COUNTRY_ALIASES_BY_CODE[country.code] ?? [];
+
+    let score = 0;
+    if (normCode === q || normName === q || aliases.some((a) => a === q)) {
+      score = 100;
+    } else if (normName.startsWith(q) || aliases.some((a) => a.startsWith(q))) {
+      score = 80;
+    } else if (normCode.startsWith(q)) {
+      score = 70;
+    } else if (normName.includes(q) || aliases.some((a) => a.includes(q))) {
+      score = 50;
+    }
+
+    if (score > 0) {
+      scored.push({ country, score });
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score || a.country.name.localeCompare(b.country.name));
+  return scored.map((entry) => entry.country);
 }
 
-// Major cities catalog for fast, zero-dependency instant autofill
+// Major cities catalog for instant client-side fallback while /api/locations loads
 export interface RecommendedCity {
   city: string;
   region: string;
