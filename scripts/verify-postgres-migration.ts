@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { Pool, type PoolClient } from "pg";
 
+export const MIGRATIONS_DIR = resolve(process.cwd(), "supabase/migrations");
 export const CANONICAL_MIGRATION_PATH = resolve(
-  process.cwd(),
-  "supabase/migrations/20261126000001_canonical_schema.sql"
+  MIGRATIONS_DIR,
+  "20261126000001_canonical_schema.sql"
 );
 
 export interface PostgresVerificationReport {
@@ -87,7 +88,12 @@ export async function verifyPostgresMigration(
     throw new Error("DATABASE_URL is required to run Postgres migration verification.");
   }
 
-  const migrationSql = readFileSync(CANONICAL_MIGRATION_PATH, "utf8");
+  const migrationFiles = readdirSync(MIGRATIONS_DIR)
+    .filter((file) => file.endsWith(".sql"))
+    .sort();
+  const migrationSqlList = migrationFiles.map((file) =>
+    readFileSync(join(MIGRATIONS_DIR, file), "utf8")
+  );
   const scratchSchema = `flowfru_verify_${randomBytes(6).toString("hex")}`;
   const aliceId = randomUUID();
   const bobId = randomUUID();
@@ -136,8 +142,12 @@ export async function verifyPostgresMigration(
         `GRANT USAGE ON SCHEMA "${scratchSchema}" TO anon, authenticated, service_role`
       );
       await setupClient.query(`SET search_path TO "${scratchSchema}", public`);
-      await setupClient.query(migrationSql);
-      await setupClient.query(migrationSql);
+      for (const sql of migrationSqlList) {
+        await setupClient.query(sql);
+      }
+      for (const sql of migrationSqlList) {
+        await setupClient.query(sql);
+      }
 
       // Verify exact 6 tables exist and RLS is enabled on each
       const tablesRes = await setupClient.query<{

@@ -226,3 +226,86 @@ test("updateCandidateProfile rejects unauthenticated requests", async () => {
     ProfileAuthError
   );
 });
+
+test("loadCandidateProfileAndEeo returns synced autofill career preview and updateCandidateProfile preserves it", async () => {
+  const key = randomBytes(32).toString("base64");
+  await withMasterKey(key, async () => {
+    const store = createInMemorySupabaseStore();
+    const user = seedAuthUser(store, { email: "sync-preview@example.com", createPublicUser: true });
+    const supabase = store.asUser(user.id);
+
+    store.tables.profiles.push({
+      id: "prof-sync-1",
+      user_id: user.id,
+      full_name: "Sofía Garza",
+      headline: "Senior Data Analyst",
+      linkedin: "https://linkedin.com/in/sofia",
+      city: "Mexico City",
+      region: "CDMX",
+      country: "Mexico",
+      primary_citizenship: "MX",
+      secondary_citizenship: null,
+      apply_scope: "specific",
+      apply_countries: ["MX"],
+      hide_restricted_citizenship_jobs: false,
+      employment_types: ["Full-time"],
+      phone_encrypted: null,
+      address_encrypted: null,
+      synced_resume_id: "res-active-1",
+      synced_career_json: {
+        headline: "Senior Data Analyst",
+        summary: "Analytics engineer with 5 years SQL & dbt.",
+        skills: ["SQL", "dbt", "Python"],
+        experience: [
+          {
+            id: "exp-1",
+            title: "Senior Data Analyst",
+            company: "Konfío",
+            location: "Mexico City",
+            startDate: "2022",
+            endDate: "Present",
+            current: true,
+            bullets: ["Owned revenue attribution models."],
+          },
+        ],
+        education: [],
+        projects: [],
+      },
+      created_at: "2026-01-01T00:00:00.000Z",
+      updated_at: "2026-01-01T00:00:00.000Z",
+    });
+
+    const loadedBefore = await loadCandidateProfileAndEeo({ supabase });
+    assert.ok(loadedBefore);
+    assert.equal(loadedBefore.profile.syncedResumeId, "res-active-1");
+    assert.equal(loadedBefore.profile.syncedCareer?.headline, "Senior Data Analyst");
+    assert.deepEqual(loadedBefore.profile.syncedCareer?.skills, ["SQL", "dbt", "Python"]);
+
+    // Updating personal info via Profile form must NOT wipe synced_resume_id or synced_career_json
+    await updateCandidateProfile(
+      makeFormData({
+        fullName: "Sofía Garza Updated",
+        phone: "+52 55 1234 0000",
+        address: "Polanco, CDMX",
+        city: "Mexico City",
+        region: "CDMX",
+        country: "Mexico",
+        headline: "Senior Data Analyst",
+        linkedin: "https://linkedin.com/in/sofia",
+        primaryCitizenship: "MX",
+        applyCountries: "MX",
+        gender: "",
+        raceEthnicity: "",
+        veteranStatus: "",
+        disabilityStatus: "",
+      }),
+      { supabase }
+    );
+
+    const loadedAfter = await loadCandidateProfileAndEeo({ supabase });
+    assert.ok(loadedAfter);
+    assert.equal(loadedAfter.profile.fullName, "Sofía Garza Updated");
+    assert.equal(loadedAfter.profile.syncedResumeId, "res-active-1");
+    assert.equal(loadedAfter.profile.syncedCareer?.experience.length, 1);
+  });
+});

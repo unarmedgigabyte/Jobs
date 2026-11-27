@@ -1,4 +1,5 @@
 import { jsPDF } from "jspdf";
+import type { StructuredResumeContent } from "@/lib/structured-resume";
 
 export interface PdfExportOptions {
   fileName?: string;
@@ -92,10 +93,285 @@ export function stripInlineMarkdown(input: string): string {
   return text.replace(/[ \t]{2,}/g, " ").trim();
 }
 
-export function generateAtsVectorPdf(
-  resumeMarkdown: string,
+export function generateStructuredAtsVectorPdf(
+  structured: StructuredResumeContent,
   options: PdfExportOptions = {}
 ): jsPDF {
+  const candidateName =
+    stripInlineMarkdown(options.candidateName || structured.contact.fullName || "Candidate") ||
+    "Candidate";
+
+  const doc = new jsPDF({
+    unit: "pt",
+    format: "letter",
+  });
+
+  doc.setProperties({
+    title: options.jobTitle
+      ? `${candidateName} - ${options.jobTitle}`
+      : `${candidateName} - Resume`,
+    subject: "ATS Vector PDF Resume",
+    author: candidateName,
+    keywords: "ATS, Resume, Vector, FlowFRU",
+    creator: "FlowFRU ATS Vector PDF",
+  });
+
+  const margin = 40;
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const contentWidth = pageWidth - margin * 2;
+  const topY = margin + 12;
+  const maxY = pageHeight - margin;
+  let cursorY = topY;
+
+  const startNewPage = () => {
+    doc.addPage();
+    cursorY = topY;
+  };
+
+  const ensureSpace = (neededHeight: number) => {
+    if (cursorY > topY && cursorY + neededHeight > maxY) {
+      startNewPage();
+    }
+  };
+
+  const drawWrappedLines = (
+    wrapped: string[],
+    x: number,
+    lineHeight: number,
+    afterSpacing: number,
+    bulletX?: number
+  ) => {
+    for (let idx = 0; idx < wrapped.length; idx++) {
+      if (cursorY > maxY) {
+        startNewPage();
+      }
+      if (idx === 0 && bulletX !== undefined) {
+        doc.text("•", bulletX, cursorY);
+      }
+      doc.text(wrapped[idx], x, cursorY);
+      cursorY += lineHeight;
+    }
+    cursorY += afterSpacing;
+  };
+
+  const drawSectionHeading = (title: string) => {
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(11.5);
+    doc.setTextColor(15, 23, 42);
+    const wrapped = doc.splitTextToSize(title.toUpperCase(), contentWidth) as string[];
+    const gapBefore = cursorY > topY ? 10 : 0;
+    ensureSpace(gapBefore + wrapped.length * 14 + 4 + 14 + 14);
+    if (cursorY > topY) {
+      cursorY += gapBefore;
+    }
+    for (const line of wrapped) {
+      if (cursorY > maxY) {
+        startNewPage();
+      }
+      doc.text(line, margin, cursorY);
+      cursorY += 14;
+    }
+    const dividerY = cursorY - 9;
+    if (dividerY <= maxY) {
+      doc.setDrawColor(203, 213, 225);
+      doc.setLineWidth(0.75);
+      doc.line(margin, dividerY, margin + contentWidth, dividerY);
+      cursorY = dividerY + 14;
+    } else {
+      startNewPage();
+    }
+  };
+
+  const drawBullets = (bullets: string[]) => {
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(9.5);
+    doc.setTextColor(51, 65, 85);
+    const bulletX = margin + 8;
+    const textX = margin + 18;
+    const maxBulletWidth = contentWidth - (textX - margin);
+    for (const rawBullet of bullets) {
+      const clean = stripInlineMarkdown(rawBullet);
+      if (!clean) continue;
+      const wrapped = doc.splitTextToSize(clean, maxBulletWidth) as string[];
+      drawWrappedLines(wrapped, textX, 12.5, 3, bulletX);
+    }
+  };
+
+  // 1. Header (Name & Contact)
+  const cleanName = stripInlineMarkdown(structured.contact.fullName || candidateName);
+  if (cleanName) {
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(18);
+    doc.setTextColor(20, 24, 33);
+    const wrappedName = doc.splitTextToSize(cleanName, contentWidth) as string[];
+    ensureSpace(wrappedName.length * 22);
+    drawWrappedLines(wrappedName, margin, 22, 2);
+  }
+
+  const contactParts = [
+    structured.contact.email,
+    structured.contact.phone,
+    structured.contact.location,
+    structured.contact.linkedin,
+    structured.contact.website,
+  ]
+    .map((part) => stripInlineMarkdown(part ?? ""))
+    .filter(Boolean);
+
+  if (contactParts.length > 0) {
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(9);
+    doc.setTextColor(71, 85, 105);
+    const contactLine = contactParts.join(" | ");
+    const wrappedContact = doc.splitTextToSize(contactLine, contentWidth) as string[];
+    drawWrappedLines(wrappedContact, margin, 12, 6);
+  }
+
+  // 2. Professional Summary
+  const cleanSummary = stripInlineMarkdown(structured.summary || "");
+  if (cleanSummary) {
+    drawSectionHeading("Professional Summary");
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(9.5);
+    doc.setTextColor(51, 65, 85);
+    const wrappedSummary = doc.splitTextToSize(cleanSummary, contentWidth) as string[];
+    drawWrappedLines(wrappedSummary, margin, 12.5, 4);
+  }
+
+  // 3. Technical Skills
+  const cleanSkills = structured.skills
+    .map((skill) => stripInlineMarkdown(skill))
+    .filter(Boolean);
+  if (cleanSkills.length > 0) {
+    drawSectionHeading("Technical Skills");
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(9.5);
+    doc.setTextColor(51, 65, 85);
+    const wrappedSkills = doc.splitTextToSize(cleanSkills.join(", "), contentWidth) as string[];
+    drawWrappedLines(wrappedSkills, margin, 12.5, 4);
+  }
+
+  // 4. Professional Experience
+  if (structured.experience.length > 0) {
+    drawSectionHeading("Professional Experience");
+    for (const entry of structured.experience) {
+      const title = stripInlineMarkdown(entry.title);
+      const company = stripInlineMarkdown(entry.company);
+      const location = stripInlineMarkdown(entry.location);
+      const start = stripInlineMarkdown(entry.startDate);
+      const end = stripInlineMarkdown(entry.current ? entry.endDate || "Present" : entry.endDate);
+      const dateRange = start && end ? `${start} – ${end}` : start || end;
+      const heading = [title, company].filter(Boolean).join(" — ");
+
+      if (heading) {
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(10.5);
+        doc.setTextColor(30, 41, 59);
+        const wrappedHeading = doc.splitTextToSize(heading, contentWidth) as string[];
+        ensureSpace(wrappedHeading.length * 14 + 24);
+        drawWrappedLines(wrappedHeading, margin, 14, 1);
+      }
+
+      const metaLine = [location, dateRange].filter(Boolean).join(" | ");
+      if (metaLine) {
+        doc.setFont("helvetica", "italic");
+        doc.setFontSize(9);
+        doc.setTextColor(100, 116, 139);
+        const wrappedMeta = doc.splitTextToSize(metaLine, contentWidth) as string[];
+        drawWrappedLines(wrappedMeta, margin, 12, 3);
+      }
+
+      if (entry.bullets.length > 0) {
+        drawBullets(entry.bullets);
+      }
+      cursorY += 4;
+    }
+  }
+
+  // 5. Education
+  if (structured.education.length > 0) {
+    drawSectionHeading("Education");
+    for (const entry of structured.education) {
+      const degree = stripInlineMarkdown(entry.degree);
+      const field = stripInlineMarkdown(entry.field);
+      const school = stripInlineMarkdown(entry.school);
+      const degreeField = [degree, field].filter(Boolean).join(", ");
+      const heading = [degreeField, school].filter(Boolean).join(" — ");
+
+      const start = stripInlineMarkdown(entry.startDate);
+      const end = stripInlineMarkdown(entry.endDate);
+      const dateRange = start && end ? `${start} – ${end}` : start || end;
+      const gpa = entry.gpa ? `GPA: ${stripInlineMarkdown(entry.gpa)}` : "";
+      const metaLine = [dateRange, gpa].filter(Boolean).join(" | ");
+
+      if (heading) {
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(10);
+        doc.setTextColor(30, 41, 59);
+        const wrappedHeading = doc.splitTextToSize(heading, contentWidth) as string[];
+        ensureSpace(wrappedHeading.length * 13 + (metaLine ? 14 : 4));
+        drawWrappedLines(wrappedHeading, margin, 13, metaLine ? 1 : 4);
+      }
+
+      if (metaLine) {
+        doc.setFont("helvetica", "italic");
+        doc.setFontSize(9);
+        doc.setTextColor(100, 116, 139);
+        const wrappedMeta = doc.splitTextToSize(metaLine, contentWidth) as string[];
+        drawWrappedLines(wrappedMeta, margin, 12, 5);
+      }
+    }
+  }
+
+  // 6. Projects
+  if (structured.projects.length > 0) {
+    drawSectionHeading("Projects");
+    for (const entry of structured.projects) {
+      const name = stripInlineMarkdown(entry.name);
+      const role = stripInlineMarkdown(entry.role ?? "");
+      const heading = [name, role].filter(Boolean).join(" — ");
+      const start = stripInlineMarkdown(entry.startDate ?? "");
+      const end = stripInlineMarkdown(entry.endDate ?? "");
+      const dateRange = start && end ? `${start} – ${end}` : start || end;
+      const url = stripInlineMarkdown(entry.url ?? "");
+      const metaLine = [dateRange, url].filter(Boolean).join(" | ");
+
+      if (heading) {
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(10);
+        doc.setTextColor(30, 41, 59);
+        const wrappedHeading = doc.splitTextToSize(heading, contentWidth) as string[];
+        ensureSpace(wrappedHeading.length * 13 + 18);
+        drawWrappedLines(wrappedHeading, margin, 13, 1);
+      }
+
+      if (metaLine) {
+        doc.setFont("helvetica", "italic");
+        doc.setFontSize(9);
+        doc.setTextColor(100, 116, 139);
+        const wrappedMeta = doc.splitTextToSize(metaLine, contentWidth) as string[];
+        drawWrappedLines(wrappedMeta, margin, 12, 3);
+      }
+
+      if (entry.bullets.length > 0) {
+        drawBullets(entry.bullets);
+      }
+      cursorY += 4;
+    }
+  }
+
+  return doc;
+}
+
+export function generateAtsVectorPdf(
+  resumeInput: string | StructuredResumeContent,
+  options: PdfExportOptions = {}
+): jsPDF {
+  if (typeof resumeInput !== "string") {
+    return generateStructuredAtsVectorPdf(resumeInput, options);
+  }
+  const resumeMarkdown = resumeInput;
   const doc = new jsPDF({
     unit: "pt",
     format: "letter",
