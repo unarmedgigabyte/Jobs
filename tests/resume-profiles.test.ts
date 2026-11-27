@@ -1,12 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import {
   handleCreateResumeProfile,
   handleDeleteResumeProfile,
   handleGetResumeProfile,
   handleListResumeProfiles,
+  handleSyncResumeToProfile,
   handleUpdateResumeProfile,
 } from "../src/lib/resume-profiles-handler";
+import { decryptField, encryptField, isEncryptedField } from "../src/lib/encryption";
+import type { StructuredResumeContent } from "../src/lib/structured-resume";
 import {
   createInMemorySupabaseStore,
   seedAuthUser,
@@ -608,4 +612,399 @@ test("RLS user isolation prevents cross-user reads, edits, activation, duplicati
   assert.equal(verifyA.status, 200);
   const profileA = ((await verifyA.json()) as { profile: { name: string } }).profile;
   assert.equal(profileA.name, "User A CV 1");
+});
+
+function sampleStructuredResume(overrides: Partial<StructuredResumeContent> = {}): StructuredResumeContent {
+  return {
+    contact: {
+      fullName: "Elena Vázquez",
+      email: "elena@example.com",
+      phone: "+52 55 1111 2222",
+      location: "Mexico City, Mexico",
+    },
+    summary: "Senior Analytics Engineer focused on Snowflake, dbt, and Python.",
+    skills: ["SQL", "Python", "dbt", "Snowflake", "Power BI"],
+    experience: [
+      {
+        id: "exp-1",
+        title: "Senior Analytics Engineer",
+        company: "Nubank",
+        location: "Mexico City, Mexico",
+        startDate: "Jan 2022",
+        endDate: "Present",
+        current: true,
+        bullets: ["Built core credit-risk dbt models across 10M users."],
+      },
+    ],
+    education: [
+      {
+        id: "edu-1",
+        school: "UNAM",
+        degree: "B.S.",
+        field: "Applied Mathematics",
+        startDate: "2015",
+        endDate: "2019",
+      },
+    ],
+    projects: [
+      {
+        id: "proj-1",
+        name: "LatAm Data Quality Suite",
+        role: "Author",
+        bullets: ["Automated schema drift checks in Python."],
+      },
+    ],
+    ...overrides,
+  };
+}
+
+test("structuredContent persists on create/update, auto-renders content, and upgrades legacy null rows on read", async () => {
+  const store = createInMemorySupabaseStore();
+  const user = seedAuthUser(store, {
+    email: "elena@example.com",
+    createPublicUser: true,
+  });
+  const client = store.asUser(user.id);
+
+  // Create with structuredContent only (content omitted -> deterministically generated)
+  const createRes = await handleCreateResumeProfile(
+    new Request("http://localhost:3000/api/resumes", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: "Nubank Tailored CV",
+        targetRole: "Senior Analytics Engineer",
+        structuredContent: sampleStructuredResume(),
+      }),
+    }),
+    { supabase: client }
+  );
+  assert.equal(createRes.status, 201);
+  const createdBody = (await createRes.json()) as {
+    profile: {
+      id: string;
+      content: string;
+      parsedSkills: string[];
+      structuredContent: StructuredResumeContent;
+    };
+  };
+  assert.ok(createdBody.profile.content.includes("Senior Analytics Engineer | Nubank"));
+  assert.ok(createdBody.profile.parsedSkills.includes("dbt"));
+  assert.ok(createdBody.profile.parsedSkills.includes("Snowflake"));
+  assert.equal(createdBody.profile.structuredContent.experience.length, 1);
+  assert.equal(createdBody.profile.structuredContent.experience[0].company, "Nubank");
+  assert.notEqual(store.tables.resume_profiles[0].structured_content, null);
+
+  // Seed a legacy row with structured_content = null and verify GET upgrades it cleanly
+  const legacyId = "legacy-resume-row-1";
+  store.tables.resume_profiles.push({
+    id: legacyId,
+    user_id: user.id,
+    name: "Legacy Flat CV",
+    target_role: "BI Analyst",
+    content:
+      "# Elena Vázquez\n\n## Experience\n### BI Analyst | Clip\n*CDMX | 2020 - 2022*\n- Automated SQL dashboards.\n\n## Education\n- B.S. Economics — ITAM (2015 - 2019)\n",
+    structured_content: null,
+    parsed_skills: ["SQL"],
+    is_active: false,
+    is_master: false,
+    created_at: "2026-01-01T00:00:00.000Z",
+    updated_at: "2026-01-01T00:00:00.000Z",
+  });
+
+  const legacyGet = await handleGetResumeProfile(
+    new Request(`http://localhost:3000/api/resumes/${legacyId}`),
+    legacyId,
+    { supabase: client }
+  );
+  assert.equal(legacyGet.status, 200);
+  const legacyBody = (await legacyGet.json()) as {
+    profile: { structuredContent: StructuredResumeContent };
+  };
+  assert.equal(legacyBody.profile.structuredContent.experience.length, 1);
+  assert.equal(legacyBody.profile.structuredContent.experience[0].company, "Clip");
+  assert.equal(legacyBody.profile.structuredContent.education.length, 1);
+  assert.equal(legacyBody.profile.structuredContent.education[0].school, "ITAM");
+});
+
+test("POST /api/resumes supports atomic 5-CV slot override with activation and Candidate Profile sync in one round-trip", async () => {
+  const previousKey = process.env.ENCRYPTION_MASTER_KEY;
+  process.env.ENCRYPTION_MASTER_KEY = randomBytes(32).toString("base64");
+
+  try {
+    const store = createInMemorySupabaseStore();
+    const user = seedAuthUser(store, {
+      email: "override@example.com",
+      createPublicUser: true,
+    });
+    const otherUser = seedAuthUser(store, {
+      email: "other@example.com",
+      createPublicUser: true,
+    });
+    const client = store.asUser(user.id);
+    const otherClient = store.asUser(otherUser.id);
+
+    // Seed Candidate Profile with encrypted PII, Citizenship, Apply Scope, Employment Types, and isolated EEO
+    const phoneEnc = encryptField("+52 55 9876 5432");
+    const addrEnc = encryptField("Av. Reforma 400, CDMX");
+    const genderEnc = encryptField("Female");
+    store.tables.profiles.push({
+      id: "prof-row-1",
+      user_id: user.id,
+      full_name: "Elena Vázquez",
+      headline: "Junior Data Analyst",
+      linkedin: "https://linkedin.com/in/elena",
+      city: "Mexico City",
+      region: "CDMX",
+      country: "Mexico",
+      primary_citizenship: "MX",
+      secondary_citizenship: "ES",
+      apply_scope: "specific",
+      apply_countries: ["MX", "US"],
+      hide_restricted_citizenship_jobs: true,
+      employment_types: ["Full-time", "Contract"],
+      phone_encrypted: phoneEnc as never,
+      address_encrypted: addrEnc as never,
+      synced_resume_id: null,
+      synced_career_json: null,
+      created_at: "2026-01-01T00:00:00.000Z",
+      updated_at: "2026-01-01T00:00:00.000Z",
+    });
+    store.tables.eeo_responses.push({
+      id: "eeo-row-1",
+      user_id: user.id,
+      gender_encrypted: genderEnc as never,
+      race_ethnicity_encrypted: null,
+      veteran_status_encrypted: null,
+      disability_status_encrypted: null,
+      created_at: "2026-01-01T00:00:00.000Z",
+      updated_at: "2026-01-01T00:00:00.000Z",
+    });
+
+    // Fill all 5 Resume Profile slots
+    const createdIds: string[] = [];
+    for (let i = 1; i <= 5; i++) {
+      const res = await handleCreateResumeProfile(
+        new Request("http://localhost:3000/api/resumes", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: `Slot ${i}`, targetRole: `Role ${i}` }),
+        }),
+        { supabase: client }
+      );
+      assert.equal(res.status, 201);
+      const b = (await res.json()) as { profile: { id: string } };
+      createdIds.push(b.profile.id);
+    }
+
+    // Without overrideProfileId, 6th create still returns 409
+    const overflow = await handleCreateResumeProfile(
+      new Request("http://localhost:3000/api/resumes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "Overflow", targetRole: "Staff Data" }),
+      }),
+      { supabase: client }
+    );
+    assert.equal(overflow.status, 409);
+
+    // Other user cannot override user's slot (RLS -> 404)
+    const crossUserOverride = await handleCreateResumeProfile(
+      new Request("http://localhost:3000/api/resumes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: "Hijack",
+          overrideProfileId: createdIds[2],
+        }),
+      }),
+      { supabase: otherClient }
+    );
+    assert.equal(crossUserOverride.status, 404);
+
+    // Atomic slot override on slot #3 at 5/5 with isActive=true and syncToProfile=true
+    const tailoredStructured = sampleStructuredResume({
+      summary: "Tailored for Nubank Staff Analytics Engineer role.",
+    });
+    const overrideRes = await handleCreateResumeProfile(
+      new Request("http://localhost:3000/api/resumes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: "Nubank - Staff Analytics Engineer",
+          targetRole: "Staff Analytics Engineer",
+          structuredContent: tailoredStructured,
+          overrideProfileId: createdIds[2],
+          isActive: true,
+          syncToProfile: true,
+        }),
+      }),
+      { supabase: client }
+    );
+    assert.equal(overrideRes.status, 200);
+    const overrideBody = (await overrideRes.json()) as {
+      profile: { id: string; name: string; isActive: boolean };
+      profiles: Array<{ id: string; isActive: boolean }>;
+      activeProfileId: string | null;
+      overriddenProfileId: string;
+      profileSynced: boolean;
+      syncedCareer: { headline: string; summary: string; skills: string[]; experience: unknown[] };
+    };
+
+    assert.equal(overrideBody.profile.id, createdIds[2]);
+    assert.equal(overrideBody.overriddenProfileId, createdIds[2]);
+    assert.equal(overrideBody.profile.name, "Nubank - Staff Analytics Engineer");
+    assert.equal(overrideBody.profile.isActive, true);
+    assert.equal(overrideBody.activeProfileId, createdIds[2]);
+    assert.equal(overrideBody.profiles.length, 5);
+    assert.equal(overrideBody.profiles.filter((p) => p.isActive).length, 1);
+    assert.equal(overrideBody.profileSynced, true);
+    assert.equal(overrideBody.syncedCareer.headline, "Staff Analytics Engineer");
+
+    // Verify Candidate Profile has ONLY career fields synced, leaving PII/Citizenship/Apply Scope/EEO intact
+    const profileRow = store.tables.profiles[0];
+    assert.equal(profileRow.synced_resume_id, createdIds[2]);
+    assert.equal(profileRow.headline, "Staff Analytics Engineer");
+    assert.ok(isEncryptedField(profileRow.phone_encrypted));
+    assert.ok(isEncryptedField(profileRow.address_encrypted));
+    assert.equal(decryptField(profileRow.phone_encrypted), "+52 55 9876 5432");
+    assert.equal(decryptField(profileRow.address_encrypted), "Av. Reforma 400, CDMX");
+    assert.equal(profileRow.city, "Mexico City");
+    assert.equal(profileRow.primary_citizenship, "MX");
+    assert.equal(profileRow.secondary_citizenship, "ES");
+    assert.deepEqual(profileRow.apply_countries, ["MX", "US"]);
+    assert.equal(profileRow.hide_restricted_citizenship_jobs, true);
+    assert.deepEqual(profileRow.employment_types, ["Full-time", "Contract"]);
+    assert.ok(isEncryptedField(store.tables.eeo_responses[0].gender_encrypted));
+    assert.equal(decryptField(store.tables.eeo_responses[0].gender_encrypted), "Female");
+
+    // Deleting the synced Active Resume promotes another profile AND sets profiles.synced_resume_id to NULL (ON DELETE SET NULL)
+    const delRes = await handleDeleteResumeProfile(
+      new Request(`http://localhost:3000/api/resumes/${createdIds[2]}`, { method: "DELETE" }),
+      createdIds[2],
+      { supabase: client }
+    );
+    assert.equal(delRes.status, 200);
+    const delBody = (await delRes.json()) as { activeProfileId: string | null; profiles: unknown[] };
+    assert.equal(delBody.profiles.length, 4);
+    assert.ok(delBody.activeProfileId && delBody.activeProfileId !== createdIds[2]);
+    assert.equal(store.tables.profiles[0].synced_resume_id, null);
+  } finally {
+    if (previousKey === undefined) delete process.env.ENCRYPTION_MASTER_KEY;
+    else process.env.ENCRYPTION_MASTER_KEY = previousKey;
+  }
+});
+
+test("POST /api/resumes/[id]/sync-profile syncs only career fields and enforces auth + RLS", async () => {
+  const previousKey = process.env.ENCRYPTION_MASTER_KEY;
+  process.env.ENCRYPTION_MASTER_KEY = randomBytes(32).toString("base64");
+
+  try {
+    const store = createInMemorySupabaseStore();
+    const userA = seedAuthUser(store, { email: "sync-a@example.com", createPublicUser: true });
+    const userB = seedAuthUser(store, { email: "sync-b@example.com", createPublicUser: true });
+
+    // Unauthenticated rejected with 401
+    const anonSync = await handleSyncResumeToProfile(
+      new Request("http://localhost:3000/api/resumes/r1/sync-profile", { method: "POST" }),
+      "r1",
+      { supabase: store.asAnon() }
+    );
+    assert.equal(anonSync.status, 401);
+
+    const createRes = await handleCreateResumeProfile(
+      new Request("http://localhost:3000/api/resumes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: "BBVA Data CV",
+          targetRole: "Lead Data Scientist",
+          structuredContent: sampleStructuredResume({
+            contact: {
+              fullName: "Different Name On CV",
+              email: "different@example.com",
+              phone: "+52 99 0000 0000",
+              location: "Guadalajara, Mexico",
+            },
+          }),
+        }),
+      }),
+      { supabase: store.asUser(userA.id) }
+    );
+    const resumeId = ((await createRes.json()) as { profile: { id: string } }).profile.id;
+
+    // Seed User A profile with protected fields
+    store.tables.profiles.push({
+      id: "prof-a",
+      user_id: userA.id,
+      full_name: "Canonical User A Name",
+      headline: "Old Headline",
+      linkedin: "https://linkedin.com/in/canonical-a",
+      city: "Monterrey",
+      region: "Nuevo León",
+      country: "Mexico",
+      primary_citizenship: "MX",
+      secondary_citizenship: "US",
+      apply_scope: "worldwide",
+      apply_countries: ["MX", "US", "CA"],
+      hide_restricted_citizenship_jobs: false,
+      employment_types: ["Full-time"],
+      phone_encrypted: encryptField("+52 81 3333 4444") as never,
+      address_encrypted: encryptField("Calle Real 100") as never,
+      synced_resume_id: null,
+      synced_career_json: null,
+      created_at: "2026-01-01T00:00:00.000Z",
+      updated_at: "2026-01-01T00:00:00.000Z",
+    });
+
+    // Cross-user sync rejected with 404
+    const crossSync = await handleSyncResumeToProfile(
+      new Request(`http://localhost:3000/api/resumes/${resumeId}/sync-profile`, { method: "POST" }),
+      resumeId,
+      { supabase: store.asUser(userB.id) }
+    );
+    assert.equal(crossSync.status, 404);
+
+    // Owner sync succeeds
+    const syncRes = await handleSyncResumeToProfile(
+      new Request(`http://localhost:3000/api/resumes/${resumeId}/sync-profile`, { method: "POST" }),
+      resumeId,
+      { supabase: store.asUser(userA.id) }
+    );
+    assert.equal(syncRes.status, 200);
+    const syncBody = (await syncRes.json()) as {
+      profileSynced: boolean;
+      resumeProfileId: string;
+      syncedCareer: { headline: string; skills: string[]; experience: unknown[]; education: unknown[]; projects: unknown[] };
+    };
+    assert.equal(syncBody.profileSynced, true);
+    assert.equal(syncBody.resumeProfileId, resumeId);
+    assert.equal(syncBody.syncedCareer.headline, "Lead Data Scientist");
+    assert.equal(syncBody.syncedCareer.experience.length, 1);
+    assert.equal(syncBody.syncedCareer.education.length, 1);
+    assert.equal(syncBody.syncedCareer.projects.length, 1);
+
+    // Protected personal/PII/geo/citizenship/apply_scope fields remain completely untouched
+    const prof = store.tables.profiles[0];
+    assert.equal(prof.full_name, "Canonical User A Name");
+    assert.equal(prof.linkedin, "https://linkedin.com/in/canonical-a");
+    assert.equal(prof.city, "Monterrey");
+    assert.equal(prof.region, "Nuevo León");
+    assert.equal(prof.country, "Mexico");
+    assert.equal(prof.primary_citizenship, "MX");
+    assert.equal(prof.secondary_citizenship, "US");
+    assert.equal(prof.apply_scope, "worldwide");
+    assert.deepEqual(prof.apply_countries, ["MX", "US", "CA"]);
+    assert.ok(isEncryptedField(prof.phone_encrypted));
+    assert.ok(isEncryptedField(prof.address_encrypted));
+    assert.equal(decryptField(prof.phone_encrypted), "+52 81 3333 4444");
+    assert.equal(decryptField(prof.address_encrypted), "Calle Real 100");
+    assert.equal(prof.headline, "Lead Data Scientist");
+    assert.equal(prof.synced_resume_id, resumeId);
+    // No EEO row created or mutated
+    assert.equal(store.tables.eeo_responses.length, 0);
+  } finally {
+    if (previousKey === undefined) delete process.env.ENCRYPTION_MASTER_KEY;
+    else process.env.ENCRYPTION_MASTER_KEY = previousKey;
+  }
 });
