@@ -14,6 +14,7 @@ export interface LocationAutocompleteProps {
   initialCity?: string;
   initialRegion?: string;
   initialCountry?: string;
+  initialLocationQuery?: string;
 }
 
 export function LocationAutocomplete({
@@ -23,6 +24,7 @@ export function LocationAutocomplete({
   initialCity = "",
   initialRegion = "",
   initialCountry = "Mexico",
+  initialLocationQuery = "",
 }: LocationAutocompleteProps) {
   const [fullName, setFullName] = useState(initialFullName);
   const [phone, setPhone] = useState(initialPhone);
@@ -32,7 +34,8 @@ export function LocationAutocomplete({
   const [country, setCountry] = useState(initialCountry);
 
   const [locationQuery, setLocationQuery] = useState(
-    [initialCity, initialRegion, initialCountry].filter(Boolean).join(", ")
+    [initialCity, initialRegion, initialCountry].filter(Boolean).join(", ") ||
+      initialLocationQuery
   );
   const [selectedLocation, setSelectedLocation] = useState<LocationOption | null>(null);
 
@@ -78,126 +81,142 @@ export function LocationAutocomplete({
 
   return (
     <div className="space-y-5">
-      {/* 1. Full Name */}
-      <div>
-        <label className={LABEL}>Full name</label>
-        <input
-          name="fullName"
-          value={fullName}
-          onChange={(e) => setFullName(e.target.value)}
-          placeholder="e.g. Maria Gonzalez"
-          required
-          className={FIELD}
-        />
-      </div>
-
-      {/* 2. Phone */}
-      <div>
-        <label className={LABEL}>Phone number</label>
-        <input
-          name="phone"
-          value={phone}
-          onChange={(e) => setPhone(e.target.value)}
-          placeholder="+52 55 1234 5678"
-          className={FIELD}
-        />
-      </div>
-
-      {/* 3. Worldwide Location Search & Autofill */}
-      <LocationSearchInput
-        label="Search location & autofill"
-        helperText="(type any city, state, or country worldwide)"
-        value={locationQuery}
-        selectedOption={selectedLocation}
-        includeWorldwide={false}
-        includeRemote={false}
-        placeholder="Type any city or country (e.g. CDMX, Monterrey, Madrid, Austin...)"
-        onChange={setLocationQuery}
-        onSelect={handleSelectLocation}
-        onClear={() => setSelectedLocation(null)}
-      />
-
-      {/* 4. Street address */}
-      <div>
-        <label className={LABEL}>Street address</label>
-        <input
-          name="address"
-          value={address}
-          onChange={(e) => setAddress(e.target.value)}
-          placeholder="123 Main St, Apt 4B"
-          className={FIELD}
-        />
-      </div>
-
-      {/* 5. City, State/Region, Country */}
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+      {/* Card 1: Identity & Contact */}
+      <section className="space-y-4 rounded-2xl border border-line bg-surface-raised/35 p-5">
         <div>
-          <label className={LABEL}>City</label>
-          <input
-            name="city"
-            value={city}
-            onChange={(e) => setCity(e.target.value)}
-            placeholder="Mexico City"
-            className={FIELD}
-          />
+          <h2 className="text-sm font-semibold text-ink">Identity & contact</h2>
+          <p className="text-xs text-slate">
+            Your phone and street address are encrypted at rest before saving.
+          </p>
         </div>
-        <div>
-          <label className={LABEL}>State / region</label>
-          <input
-            name="region"
-            value={region}
-            onChange={(e) => setRegion(e.target.value)}
-            placeholder="CDMX"
-            className={FIELD}
-          />
-        </div>
-        <div ref={countryRef} className="relative">
-          <label className={LABEL}>Country</label>
-          <div className="relative">
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div>
+            <label className={LABEL}>Full name</label>
             <input
-              name="country"
-              value={country}
-              onChange={(e) => handleCountryChange(e.target.value)}
-              onFocus={() => {
-                setCountrySuggestions(searchCountries(country));
-                setIsCountryOpen(true);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") setIsCountryOpen(false);
-              }}
-              placeholder="e.g. Mexico, Spain"
-              className={`${FIELD} pr-11`}
+              name="fullName"
+              value={fullName}
+              onChange={(e) => setFullName(e.target.value)}
+              placeholder="e.g. María González"
+              required
+              className={`${FIELD} bg-white`}
             />
-            <div className="pointer-events-none absolute inset-y-0 right-3 flex items-center">
-              <CountryFlag code={country} size="sm" />
-            </div>
           </div>
 
-          {isCountryOpen && countrySuggestions.length > 0 && (
-            <ul
-              role="listbox"
-              className="absolute left-0 right-0 z-40 mt-1.5 max-h-60 overflow-y-auto rounded-2xl border border-line bg-white py-1 shadow-xl shadow-ink/10"
-            >
-              {countrySuggestions.map((c) => (
-                <li
-                  key={c.code}
-                  role="option"
-                  aria-selected={c.name.toLowerCase() === country.trim().toLowerCase()}
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    handleSelectCountry(c.name);
-                  }}
-                  className="flex cursor-pointer items-center gap-2.5 px-3 py-2 text-sm text-ink transition-colors hover:bg-surface-raised"
-                >
-                  <CountryFlag code={c.code} size="sm" />
-                  <span className="truncate font-medium">{c.name}</span>
-                  <span className="ml-auto shrink-0 font-mono text-xs text-slate">{c.code}</span>
-                </li>
-              ))}
-            </ul>
-          )}
+          <div>
+            <label className={LABEL}>Phone number</label>
+            <input
+              name="phone"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              placeholder="+52 55 1234 5678"
+              className={`${FIELD} bg-white`}
+            />
+          </div>
         </div>
-      </div>
+      </section>
+
+      {/* Card 2: Worldwide Location & Address */}
+      <section className="space-y-4 rounded-2xl border border-line bg-surface-raised/35 p-5">
+        <div>
+          <h2 className="text-sm font-semibold text-ink">Location & address</h2>
+          <p className="text-xs text-slate">
+            Search any city or country worldwide to autofill your city, state/region, and country.
+          </p>
+        </div>
+
+        <LocationSearchInput
+          label="Search city or country worldwide"
+          value={locationQuery}
+          selectedOption={selectedLocation}
+          includeWorldwide={false}
+          includeRemote={false}
+          placeholder="Type any city or country (e.g. Mexico City, Monterrey, Madrid, Austin...)"
+          onChange={setLocationQuery}
+          onSelect={handleSelectLocation}
+          onClear={() => setSelectedLocation(null)}
+        />
+
+        <div>
+          <label className={LABEL}>Street address (optional)</label>
+          <input
+            name="address"
+            value={address}
+            onChange={(e) => setAddress(e.target.value)}
+            placeholder="Av. Reforma 222, Apt 4B"
+            className={`${FIELD} bg-white`}
+          />
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <div>
+            <label className={LABEL}>City</label>
+            <input
+              name="city"
+              value={city}
+              onChange={(e) => setCity(e.target.value)}
+              placeholder="Mexico City"
+              className={`${FIELD} bg-white`}
+            />
+          </div>
+          <div>
+            <label className={LABEL}>State / region</label>
+            <input
+              name="region"
+              value={region}
+              onChange={(e) => setRegion(e.target.value)}
+              placeholder="CDMX"
+              className={`${FIELD} bg-white`}
+            />
+          </div>
+          <div ref={countryRef} className="relative">
+            <label className={LABEL}>Country</label>
+            <div className="relative">
+              <input
+                name="country"
+                value={country}
+                onChange={(e) => handleCountryChange(e.target.value)}
+                onFocus={() => {
+                  setCountrySuggestions(searchCountries(country));
+                  setIsCountryOpen(true);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") setIsCountryOpen(false);
+                }}
+                placeholder="e.g. Mexico, Spain"
+                className={`${FIELD} bg-white pr-11`}
+              />
+              <div className="pointer-events-none absolute inset-y-0 right-3 flex items-center">
+                <CountryFlag code={country} size="sm" />
+              </div>
+            </div>
+
+            {isCountryOpen && countrySuggestions.length > 0 && (
+              <ul
+                role="listbox"
+                className="absolute left-0 right-0 z-40 mt-1.5 max-h-60 overflow-y-auto rounded-2xl border border-line bg-white py-1 shadow-xl shadow-ink/10"
+              >
+                {countrySuggestions.map((c) => (
+                  <li
+                    key={c.code}
+                    role="option"
+                    aria-selected={c.name.toLowerCase() === country.trim().toLowerCase()}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      handleSelectCountry(c.name);
+                    }}
+                    className="flex cursor-pointer items-center gap-2.5 px-3 py-2 text-sm text-ink transition-colors hover:bg-surface-raised"
+                  >
+                    <CountryFlag code={c.code} size="sm" />
+                    <span className="truncate font-medium">{c.name}</span>
+                    <span className="ml-auto shrink-0 font-mono text-xs text-slate">{c.code}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      </section>
     </div>
   );
 }

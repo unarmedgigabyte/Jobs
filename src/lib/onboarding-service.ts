@@ -5,6 +5,9 @@ import { decryptFieldOrEmpty, encryptField } from "@/lib/encryption";
 import { sanitizeNextPath } from "@/lib/redirect-next";
 import {
   buildResumeMarkdownFromDraft,
+  buildStructuredResumeFromDraft,
+  flattenStructuredEducation,
+  flattenStructuredExperience,
   normalizeCountryCodeList,
   normalizeNullableIsoCode,
   parseDraftJson,
@@ -12,6 +15,10 @@ import {
   type OnboardingDraft,
   type PersistedOnboardingDraft,
 } from "@/lib/onboarding";
+import {
+  extractSyncedCareerSnapshot,
+  normalizeStructuredResume,
+} from "@/lib/structured-resume";
 
 export class OnboardingAuthError extends Error {
   constructor(message = "Authentication required to continue onboarding.") {
@@ -80,9 +87,24 @@ function serializeDraftForStorage(draft: OnboardingDraft): PersistedOnboardingDr
   delete persisted.phoneEncrypted;
   delete persisted.addressEncrypted;
 
-  const trimmedPhone = phone?.trim() ?? "";
-  if (trimmedPhone) {
-    persisted.phoneEncrypted = encryptField(trimmedPhone);
+  let effectivePhone = phone?.trim() ?? "";
+
+  if (persisted.structuredResume) {
+    const structuredPhone = persisted.structuredResume.contact?.phone?.trim() ?? "";
+    if (!effectivePhone && structuredPhone) {
+      effectivePhone = structuredPhone;
+    }
+    persisted.structuredResume = {
+      ...persisted.structuredResume,
+      contact: {
+        ...persisted.structuredResume.contact,
+        phone: "",
+      },
+    };
+  }
+
+  if (effectivePhone) {
+    persisted.phoneEncrypted = encryptField(effectivePhone);
   }
 
   const trimmedAddress = address?.trim() ?? "";
@@ -116,6 +138,16 @@ function hydrateDraftFromStorage(rawJson: Json | null | undefined): OnboardingDr
     }
   } else if (typeof legacyAddress === "string" && legacyAddress.trim()) {
     hydrated.address = legacyAddress.trim();
+  }
+
+  if (hydrated.structuredResume) {
+    const normalized = normalizeStructuredResume(hydrated.structuredResume);
+    if (normalized) {
+      if (hydrated.phone) {
+        normalized.contact.phone = hydrated.phone;
+      }
+      hydrated.structuredResume = normalized;
+    }
   }
 
   return hydrated;
@@ -240,6 +272,42 @@ export async function saveResumeStepDraft(
       .filter(Boolean);
   }
 
+  if (formData.has("structuredResume")) {
+    const rawStructured = String(formData.get("structuredResume") ?? "").trim();
+    if (rawStructured) {
+      let parsedJson: unknown;
+      try {
+        parsedJson = JSON.parse(rawStructured);
+      } catch {
+        throw new OnboardingPersistenceError("Invalid structured resume data submitted.");
+      }
+      const normalized = normalizeStructuredResume(parsedJson);
+      if (normalized) {
+        draft.structuredResume = normalized;
+        draft.summary = normalized.summary;
+        draft.skills = normalized.skills;
+        draft.workHistory = flattenStructuredExperience(normalized.experience);
+        draft.education = flattenStructuredEducation(normalized.education);
+
+        if (normalized.contact.fullName && !formData.get("fullName")) {
+          draft.fullName = normalized.contact.fullName;
+        }
+        if (normalized.contact.email && !formData.get("email")) {
+          draft.email = normalized.contact.email;
+        }
+        if (normalized.contact.phone && !formData.get("phone")) {
+          draft.phone = normalized.contact.phone;
+        }
+        if (normalized.contact.location && !formData.get("location")) {
+          draft.location = normalized.contact.location;
+        }
+        if (normalized.contact.linkedin) {
+          draft.linkedin = normalized.contact.linkedin;
+        }
+      }
+    }
+  }
+
   return writeOnboardingDraft(draft, deps);
 }
 
@@ -254,6 +322,10 @@ export async function saveNameStepDraft(
   draft.city = String(formData.get("city") ?? "").trim();
   draft.region = String(formData.get("region") ?? "").trim();
   draft.country = String(formData.get("country") ?? "").trim();
+  const composedLocation = [draft.city, draft.region, draft.country].filter(Boolean).join(", ");
+  if (composedLocation) {
+    draft.location = composedLocation;
+  }
   return writeOnboardingDraft(draft, deps);
 }
 
@@ -295,6 +367,43 @@ export async function savePreferencesStepDraft(
   return writeOnboardingDraft(draft, deps);
 }
 
+/**
+ * Consolidated Step 3 (Career & Preferences) — merges legacy Basics and Preferences
+ * into a single save operation with defaults for Full-time employment type and Mexico (MX) Apply Scope.
+ */
+export async function saveCareerStepDraft(
+  formData: FormData,
+  deps: OnboardingServiceDeps = {}
+): Promise<OnboardingDraft> {
+  const draft = await readOnboardingDraft(deps);
+
+  draft.headline = String(formData.get("headline") ?? "").trim();
+  draft.linkedin = String(formData.get("linkedin") ?? "").trim();
+
+  const rawEmploymentTypes = formData
+    .getAll("employmentTypes")
+    .map((v) => String(v).trim())
+    .filter(Boolean);
+  draft.employmentTypes =
+    rawEmploymentTypes.length > 0 ? Array.from(new Set(rawEmploymentTypes)) : ["Full-time"];
+
+  const primary = String(formData.get("primaryCitizenship") ?? "MX").trim().toUpperCase();
+  const secondary = String(formData.get("secondaryCitizenship") ?? "").trim().toUpperCase();
+  draft.primaryCitizenship = primary || "MX";
+  draft.secondaryCitizenship = secondary || undefined;
+  draft.citizenshipStatus = draft.primaryCitizenship;
+  draft.hideRestrictedCitizenshipJobs = formData.get("hideRestrictedCitizenshipJobs") === "on";
+
+  const scopeRaw = String(formData.get("applyScope") ?? "specific").trim();
+  draft.applyScope = scopeRaw === "worldwide" ? "worldwide" : "specific";
+  draft.applyCountries = normalizeCountryCodeList(
+    String(formData.get("applyCountries") ?? "MX"),
+    ["MX"]
+  );
+
+  return writeOnboardingDraft(draft, deps);
+}
+
 export interface OnboardingCompletionResult {
   redirectTo: string;
 }
@@ -332,6 +441,13 @@ export async function completeOnboarding(
   const applyScope = draft.applyScope === "worldwide" ? "worldwide" : "specific";
   const applyCountries = normalizeCountryCodeList(draft.applyCountries, ["MX"]);
 
+  const structuredContent = buildStructuredResumeFromDraft(draft);
+  const targetRole =
+    draft.headline?.trim() ||
+    structuredContent.experience[0]?.title?.trim() ||
+    "Data & Tech Specialist";
+  const syncedCareer = extractSyncedCareerSnapshot(structuredContent, targetRole);
+
   const { error: profileError } = await supabase.from("profiles").upsert(
     {
       user_id: user.id,
@@ -349,6 +465,7 @@ export async function completeOnboarding(
       employment_types: draft.employmentTypes ?? [],
       phone_encrypted: phoneEncrypted,
       address_encrypted: addressEncrypted,
+      synced_career_json: syncedCareer as unknown as Json,
     },
     { onConflict: "user_id" }
   );
@@ -386,22 +503,55 @@ export async function completeOnboarding(
     : draft.fullName?.trim()
       ? `${draft.fullName.trim()} Resume`
       : "Active Resume";
+  const parsedSkills =
+    structuredContent.skills.length > 0 ? structuredContent.skills : draft.skills ?? [];
 
-  const { error: resumeError } = await supabase.from("resume_profiles").insert({
+  const resumeInsertQuery = supabase.from("resume_profiles").insert({
     user_id: user.id,
     name: resumeName,
-    target_role: draft.headline?.trim() || "Data & Tech Specialist",
+    target_role: targetRole,
     content: resumeContent,
-    parsed_skills: draft.skills ?? [],
+    structured_content: structuredContent as unknown as Json,
+    parsed_skills: parsedSkills,
     is_active: true,
     is_master: true,
   });
+
+  let createdResumeId: string | null = null;
+  let resumeError: { message: string } | null = null;
+
+  if (typeof resumeInsertQuery.select === "function") {
+    const res = await resumeInsertQuery.select("id").single();
+    resumeError = res.error;
+    createdResumeId = res.data?.id ?? null;
+  } else {
+    const res = await resumeInsertQuery;
+    resumeError = res.error;
+  }
 
   if (resumeError) {
     throw new OnboardingPersistenceError(
       `Failed to save Active Resume profile: ${resumeError.message}`,
       { cause: resumeError }
     );
+  }
+
+  // 4b. Link synced_resume_id on Candidate Profile to the newly created Active Resume
+  if (createdResumeId) {
+    const { error: syncLinkError } = await supabase
+      .from("profiles")
+      .update({
+        synced_resume_id: createdResumeId,
+        synced_career_json: syncedCareer as unknown as Json,
+      })
+      .eq("user_id", user.id);
+
+    if (syncLinkError) {
+      throw new OnboardingPersistenceError(
+        `Failed to sync Active Resume to Candidate Profile: ${syncLinkError.message}`,
+        { cause: syncLinkError }
+      );
+    }
   }
 
   // 5. Delete Onboarding Draft only after all canonical writes succeed
