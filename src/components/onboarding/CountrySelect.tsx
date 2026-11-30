@@ -1,9 +1,13 @@
 "use client";
 
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useMemo } from "react";
 import { getCountryByCode, searchCountries } from "@/lib/countries";
+import { computeVirtualWindow } from "@/lib/virtual-list";
 import { CountryFlag } from "@/components/geo/CountryFlag";
 import { LABEL } from "@/lib/field-styles";
+
+const ROW_HEIGHT = 36;
+const LIST_VIEWPORT_HEIGHT = 240;
 
 export interface CountrySelectProps {
   id?: string;
@@ -38,11 +42,14 @@ export function CountrySelect({
 
   const [isOpen, setIsOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [scrollTop, setScrollTop] = useState(0);
   const containerRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
 
-  const selectedCountry = getCountryByCode(selectedCode);
+  const selectedCountry = useMemo(() => getCountryByCode(selectedCode), [selectedCode]);
 
   useEffect(() => {
+    if (!isOpen) return;
     function handleClickOutside(e: MouseEvent) {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         setIsOpen(false);
@@ -50,9 +57,34 @@ export function CountrySelect({
     }
     document.addEventListener("mousedown", handleClickOutside);
     return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
+  }, [isOpen]);
 
-  const filtered = searchCountries(query);
+  const filtered = useMemo(() => (isOpen ? searchCountries(query) : []), [isOpen, query]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setScrollTop(0);
+    if (listRef.current) {
+      listRef.current.scrollTop = 0;
+    }
+  }, [isOpen, query]);
+
+  const virtualWindow = useMemo(
+    () =>
+      computeVirtualWindow({
+        totalCount: filtered.length,
+        scrollTop,
+        viewportHeight: LIST_VIEWPORT_HEIGHT,
+        itemHeight: ROW_HEIGHT,
+        overscan: 4,
+      }),
+    [filtered.length, scrollTop]
+  );
+
+  const visibleCountries = useMemo(
+    () => filtered.slice(virtualWindow.startIndex, virtualWindow.endIndex),
+    [filtered, virtualWindow.startIndex, virtualWindow.endIndex]
+  );
 
   const handleSelect = (code: string) => {
     if (!isControlled) {
@@ -147,7 +179,12 @@ export function CountrySelect({
             </div>
           </div>
 
-          <ul role="listbox" className="max-h-60 overflow-y-auto py-1">
+          <ul
+            ref={listRef}
+            role="listbox"
+            onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+            className="max-h-60 overflow-y-auto py-1"
+          >
             {allowEmpty && (
               <li
                 role="option"
@@ -156,7 +193,7 @@ export function CountrySelect({
                   e.preventDefault();
                   handleSelect("");
                 }}
-                className={`flex cursor-pointer items-center justify-between px-3.5 py-2 text-xs transition-colors hover:bg-surface-raised ${
+                className={`flex h-9 cursor-pointer items-center justify-between px-3.5 text-xs transition-colors hover:bg-surface-raised ${
                   selectedCode === "" ? "bg-sky-soft/70 font-semibold text-sky-deep" : "text-slate"
                 }`}
               >
@@ -167,47 +204,63 @@ export function CountrySelect({
             {filtered.length === 0 ? (
               <li className="px-3.5 py-3 text-xs text-slate">No matching countries found</li>
             ) : (
-              filtered.map((country) => {
-                const isSelected = country.code === selectedCode;
-                return (
+              <>
+                {virtualWindow.topSpacerHeight > 0 && (
                   <li
-                    key={country.code}
-                    role="option"
-                    aria-selected={isSelected}
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      handleSelect(country.code);
-                    }}
-                    className={`flex cursor-pointer items-center justify-between gap-2 px-3.5 py-2 text-xs transition-colors hover:bg-surface-raised ${
-                      isSelected ? "bg-sky-soft/70 font-semibold text-sky-deep" : "text-ink"
-                    }`}
-                  >
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <CountryFlag code={country.code} size="sm" />
-                      <span className="truncate">{country.name}</span>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <span className="font-mono text-[11px] text-slate">{country.code}</span>
-                      {isSelected && (
-                        <svg
-                          viewBox="0 0 16 16"
-                          fill="none"
-                          aria-hidden="true"
-                          className="h-3.5 w-3.5 text-sky-deep"
-                        >
-                          <path
-                            d="m3.5 8.2 2.7 2.8 6.3-6.3"
-                            stroke="currentColor"
-                            strokeWidth="1.8"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          />
-                        </svg>
-                      )}
-                    </div>
-                  </li>
-                );
-              })
+                    aria-hidden="true"
+                    role="presentation"
+                    style={{ height: virtualWindow.topSpacerHeight }}
+                  />
+                )}
+                {visibleCountries.map((country) => {
+                  const isSelected = country.code === selectedCode;
+                  return (
+                    <li
+                      key={country.code}
+                      role="option"
+                      aria-selected={isSelected}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        handleSelect(country.code);
+                      }}
+                      className={`flex h-9 cursor-pointer items-center justify-between gap-2 px-3.5 text-xs transition-colors hover:bg-surface-raised ${
+                        isSelected ? "bg-sky-soft/70 font-semibold text-sky-deep" : "text-ink"
+                      }`}
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <CountryFlag code={country.code} size="sm" />
+                        <span className="truncate">{country.name}</span>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <span className="font-mono text-[11px] text-slate">{country.code}</span>
+                        {isSelected && (
+                          <svg
+                            viewBox="0 0 16 16"
+                            fill="none"
+                            aria-hidden="true"
+                            className="h-3.5 w-3.5 text-sky-deep"
+                          >
+                            <path
+                              d="m3.5 8.2 2.7 2.8 6.3-6.3"
+                              stroke="currentColor"
+                              strokeWidth="1.8"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+                {virtualWindow.bottomSpacerHeight > 0 && (
+                  <li
+                    aria-hidden="true"
+                    role="presentation"
+                    style={{ height: virtualWindow.bottomSpacerHeight }}
+                  />
+                )}
+              </>
             )}
           </ul>
         </div>
