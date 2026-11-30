@@ -180,6 +180,7 @@ function applyRowDefaults(table: CanonicalTableName, input: AnyRow): AnyRow {
         address_encrypted: base.address_encrypted ?? null,
         synced_resume_id: base.synced_resume_id ?? null,
         synced_career_json: base.synced_career_json ?? null,
+        languages_json: base.languages_json ?? [],
         created_at: base.created_at ?? now,
         updated_at: base.updated_at ?? now,
       };

@@ -767,6 +767,7 @@ test("POST /api/resumes supports atomic 5-CV slot override with activation and C
       address_encrypted: addrEnc as never,
       synced_resume_id: null,
       synced_career_json: null,
+      languages_json: [],
       created_at: "2026-01-01T00:00:00.000Z",
       updated_at: "2026-01-01T00:00:00.000Z",
     });
@@ -953,6 +954,7 @@ test("POST /api/resumes/[id]/sync-profile syncs only career fields and enforces 
       address_encrypted: encryptField("Calle Real 100") as never,
       synced_resume_id: null,
       synced_career_json: null,
+      languages_json: [],
       created_at: "2026-01-01T00:00:00.000Z",
       updated_at: "2026-01-01T00:00:00.000Z",
     });

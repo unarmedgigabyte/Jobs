@@ -6,6 +6,12 @@ import * as readline from "readline";
 const TOTAL_STAGES = 3;
 let currentStage = 0;
 
+export const SUPABASE_MIGRATION_FILES = [
+  "supabase/migrations/20261126000001_canonical_schema.sql",
+  "supabase/migrations/20261127000001_structured_resume_and_profile_sync.sql",
+  "supabase/migrations/20261130000001_language_proficiency.sql",
+] as const;
+
 const BOLD = "\x1b[1m";
 const DIM = "\x1b[2m";
 const RESET = "\x1b[0m";
@@ -145,11 +151,21 @@ async function run() {
 
   clearScreen();
   console.log(`\n${BOLD}${GREEN}  ✓ FlowFRU Supabase Setup Complete!${RESET}\n`);
-  console.log(`  ${DIM}Apply supabase/migrations/20261126000001_canonical_schema.sql via Supabase SQL Editor or CLI.${RESET}`);
+  console.log(`  ${DIM}Apply these SQL migrations in order via Supabase SQL Editor or CLI:${RESET}`);
+  for (const migrationFile of SUPABASE_MIGRATION_FILES) {
+    console.log(`  ${DIM}  • ${migrationFile}${RESET}`);
+  }
   console.log(`  ${DIM}Re-run verification anytime with: npm run db:verify${RESET}\n`);
 }
 
-run().catch((err) => {
-  console.error("Setup error:", err);
-  process.exit(1);
-});
+const isDirectExecution =
+  typeof process !== "undefined" &&
+  process.argv[1] &&
+  process.argv[1].replace(/\\/g, "/").endsWith("scripts/setup-supabase-db.ts");
+
+if (isDirectExecution) {
+  run().catch((err) => {
+    console.error("Setup error:", err);
+    process.exit(1);
+  });
+}

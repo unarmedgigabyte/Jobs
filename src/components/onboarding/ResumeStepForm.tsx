@@ -10,7 +10,9 @@ import {
 } from "@/lib/onboarding";
 import {
   createEmptyStructuredResume,
+  normalizeLanguageProficiencies,
   normalizeStructuredResume,
+  type LanguageProficiencyEntry,
   type StructuredEducationEntry,
   type StructuredExperienceEntry,
   type StructuredProjectEntry,
@@ -75,6 +77,9 @@ export function ResumeStepForm({
   );
 
   const [structured, setStructured] = useState<StructuredResumeContent>(initialStructured);
+  const [languageProficiencies, setLanguageProficiencies] = useState<LanguageProficiencyEntry[]>(
+    () => normalizeLanguageProficiencies(initialDraft.languageProficiencies)
+  );
   const [skillDraft, setSkillDraft] = useState("");
   const [geoHints, setGeoHints] = useState({
     city: initialDraft.city ?? "",
@@ -90,10 +95,24 @@ export function ResumeStepForm({
     setParseSuccess(false);
     setParseError(null);
 
+    if (file.size === 0) {
+      setParseError("Uploaded resume file is empty. Please choose a valid .pdf or .docx file.");
+      e.target.value = "";
+      return;
+    }
+
     if (file.size > MAX_RESUME_FILE_BYTES) {
       setParseError(
         "Resume file exceeds the 10 MB limit. Please upload a smaller .pdf or .docx file."
       );
+      e.target.value = "";
+      return;
+    }
+
+    const lowerName = file.name.trim().toLowerCase();
+    if (!lowerName.endsWith(".pdf") && !lowerName.endsWith(".docx")) {
+      setParseError("Unsupported file format. Please upload a .pdf or .docx resume.");
+      e.target.value = "";
       return;
     }
 
@@ -102,9 +121,9 @@ export function ResumeStepForm({
       const body = new FormData();
       body.append("resume", file);
       const res = await fetch("/api/cv/parse", { method: "POST", body });
-      const data = await res.json().catch(() => ({}));
+      const data = await res.json().catch(() => null);
 
-      if (!res.ok) {
+      if (!res.ok || !data || typeof data !== "object" || typeof data.error === "string") {
         setParseSuccess(false);
         setParseError(
           typeof data?.error === "string" && data.error.trim()
@@ -158,6 +177,9 @@ export function ResumeStepForm({
         ...normalizedFromApi,
         contact: mergedContact,
       });
+      if (Array.isArray(data.languageProficiencies) && data.languageProficiencies.length > 0) {
+        setLanguageProficiencies(normalizeLanguageProficiencies(data.languageProficiencies));
+      }
       setGeoHints({
         city: typeof data.city === "string" ? data.city : "",
         region: typeof data.region === "string" ? data.region : "",
@@ -172,6 +194,7 @@ export function ResumeStepForm({
       setParseError("Network error while parsing your resume. Please try again.");
     } finally {
       setParsing(false);
+      e.target.value = "";
     }
   }
 
@@ -386,6 +409,11 @@ export function ResumeStepForm({
         <input type="hidden" name="rawText" value={geoHints.rawText} />
         <input type="hidden" name="resumeFileName" value={fileName ?? ""} />
         <input type="hidden" name="structuredResume" value={structuredPayloadJson} />
+        <input
+          type="hidden"
+          name="languageProficiencies"
+          value={JSON.stringify(languageProficiencies)}
+        />
 
         {actionError && (
           <div

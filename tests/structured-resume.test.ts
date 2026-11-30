@@ -29,6 +29,27 @@ test("additive Supabase SQL migration extends resume_profiles and profiles while
   assert.doesNotMatch(sql, /CREATE\s+TABLE/i);
 });
 
+test("additive language proficiency migration and setup-supabase-db.ts register all migrations in order", async () => {
+  const langMigrationPath = join(
+    process.cwd(),
+    "supabase",
+    "migrations",
+    "20261130000001_language_proficiency.sql"
+  );
+  const sql = readFileSync(langMigrationPath, "utf8");
+  assert.match(sql, /ALTER\s+TABLE\s+profiles\s+ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+languages_json\s+JSONB/i);
+  assert.doesNotMatch(sql, /CREATE\s+TABLE/i);
+
+  const setupMod = (await import("../scripts/setup-supabase-db")) as {
+    SUPABASE_MIGRATION_FILES?: readonly string[];
+  };
+  assert.deepEqual(setupMod.SUPABASE_MIGRATION_FILES, [
+    "supabase/migrations/20261126000001_canonical_schema.sql",
+    "supabase/migrations/20261127000001_structured_resume_and_profile_sync.sql",
+    "supabase/migrations/20261130000001_language_proficiency.sql",
+  ]);
+});
+
 test("deterministic bidirectional serializer round-trips StructuredResumeContent cleanly", () => {
   const original: StructuredResumeContent = {
     contact: {
@@ -319,4 +340,260 @@ test("serializeSyncedCareerSnapshot produces a plain JSON value for profiles.syn
     projects: [],
   });
   assert.equal(JSON.stringify(json).includes("syncedAt"), false);
+});
+
+test("certifications round-trip in Markdown, sync to Candidate Profile snapshot, and earn Axis 4 Match Score credit", async () => {
+  const {
+    createInMemorySupabaseStore,
+    seedAuthUser,
+  } = await import("./helpers/in-memory-supabase");
+  const {
+    createResumeProfileRecord,
+    syncResumeProfileToCandidateProfile,
+  } = await import("../src/lib/resume-profiles");
+  const { loadCandidateProfileAndEeo } = await import("../src/lib/profile-service");
+
+  const structured: StructuredResumeContent = {
+    contact: {
+      fullName: "Elena Morales",
+      email: "elena@example.com",
+      phone: "+52 55 1234 5678",
+      location: "Mexico City, Mexico",
+    },
+    summary: "Senior Data Analyst specializing in Power BI and SQL.",
+    skills: ["SQL", "Python", "Power BI"],
+    experience: [
+      {
+        id: "exp-1",
+        title: "Senior Data Analyst",
+        company: "Kavak",
+        location: "CDMX",
+        startDate: "Jan 2022",
+        endDate: "Present",
+        current: true,
+        bullets: ["Built executive dashboards."],
+      },
+    ],
+    education: [
+      {
+        id: "edu-1",
+        school: "UNAM",
+        degree: "B.S.",
+        field: "Applied Mathematics",
+        startDate: "2016",
+        endDate: "2020",
+      },
+    ],
+    projects: [],
+    certifications: [
+      {
+        id: "cert-1",
+        name: "Microsoft Certified: Power BI Data Analyst (PL-300)",
+        issuer: "Microsoft",
+        issueDate: "Mar 2023",
+        expirationDate: "Mar 2026",
+        credentialId: "PL300-7712",
+        url: "https://learn.microsoft.com/verify/PL300-7712",
+      },
+    ],
+  };
+
+  // Markdown round-trip
+  const markdown = serializeStructuredResumeToMarkdown(structured);
+  assert.ok(markdown.includes("## Certifications"));
+  assert.ok(markdown.includes("Microsoft Certified: Power BI Data Analyst (PL-300)"));
+  const roundTripped = parseResumeTextToStructured(markdown);
+  assert.equal(roundTripped.certifications?.length, 1);
+  assert.equal(roundTripped.certifications?.[0].name, "Microsoft Certified: Power BI Data Analyst (PL-300)");
+  assert.equal(roundTripped.certifications?.[0].issuer, "Microsoft");
+  assert.equal(roundTripped.certifications?.[0].issueDate, "Mar 2023");
+  assert.equal(roundTripped.certifications?.[0].expirationDate, "Mar 2026");
+  assert.equal(roundTripped.certifications?.[0].credentialId, "PL300-7712");
+
+  // Axis 4 Match Score credits structured certifications even when flat content omits them
+  const job = {
+    id: "job-bi",
+    title: "Senior Data Analyst",
+    company: "Nubank",
+    description: "Looking for Senior Data Analyst with Power BI, SQL, and Applied Mathematics degree.",
+    requiredSkills: ["SQL", "Power BI"],
+    experienceYears: 3,
+  };
+  const scoreWithoutCerts = computeMultidimensionalMatchScore(
+    {
+      id: "r-nocert",
+      name: "No Certs",
+      targetRole: "Senior Data Analyst",
+      content: "# Elena Morales\n## Education\nB.S. Applied Mathematics, UNAM\n",
+      structuredContent: { ...structured, certifications: [] },
+      updatedAt: "2026-01-01T00:00:00Z",
+    },
+    job,
+    { referenceDate: new Date("2026-01-01T00:00:00Z") }
+  );
+  const scoreWithCerts = computeMultidimensionalMatchScore(
+    {
+      id: "r-cert",
+      name: "With Certs",
+      targetRole: "Senior Data Analyst",
+      content: "# Elena Morales\n## Education\nB.S. Applied Mathematics, UNAM\n",
+      structuredContent: structured,
+      updatedAt: "2026-01-01T00:00:00Z",
+    },
+    job,
+    { referenceDate: new Date("2026-01-01T00:00:00Z") }
+  );
+  assert.ok(
+    scoreWithCerts.educationCertifications.score > scoreWithoutCerts.educationCertifications.score,
+    `Expected Axis 4 score with certifications (${scoreWithCerts.educationCertifications.score}) > without (${scoreWithoutCerts.educationCertifications.score})`
+  );
+  assert.ok(
+    scoreWithCerts.educationCertifications.matchedCredentials.some((c) => c.includes("PL-300")),
+    `Expected PL-300 in matchedCredentials: ${JSON.stringify(scoreWithCerts.educationCertifications.matchedCredentials)}`
+  );
+
+  // Active Resume -> Candidate Profile sync carries certifications[]
+  const store = createInMemorySupabaseStore();
+  const user = seedAuthUser(store, { email: "elena@example.com", createPublicUser: true });
+  const supabase = store.asUser(user.id);
+  const created = await createResumeProfileRecord(
+    {
+      name: "Elena Master CV",
+      targetRole: "Senior Data Analyst",
+      structuredContent: structured,
+    },
+    { supabase }
+  );
+  await syncResumeProfileToCandidateProfile(created.id, { supabase });
+
+  const loaded = await loadCandidateProfileAndEeo({ supabase });
+  assert.ok(loaded);
+  assert.equal(loaded.profile.syncedCareer?.certifications?.length, 1);
+  assert.equal(
+    loaded.profile.syncedCareer?.certifications?.[0].name,
+    "Microsoft Certified: Power BI Data Analyst (PL-300)"
+  );
+});
+
+test("4-dimension CEFR Language Proficiency persists on Candidate Profile and projects cleanly as Language (General) onto Resume Profiles", async () => {
+  const { randomBytes } = await import("node:crypto");
+  const {
+    createLanguageProficiencyFromGeneral,
+    formatResumeLanguagesSummary,
+    projectLanguagesForResume,
+    updateLanguageProficiencyGeneral,
+  } = await import("../src/lib/structured-resume");
+  const {
+    createInMemorySupabaseStore,
+    seedAuthUser,
+  } = await import("./helpers/in-memory-supabase");
+  const {
+    loadCandidateProfileAndEeo,
+    updateCandidateProfile,
+  } = await import("../src/lib/profile-service");
+  const {
+    completeOnboarding,
+    saveResumeStepDraft,
+  } = await import("../src/lib/onboarding-service");
+  const { syncResumeProfileToCandidateProfile } = await import("../src/lib/resume-profiles");
+
+  // 1. General-defaults-all + independent override semantics
+  const initial = createLanguageProficiencyFromGeneral("English", "B2", "lang-en");
+  assert.equal(initial.reading, "B2");
+  assert.equal(initial.speaking, "B2");
+  assert.equal(initial.writing, "B2");
+
+  const bumped = updateLanguageProficiencyGeneral(initial, "C1");
+  assert.equal(bumped.general, "C1");
+  assert.equal(bumped.reading, "C1");
+  assert.equal(bumped.speaking, "C1");
+  assert.equal(bumped.writing, "C1");
+
+  const overridden = { ...bumped, reading: "C2" as const, speaking: "B2" as const };
+  const spanish = createLanguageProficiencyFromGeneral("Spanish", "Native", "lang-es");
+
+  // 2. Projection omits reading/speaking/writing and formats concisely as `Language (General)`
+  const projected = projectLanguagesForResume([spanish, overridden]);
+  assert.deepEqual(projected, [
+    { language: "Spanish", general: "Native" },
+    { language: "English", general: "C1" },
+  ]);
+  assert.equal(formatResumeLanguagesSummary([spanish, overridden]), "Spanish (Native), English (C1)");
+
+  // 3. Markdown serialization projects candidateLanguages concisely and round-trips
+  const baseStructured: StructuredResumeContent = {
+    contact: {
+      fullName: "Mateo Salgado",
+      email: "mateo@example.com",
+      phone: "+52 55 0000 0000",
+      location: "Mexico City, Mexico",
+    },
+    summary: "Analytics Engineer.",
+    skills: ["SQL", "Python"],
+    experience: [],
+    education: [],
+    projects: [],
+    certifications: [],
+  };
+  const md = serializeStructuredResumeToMarkdown(baseStructured, {
+    candidateLanguages: [spanish, overridden],
+  });
+  assert.ok(md.includes("## Languages"));
+  assert.ok(md.includes("Spanish (Native), English (C1)"));
+  assert.ok(!md.includes("Reading") && !md.includes("Speaking") && !md.includes("Writing"));
+  const parsedBack = parseResumeTextToStructured(md);
+  assert.deepEqual(parsedBack.languages, [
+    { language: "Spanish", general: "Native" },
+    { language: "English", general: "C1" },
+  ]);
+
+  // 4. End-to-end Onboarding + Candidate Profile persistence + Active Resume sync isolation
+  const prevKey = process.env.ENCRYPTION_MASTER_KEY;
+  process.env.ENCRYPTION_MASTER_KEY = randomBytes(32).toString("base64");
+  try {
+    const store = createInMemorySupabaseStore();
+    const user = seedAuthUser(store, { email: "mateo@example.com", createPublicUser: true });
+    const supabase = store.asUser(user.id);
+
+    const step1Form = new FormData();
+    step1Form.set("fullName", "Mateo Salgado");
+    step1Form.set("structuredResume", JSON.stringify({ ...baseStructured, languages: projected }));
+    step1Form.set("languageProficiencies", JSON.stringify([spanish, overridden]));
+    await saveResumeStepDraft(step1Form, { supabase });
+
+    await completeOnboarding(new FormData(), { supabase });
+
+    const afterOnboarding = await loadCandidateProfileAndEeo({ supabase });
+    assert.ok(afterOnboarding);
+    assert.equal(afterOnboarding.profile.languageProficiencies.length, 2);
+    assert.equal(afterOnboarding.profile.languageProficiencies[1].general, "C1");
+    assert.equal(afterOnboarding.profile.languageProficiencies[1].reading, "C2");
+    assert.equal(afterOnboarding.profile.languageProficiencies[1].speaking, "B2");
+
+    // Syncing Active Resume to Candidate Profile must NOT overwrite Candidate Profile Language Proficiency
+    const resumeId = store.tables.resume_profiles[0].id;
+    await syncResumeProfileToCandidateProfile(resumeId, { supabase });
+
+    const afterSync = await loadCandidateProfileAndEeo({ supabase });
+    assert.equal(afterSync?.profile.languageProficiencies[1].reading, "C2");
+    assert.equal(afterSync?.profile.languageProficiencies[1].speaking, "B2");
+
+    // Updating Candidate Profile with a 3rd language persists cleanly
+    const french = createLanguageProficiencyFromGeneral("French", "B1", "lang-fr");
+    const profileForm = new FormData();
+    profileForm.set("fullName", "Mateo Salgado");
+    profileForm.set("primaryCitizenship", "MX");
+    profileForm.set("applyScope", "specific");
+    profileForm.set("applyCountries", "MX");
+    profileForm.set("languageProficiencies", JSON.stringify([spanish, overridden, french]));
+    await updateCandidateProfile(profileForm, { supabase });
+
+    const afterProfileUpdate = await loadCandidateProfileAndEeo({ supabase });
+    assert.equal(afterProfileUpdate?.profile.languageProficiencies.length, 3);
+    assert.equal(afterProfileUpdate?.profile.languageProficiencies[2].language, "French");
+    assert.equal(afterProfileUpdate?.profile.languageProficiencies[2].general, "B1");
+  } finally {
+    if (prevKey === undefined) delete process.env.ENCRYPTION_MASTER_KEY;
+    else process.env.ENCRYPTION_MASTER_KEY = prevKey;
+  }
 });

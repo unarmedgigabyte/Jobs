@@ -1,5 +1,11 @@
 import { jsPDF } from "jspdf";
-import type { StructuredResumeContent } from "@/lib/structured-resume";
+import {
+  formatResumeLanguagesSummary,
+  projectLanguagesForResume,
+  type LanguageProficiencyEntry,
+  type ResumeLanguageEntry,
+  type StructuredResumeContent,
+} from "@/lib/structured-resume";
 
 export interface PdfExportOptions {
   fileName?: string;
@@ -7,6 +13,7 @@ export interface PdfExportOptions {
   jobTitle?: string;
   company?: string;
   templateFormat?: "name-company-role" | "name-role" | "name-resume" | "custom";
+  candidateLanguages?: readonly (LanguageProficiencyEntry | ResumeLanguageEntry)[];
 }
 
 function sanitizeFilenameSegment(value?: string): string {
@@ -358,6 +365,62 @@ export function generateStructuredAtsVectorPdf(
         drawBullets(entry.bullets);
       }
       cursorY += 4;
+    }
+  }
+
+  // 7. Certifications
+  const certifications = structured.certifications ?? [];
+  if (certifications.length > 0) {
+    drawSectionHeading("Certifications");
+    for (const entry of certifications) {
+      const name = stripInlineMarkdown(entry.name);
+      const issuer = stripInlineMarkdown(entry.issuer);
+      const heading = [name, issuer].filter(Boolean).join(" — ");
+      const issueDate = stripInlineMarkdown(entry.issueDate ?? "");
+      const expirationDate = stripInlineMarkdown(entry.expirationDate ?? "");
+      const dateRange =
+        issueDate && expirationDate
+          ? `${issueDate} – ${expirationDate}`
+          : issueDate || expirationDate;
+      const credentialId = entry.credentialId
+        ? `Credential ID: ${stripInlineMarkdown(entry.credentialId)}`
+        : "";
+      const url = stripInlineMarkdown(entry.url ?? "");
+      const metaLine = [dateRange, credentialId, url].filter(Boolean).join(" | ");
+
+      if (heading) {
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(10);
+        doc.setTextColor(30, 41, 59);
+        const wrappedHeading = doc.splitTextToSize(heading, contentWidth) as string[];
+        ensureSpace(wrappedHeading.length * 13 + (metaLine ? 14 : 4));
+        drawWrappedLines(wrappedHeading, margin, 13, metaLine ? 1 : 4);
+      }
+
+      if (metaLine) {
+        doc.setFont("helvetica", "italic");
+        doc.setFontSize(9);
+        doc.setTextColor(100, 116, 139);
+        const wrappedMeta = doc.splitTextToSize(metaLine, contentWidth) as string[];
+        drawWrappedLines(wrappedMeta, margin, 12, 5);
+      }
+    }
+  }
+
+  // 8. Languages (concise `Language (General)` projection only — ADR-0005)
+  const projectedLanguages =
+    options.candidateLanguages && options.candidateLanguages.length > 0
+      ? projectLanguagesForResume(options.candidateLanguages)
+      : projectLanguagesForResume(structured.languages ?? []);
+  if (projectedLanguages.length > 0) {
+    drawSectionHeading("Languages");
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(9.5);
+    doc.setTextColor(51, 65, 85);
+    const summaryLine = stripInlineMarkdown(formatResumeLanguagesSummary(projectedLanguages));
+    if (summaryLine) {
+      const wrappedLangs = doc.splitTextToSize(summaryLine, contentWidth) as string[];
+      drawWrappedLines(wrappedLangs, margin, 12.5, 4);
     }
   }
 
