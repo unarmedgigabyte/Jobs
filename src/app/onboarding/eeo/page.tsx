@@ -3,6 +3,7 @@ import { OnboardingShell } from "@/components/onboarding/OnboardingShell";
 import { finishOnboarding } from "@/lib/onboarding-actions";
 import { readOnboardingDraft } from "@/lib/onboarding-service";
 import { LABEL, SELECT_FIELD } from "@/lib/field-styles";
+import { SubmitButton } from "@/components/ui/SubmitButton";
 import { CTA_FULL } from "@/lib/cta-styles";
 
 // Standard voluntary equal-opportunity self-identification questions —
@@ -126,9 +127,9 @@ export default async function EeoStepPage({
           >
             Back
           </Link>
-          <button type="submit" className={CTA_FULL}>
+          <SubmitButton pendingText="Finishing setup…" className={CTA_FULL}>
             Finish &amp; see my matches
-          </button>
+          </SubmitButton>
         </div>
       </form>
     </OnboardingShell>

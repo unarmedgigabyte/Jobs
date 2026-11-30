@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import type { NextRequest } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, getRequestAuthUser } from "@/lib/supabase/server";
 
 export interface SessionAuthUser {
   id: string;
@@ -25,7 +25,7 @@ export async function getAuthenticatedUser(
   const {
     data: { user },
     error,
-  } = await supabase.auth.getUser();
+  } = await getRequestAuthUser(supabase);
   if (error || !user) return null;
   return user;
 }

@@ -1,5 +1,6 @@
 import { loginWithGoogle, signup } from "@/lib/auth-actions";
 import { AuthCard } from "@/components/marketing/AuthCard";
+import { SubmitButton } from "@/components/ui/SubmitButton";
 import { CTA_FULL } from "@/lib/cta-styles";
 import { formatAuthErrorMessage, sanitizeNextPath } from "@/lib/redirect-next";
 
@@ -50,13 +51,13 @@ export default async function SignupPage({
       <form action={loginWithGoogle}>
         <input type="hidden" name="source" value="signup" />
         {safeNext && <input type="hidden" name="next" value={safeNext} />}
-        <button
-          type="submit"
+        <SubmitButton
+          pendingText="Redirecting to Google…"
           className="flex w-full items-center justify-center gap-2.5 rounded-full border border-line bg-white px-6 py-3 text-sm font-semibold text-ink shadow-tactile transition-colors hover:border-sky-deep/30 hover:bg-surface-raised"
         >
           <GoogleIcon />
           <span>Continue with Google</span>
-        </button>
+        </SubmitButton>
       </form>
 
       <div className="my-5 flex items-center gap-3 text-xs text-slate">
@@ -89,9 +90,9 @@ export default async function SignupPage({
           required
           className="w-full rounded-xl border border-line bg-white px-4 py-3 text-sm text-ink placeholder:text-slate focus:border-sky-deep focus:outline-none focus:ring-2 focus:ring-sky-soft"
         />
-        <button type="submit" className={CTA_FULL}>
+        <SubmitButton pendingText="Creating account…" className={CTA_FULL}>
           Sign up
-        </button>
+        </SubmitButton>
       </form>
     </AuthCard>
   );

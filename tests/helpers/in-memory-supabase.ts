@@ -647,6 +647,40 @@ export class InMemoryQueryBuilder<
     return role === "authenticated" && userId !== null && row.submitted_by_user_id === userId;
   }
 
+  private validateForeignKeys(
+    table: CanonicalTableName,
+    row: AnyRow
+  ): PostgrestLikeError | null {
+    if (
+      table === "profiles" ||
+      table === "eeo_responses" ||
+      table === "resume_profiles" ||
+      table === "onboarding_drafts"
+    ) {
+      const uid = row.user_id;
+      const userExists =
+        typeof uid === "string" && this.store.tables.users.some((u) => u.id === uid);
+      if (!userExists) {
+        return makeError(
+          "23503",
+          `insert or update on table "${table}" violates foreign key constraint "${table}_user_id_fkey"`
+        );
+      }
+    }
+    if (table === "job_postings" && row.submitted_by_user_id != null) {
+      const uid = row.submitted_by_user_id;
+      const userExists =
+        typeof uid === "string" && this.store.tables.users.some((u) => u.id === uid);
+      if (!userExists) {
+        return makeError(
+          "23503",
+          'insert or update on table "job_postings" violates foreign key constraint "job_postings_submitted_by_user_id_fkey"'
+        );
+      }
+    }
+    return null;
+  }
+
   private checkResumeProfileCap(rows: AnyRow[], candidate: AnyRow): PostgrestLikeError | null {
     const existingCount = rows.filter(
       (r) => r.user_id === candidate.user_id && r.id !== candidate.id
@@ -795,6 +829,8 @@ export class InMemoryQueryBuilder<
 
         const checkErr = validateCheckConstraints(table, candidate);
         if (checkErr) return { data: null, error: checkErr };
+        const fkErr = this.validateForeignKeys(table, candidate);
+        if (fkErr) return { data: null, error: fkErr };
 
         if (this.operation === "upsert") {
           const existingIdx = rows.findIndex((existing) =>
@@ -905,6 +941,8 @@ export class InMemoryQueryBuilder<
 
         const checkErr = validateCheckConstraints(table, updated);
         if (checkErr) return { data: null, error: checkErr };
+        const fkErr = this.validateForeignKeys(table, updated);
+        if (fkErr) return { data: null, error: fkErr };
 
         for (const key of uniqueKeys) {
           if (updated[key] !== undefined && updated[key] !== null) {

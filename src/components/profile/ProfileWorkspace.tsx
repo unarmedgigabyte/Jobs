@@ -18,6 +18,7 @@ import {
   formatEmploymentTypesSummary,
 } from "@/lib/profile-view";
 import { FIELD, LABEL, SELECT_FIELD } from "@/lib/field-styles";
+import { SubmitButton } from "@/components/ui/SubmitButton";
 import { SyncedAutofillPreviewCard } from "./SyncedAutofillPreviewCard";
 
 export interface ProfileWorkspaceProps {
@@ -622,12 +623,12 @@ export function ProfileWorkspace({
 
         {/* Save Bar */}
         <div className="flex items-center justify-end gap-3">
-          <button
-            type="submit"
-            className="rounded-full bg-sky-deep px-7 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-sky-deep/90"
+          <SubmitButton
+            pendingText="Saving changes…"
+            className="inline-flex items-center justify-center gap-2 rounded-full bg-sky-deep px-7 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-sky-deep/90"
           >
             Save changes
-          </button>
+          </SubmitButton>
         </div>
       </form>
 

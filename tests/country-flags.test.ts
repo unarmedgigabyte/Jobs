@@ -1,11 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { ISO_COUNTRIES } from "../src/lib/countries";
 import {
   resolveCountryFlag,
   getCountryFlagSvg,
   isSupportedFlagCode,
 } from "../src/lib/country-flags";
+import { getCountryFlagUrl } from "../src/lib/country-flag-resolver";
+import { handleGetCountryFlag } from "../src/lib/flag-handler";
 
 const REGIONAL_INDICATOR_RE = /[\u{1F1E6}-\u{1F1FF}]/u;
 
@@ -74,4 +78,55 @@ test("falls back to clean inline globe SVG for Worldwide, Remote, empty, and inv
     assert.equal(REGIONAL_INDICATOR_RE.test(svg), false);
     assert.equal(svg.includes("🌐"), false);
   }
+});
+
+test("getCountryFlagUrl maps supported countries and aliases to /api/flags/[code] and globe to null", () => {
+  assert.equal(getCountryFlagUrl("MX"), "/api/flags/MX");
+  assert.equal(getCountryFlagUrl("es"), "/api/flags/ES");
+  assert.equal(getCountryFlagUrl("España"), "/api/flags/ES");
+  assert.equal(getCountryFlagUrl("Estados Unidos"), "/api/flags/US");
+  assert.equal(getCountryFlagUrl("Worldwide"), null);
+  assert.equal(getCountryFlagUrl("Remote"), null);
+  assert.equal(getCountryFlagUrl("XX"), null);
+  assert.equal(getCountryFlagUrl(""), null);
+});
+
+test("GET /api/flags/[code] serves immutable crisp SVG for all 195 ISO states and 404 for invalid codes", async () => {
+  for (const country of ISO_COUNTRIES) {
+    const res = await handleGetCountryFlag(country.code);
+    assert.equal(res.status, 200, `Expected 200 for ${country.code}`);
+    assert.equal(res.headers.get("content-type"), "image/svg+xml; charset=utf-8");
+    assert.match(res.headers.get("cache-control") ?? "", /immutable/);
+    const body = await res.text();
+    assert.ok(body.includes("<svg"), `Expected SVG payload for ${country.code}`);
+    assert.equal(REGIONAL_INDICATOR_RE.test(body), false);
+  }
+
+  // Case-insensitive and optional .svg suffix
+  const lower = await handleGetCountryFlag("mx");
+  assert.equal(lower.status, 200);
+  const withExt = await handleGetCountryFlag("mx.svg");
+  assert.equal(withExt.status, 200);
+
+  // Invalid or traversal inputs rejected with 404
+  for (const bad of ["", "XX", "ZZ", "invalid", "../etc/passwd", "MX/../../etc"]) {
+    const res = await handleGetCountryFlag(bad);
+    assert.equal(res.status, 404, `Expected 404 for invalid flag code "${bad}"`);
+  }
+});
+
+test("CountryFlag client component avoids eager full-library country-flag-icons SVG bundle import", () => {
+  const src = readFileSync(
+    join(process.cwd(), "src", "components", "geo", "CountryFlag.tsx"),
+    "utf8"
+  );
+  assert.equal(
+    /country-flag-icons\/(react|string)/.test(src),
+    false,
+    "CountryFlag must not eagerly import country-flag-icons/react or country-flag-icons/string into client bundles"
+  );
+  assert.ok(
+    src.includes("getCountryFlagUrl") || src.includes("/api/flags/"),
+    "CountryFlag must load country flags on demand via /api/flags/[code]"
+  );
 });
