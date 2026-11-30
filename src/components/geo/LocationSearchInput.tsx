@@ -1,20 +1,14 @@
 "use client";
 
-import { useState, useRef, useEffect, useId, useCallback } from "react";
+import { useState, useRef, useEffect, useId, useCallback, useMemo } from "react";
 import { CountryFlag } from "./CountryFlag";
 import {
-  REMOTE_LOCATION_OPTION,
-  WORLDWIDE_LOCATION_OPTION,
   type LocationKind,
   type LocationOption,
   type LocationSearchResponse,
 } from "@/lib/location-types";
-import {
-  ISO_COUNTRIES,
-  POPULAR_LOCATIONS,
-  normalizeGeoText,
-  searchCountries,
-} from "@/lib/countries";
+import { getCountryByCode, normalizeGeoText } from "@/lib/countries";
+import { buildInstantLocationFallback } from "@/lib/location-instant-fallback";
 
 export type LocationSearchVariant = "default" | "compact" | "glass";
 
@@ -42,80 +36,6 @@ export interface LocationSearchInputProps {
   onClear?: () => void;
 }
 
-function buildInstantFallback(
-  query: string,
-  limit: number,
-  includeWorldwide: boolean,
-  includeRemote: boolean,
-  kinds?: LocationKind[]
-): LocationOption[] {
-  const allowed = kinds && kinds.length > 0 ? new Set(kinds) : null;
-  const allow = (kind: LocationKind) => {
-    if (kind === "worldwide" && !includeWorldwide) return false;
-    if (kind === "remote" && !includeRemote) return false;
-    if (allowed && !allowed.has(kind)) return false;
-    return true;
-  };
-
-  const q = normalizeGeoText(query);
-  const out: LocationOption[] = [];
-
-  if (!q) {
-    if (allow("worldwide")) out.push(WORLDWIDE_LOCATION_OPTION);
-    if (allow("remote")) out.push(REMOTE_LOCATION_OPTION);
-    if (allow("city")) {
-      for (const loc of POPULAR_LOCATIONS.slice(0, 6)) {
-        out.push({
-          id: `city:${loc.countryCode}:${loc.region}:${loc.city}`,
-          kind: "city",
-          label: `${loc.city}, ${loc.region}, ${loc.countryName}`,
-          city: loc.city,
-          region: loc.region,
-          countryCode: loc.countryCode,
-          countryName: loc.countryName,
-        });
-      }
-    }
-    return out.slice(0, limit);
-  }
-
-  if (allow("worldwide") && "worldwide".includes(q)) out.push(WORLDWIDE_LOCATION_OPTION);
-  if (allow("remote") && "remote".includes(q)) out.push(REMOTE_LOCATION_OPTION);
-
-  if (allow("country")) {
-    for (const c of searchCountries(query).slice(0, 4)) {
-      out.push({
-        id: `country:${c.code}`,
-        kind: "country",
-        label: c.name,
-        city: "",
-        region: "",
-        countryCode: c.code,
-        countryName: c.name,
-      });
-    }
-  }
-
-  if (allow("city")) {
-    for (const loc of POPULAR_LOCATIONS) {
-      const hay = normalizeGeoText(`${loc.city} ${loc.region} ${loc.countryName}`);
-      if (hay.includes(q)) {
-        out.push({
-          id: `city:${loc.countryCode}:${loc.region}:${loc.city}`,
-          kind: "city",
-          label: `${loc.city}, ${loc.region}, ${loc.countryName}`,
-          city: loc.city,
-          region: loc.region,
-          countryCode: loc.countryCode,
-          countryName: loc.countryName,
-        });
-      }
-    }
-  }
-
-  return out.slice(0, limit);
-}
-
 function inferFlagInput(
   text: string,
   selectedOption?: LocationOption | null
@@ -139,9 +59,7 @@ function inferFlagInput(
   const parts = trimmed.split(",").map((p) => p.trim()).filter(Boolean);
   const tail = parts[parts.length - 1];
   if (tail) {
-    const match = ISO_COUNTRIES.find(
-      (c) => normalizeGeoText(c.name) === normalizeGeoText(tail) || c.code === tail.toUpperCase()
-    );
+    const match = getCountryByCode(tail);
     if (match) return match.code;
   }
 
@@ -193,8 +111,13 @@ export function LocationSearchInput({
   const containerRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const kindsParam = kinds && kinds.length > 0 ? kinds.join(",") : "";
+  const stableKinds = useMemo<LocationKind[] | undefined>(
+    () => (kindsParam ? (kindsParam.split(",") as LocationKind[]) : undefined),
+    [kindsParam]
+  );
 
   useEffect(() => {
+    if (!isOpen) return;
     function handleClickOutside(e: MouseEvent) {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         setIsOpen(false);
@@ -202,7 +125,7 @@ export function LocationSearchInput({
     }
     document.addEventListener("mousedown", handleClickOutside);
     return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
+  }, [isOpen]);
 
   const fetchLocations = useCallback(
     async (queryText: string) => {
@@ -240,16 +163,25 @@ export function LocationSearchInput({
   );
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setIsLoading(false);
+      return;
+    }
 
-    // Show immediate fallback while server search responds
-    setResults((prev) =>
-      prev.length > 0
-        ? prev
-        : buildInstantFallback(currentValue, limit, includeWorldwide, includeRemote, kinds)
+    // Always refresh immediate fallback for the current query while server search responds
+    setResults(
+      buildInstantLocationFallback({
+        query: currentValue,
+        limit,
+        includeWorldwide,
+        includeRemote,
+        kinds: stableKinds,
+      })
     );
+    setHighlightedIndex(0);
+    setIsLoading(true);
 
-    const delay = currentValue.trim() ? 120 : 0;
+    const delay = currentValue.trim() ? 100 : 0;
     const timer = setTimeout(() => {
       void fetchLocations(currentValue);
     }, delay);
@@ -257,7 +189,7 @@ export function LocationSearchInput({
     return () => {
       clearTimeout(timer);
     };
-  }, [currentValue, isOpen, fetchLocations, limit, includeWorldwide, includeRemote, kinds]);
+  }, [currentValue, isOpen, fetchLocations, limit, includeWorldwide, includeRemote, stableKinds]);
 
   useEffect(() => {
     return () => {

@@ -59,3 +59,11 @@ export function resolveCountryFlag(input?: string | null): ResolvedCountryFlag {
 
   return { kind: "globe", label: "Worldwide" };
 }
+
+export function getCountryFlagUrl(input?: string | null): string | null {
+  const resolved = resolveCountryFlag(input);
+  if (resolved.kind === "country") {
+    return `/api/flags/${resolved.code}`;
+  }
+  return null;
+}
