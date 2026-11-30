@@ -1,9 +1,13 @@
 "use client";
 
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useMemo } from "react";
 import { getCountryByCode, searchCountries } from "@/lib/countries";
+import { computeVirtualWindow } from "@/lib/virtual-list";
 import { CountryFlag } from "@/components/geo/CountryFlag";
 import { LABEL } from "@/lib/field-styles";
+
+const ROW_HEIGHT = 36;
+const LIST_VIEWPORT_HEIGHT = 240;
 
 export interface CountryMultiSelectProps {
   name?: string;
@@ -30,10 +34,13 @@ export function CountryMultiSelect({
 
   const [query, setQuery] = useState("");
   const [isOpen, setIsOpen] = useState(false);
+  const [scrollTop, setScrollTop] = useState(0);
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
 
   useEffect(() => {
+    if (!isOpen) return;
     function handleClickOutside(e: MouseEvent) {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         setIsOpen(false);
@@ -41,7 +48,7 @@ export function CountryMultiSelect({
     }
     document.addEventListener("mousedown", handleClickOutside);
     return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
+  }, [isOpen]);
 
   const updateCodes = (next: string[]) => {
     if (!isControlled) {
@@ -62,7 +69,36 @@ export function CountryMultiSelect({
     updateCodes(selectedCodes.filter((c) => c !== code));
   };
 
-  const filtered = searchCountries(query).filter((c) => !selectedCodes.includes(c.code));
+  const filtered = useMemo(() => {
+    if (!isOpen) return [];
+    const selectedSet = new Set(selectedCodes);
+    return searchCountries(query).filter((c) => !selectedSet.has(c.code));
+  }, [isOpen, query, selectedCodes]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setScrollTop(0);
+    if (listRef.current) {
+      listRef.current.scrollTop = 0;
+    }
+  }, [isOpen, query]);
+
+  const virtualWindow = useMemo(
+    () =>
+      computeVirtualWindow({
+        totalCount: filtered.length,
+        scrollTop,
+        viewportHeight: LIST_VIEWPORT_HEIGHT,
+        itemHeight: ROW_HEIGHT,
+        overscan: 4,
+      }),
+    [filtered.length, scrollTop]
+  );
+
+  const visibleCountries = useMemo(
+    () => filtered.slice(virtualWindow.startIndex, virtualWindow.endIndex),
+    [filtered, virtualWindow.startIndex, virtualWindow.endIndex]
+  );
 
   return (
     <div ref={containerRef} className={`space-y-2 ${className}`}>
@@ -137,30 +173,48 @@ export function CountryMultiSelect({
 
         {isOpen && (
           <ul
+            ref={listRef}
             role="listbox"
+            onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
             className="absolute left-0 right-0 z-50 mt-1.5 max-h-60 overflow-y-auto rounded-2xl border border-line bg-white py-1 shadow-xl shadow-ink/10"
           >
             {filtered.length === 0 ? (
               <li className="px-4 py-3 text-xs text-slate">No matching countries found</li>
             ) : (
-              filtered.map((country) => (
-                <li
-                  key={country.code}
-                  role="option"
-                  aria-selected={false}
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    addCountry(country.code);
-                  }}
-                  className="flex cursor-pointer items-center justify-between gap-2 px-3.5 py-2 text-sm text-ink transition-colors hover:bg-surface-raised"
-                >
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    <CountryFlag code={country.code} size="sm" />
-                    <span className="truncate font-medium">{country.name}</span>
-                  </div>
-                  <span className="shrink-0 font-mono text-xs text-slate">{country.code}</span>
-                </li>
-              ))
+              <>
+                {virtualWindow.topSpacerHeight > 0 && (
+                  <li
+                    aria-hidden="true"
+                    role="presentation"
+                    style={{ height: virtualWindow.topSpacerHeight }}
+                  />
+                )}
+                {visibleCountries.map((country) => (
+                  <li
+                    key={country.code}
+                    role="option"
+                    aria-selected={false}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      addCountry(country.code);
+                    }}
+                    className="flex h-9 cursor-pointer items-center justify-between gap-2 px-3.5 text-sm text-ink transition-colors hover:bg-surface-raised"
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <CountryFlag code={country.code} size="sm" />
+                      <span className="truncate font-medium">{country.name}</span>
+                    </div>
+                    <span className="shrink-0 font-mono text-xs text-slate">{country.code}</span>
+                  </li>
+                ))}
+                {virtualWindow.bottomSpacerHeight > 0 && (
+                  <li
+                    aria-hidden="true"
+                    role="presentation"
+                    style={{ height: virtualWindow.bottomSpacerHeight }}
+                  />
+                )}
+              </>
             )}
           </ul>
         )}

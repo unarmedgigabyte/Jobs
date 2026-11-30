@@ -1,11 +1,15 @@
 "use client";
 
-import { useState, useRef, useEffect } from "react";
-import { ISO_COUNTRIES, searchCountries } from "@/lib/countries";
+import { useState, useRef, useEffect, useMemo } from "react";
+import { searchCountries } from "@/lib/countries";
+import { computeVirtualWindow } from "@/lib/virtual-list";
 import { CountryFlag } from "@/components/geo/CountryFlag";
 import { LocationSearchInput } from "@/components/geo/LocationSearchInput";
 import type { LocationOption } from "@/lib/location-types";
 import { FIELD, LABEL } from "@/lib/field-styles";
+
+const ROW_HEIGHT = 36;
+const LIST_VIEWPORT_HEIGHT = 240;
 
 export interface LocationAutocompleteProps {
   initialFullName?: string;
@@ -39,12 +43,14 @@ export function LocationAutocomplete({
   );
   const [selectedLocation, setSelectedLocation] = useState<LocationOption | null>(null);
 
-  // Country input autocomplete (all 195+ countries, zero truncation cap)
+  // Country input autocomplete (all 195+ countries, memoized & virtualized)
   const [isCountryOpen, setIsCountryOpen] = useState(false);
-  const [countrySuggestions, setCountrySuggestions] = useState(ISO_COUNTRIES);
+  const [countryScrollTop, setCountryScrollTop] = useState(0);
   const countryRef = useRef<HTMLDivElement>(null);
+  const countryListRef = useRef<HTMLUListElement>(null);
 
   useEffect(() => {
+    if (!isCountryOpen) return;
     function handleClickOutside(e: MouseEvent) {
       if (countryRef.current && !countryRef.current.contains(e.target as Node)) {
         setIsCountryOpen(false);
@@ -52,7 +58,41 @@ export function LocationAutocomplete({
     }
     document.addEventListener("mousedown", handleClickOutside);
     return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
+  }, [isCountryOpen]);
+
+  const countrySuggestions = useMemo(
+    () => (isCountryOpen ? searchCountries(country) : []),
+    [isCountryOpen, country]
+  );
+
+  useEffect(() => {
+    if (!isCountryOpen) return;
+    setCountryScrollTop(0);
+    if (countryListRef.current) {
+      countryListRef.current.scrollTop = 0;
+    }
+  }, [isCountryOpen, country]);
+
+  const countryVirtualWindow = useMemo(
+    () =>
+      computeVirtualWindow({
+        totalCount: countrySuggestions.length,
+        scrollTop: countryScrollTop,
+        viewportHeight: LIST_VIEWPORT_HEIGHT,
+        itemHeight: ROW_HEIGHT,
+        overscan: 4,
+      }),
+    [countrySuggestions.length, countryScrollTop]
+  );
+
+  const visibleCountrySuggestions = useMemo(
+    () =>
+      countrySuggestions.slice(
+        countryVirtualWindow.startIndex,
+        countryVirtualWindow.endIndex
+      ),
+    [countrySuggestions, countryVirtualWindow.startIndex, countryVirtualWindow.endIndex]
+  );
 
   const handleSelectLocation = (loc: LocationOption) => {
     setSelectedLocation(loc);
@@ -70,7 +110,6 @@ export function LocationAutocomplete({
 
   const handleCountryChange = (val: string) => {
     setCountry(val);
-    setCountrySuggestions(searchCountries(val));
     setIsCountryOpen(true);
   };
 
@@ -176,10 +215,7 @@ export function LocationAutocomplete({
                 name="country"
                 value={country}
                 onChange={(e) => handleCountryChange(e.target.value)}
-                onFocus={() => {
-                  setCountrySuggestions(searchCountries(country));
-                  setIsCountryOpen(true);
-                }}
+                onFocus={() => setIsCountryOpen(true)}
                 onKeyDown={(e) => {
                   if (e.key === "Escape") setIsCountryOpen(false);
                 }}
@@ -193,10 +229,19 @@ export function LocationAutocomplete({
 
             {isCountryOpen && countrySuggestions.length > 0 && (
               <ul
+                ref={countryListRef}
                 role="listbox"
+                onScroll={(e) => setCountryScrollTop(e.currentTarget.scrollTop)}
                 className="absolute left-0 right-0 z-40 mt-1.5 max-h-60 overflow-y-auto rounded-2xl border border-line bg-white py-1 shadow-xl shadow-ink/10"
               >
-                {countrySuggestions.map((c) => (
+                {countryVirtualWindow.topSpacerHeight > 0 && (
+                  <li
+                    aria-hidden="true"
+                    role="presentation"
+                    style={{ height: countryVirtualWindow.topSpacerHeight }}
+                  />
+                )}
+                {visibleCountrySuggestions.map((c) => (
                   <li
                     key={c.code}
                     role="option"
@@ -205,13 +250,20 @@ export function LocationAutocomplete({
                       e.preventDefault();
                       handleSelectCountry(c.name);
                     }}
-                    className="flex cursor-pointer items-center gap-2.5 px-3 py-2 text-sm text-ink transition-colors hover:bg-surface-raised"
+                    className="flex h-9 cursor-pointer items-center gap-2.5 px-3 text-sm text-ink transition-colors hover:bg-surface-raised"
                   >
                     <CountryFlag code={c.code} size="sm" />
                     <span className="truncate font-medium">{c.name}</span>
                     <span className="ml-auto shrink-0 font-mono text-xs text-slate">{c.code}</span>
                   </li>
                 ))}
+                {countryVirtualWindow.bottomSpacerHeight > 0 && (
+                  <li
+                    aria-hidden="true"
+                    role="presentation"
+                    style={{ height: countryVirtualWindow.bottomSpacerHeight }}
+                  />
+                )}
               </ul>
             )}
           </div>
