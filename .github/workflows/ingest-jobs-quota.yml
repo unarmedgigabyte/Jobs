@@ -1,10 +1,8 @@
-name: Scheduled Job Ingest Pipeline (Quota-Budgeted Daily)
+name: Optional Job Ingest Pipeline (Quota-Budgeted Manual)
 
 on:
-  schedule:
-    # Once daily at 13:00 UTC (07:00 CDMX): 30 runs/month * 2 queries/run = 60 calls/month
-    # (hard-capped at <=5 queries/run = <=150 calls/month, strictly inside $0 free API tiers).
-    - cron: "0 13 * * *"
+  # Optional Layer 3 aggregators are disabled by default in scheduled CI (ADR-0002).
+  # Trigger manually when optional free-tier API secrets are explicitly configured.
   workflow_dispatch:
     inputs:
       sector:
@@ -36,16 +34,15 @@ jobs:
           node-version: "22"
           cache: "npm"
 
-      - name: Run quota-budgeted Layer 3 / Fantastic.jobs sync
+      - name: Run optional quota-budgeted Layer 3 / Fantastic.jobs sync
         env:
           NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           APP_URL: ${{ secrets.APP_URL }}
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
-          # Optional free-tier Layer 3 Mexico API secrets (each adapter self-skips when unset)
+          # Optional free-tier Layer 3 Mexico API secrets (disabled unless configured)
           ADZUNA_APP_ID: ${{ secrets.ADZUNA_APP_ID }}
           ADZUNA_APP_KEY: ${{ secrets.ADZUNA_APP_KEY }}
-          JOOBLE_API_KEY: ${{ secrets.JOOBLE_API_KEY }}
           SERPAPI_API_KEY: ${{ secrets.SERPAPI_API_KEY }}
           JSEARCH_API_KEY: ${{ secrets.JSEARCH_API_KEY }}
           FANTASTIC_JOBS_API_KEY: ${{ secrets.FANTASTIC_JOBS_API_KEY }}
@@ -53,6 +50,18 @@ jobs:
           MAX_QUERIES_INPUT: ${{ inputs.max_queries }}
         run: |
           set -euo pipefail
+
+          HAS_LAYER3_KEY=false
+          if [ -n "${ADZUNA_APP_ID:-}" ] && [ -n "${ADZUNA_APP_KEY:-}" ]; then
+            HAS_LAYER3_KEY=true
+          fi
+          if [ -n "${SERPAPI_API_KEY:-}" ] || [ -n "${JSEARCH_API_KEY:-}" ] || [ -n "${FANTASTIC_JOBS_API_KEY:-}" ]; then
+            HAS_LAYER3_KEY=true
+          fi
+          if [ "${HAS_LAYER3_KEY}" != "true" ]; then
+            echo "No optional Layer 3 API keys configured; skipping quota sync cleanly."
+            exit 0
+          fi
 
           MAX_Q="${MAX_QUERIES_INPUT:-2}"
           if ! [[ "${MAX_Q}" =~ ^[1-5]$ ]]; then

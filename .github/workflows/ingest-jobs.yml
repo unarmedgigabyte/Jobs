@@ -3,7 +3,8 @@ name: Scheduled Job Ingest Pipeline (Direct 6h)
 on:
   schedule:
     # Unlimited zero-cost direct sync every 6 hours (00:00, 06:00, 12:00, 18:00 UTC)
-    # Polls Layer 1 (open-jobs), Layer 2 (LATAM & remote feeds), and Layer 4 (expanded Company Watchlist).
+    # Polls Layer 1 (open-jobs), Layer 2 (freehire.me, Get on Board, Torre multi-query, remote feeds),
+    # and Layer 4 (expanded Company Watchlist across Workday, Greenhouse, Lever, Ashby, Workable, SmartRecruiters).
     - cron: "0 */6 * * *"
   workflow_dispatch:
     inputs:

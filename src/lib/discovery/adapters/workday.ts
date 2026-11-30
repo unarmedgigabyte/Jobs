@@ -1,4 +1,5 @@
 import type { AtsAdapter, CompanyEntry, FetchResult, JobAdapter, JobFilter, RawJob } from "../types";
+import { parsePostedDateToIso } from "../normalize";
 import {
   ATS_MAX_CONCURRENCY,
   ATS_MAX_PAGES,
@@ -33,6 +34,8 @@ type WdListResponse = {
 type WdJobDetail = {
   jobPostingInfo?: {
     jobDescription?: string;
+    startDate?: string | null;
+    postedOn?: string | null;
   };
 };
 
@@ -110,12 +113,15 @@ export class WorkdayJobAdapter implements JobAdapter {
     }
 
     const targetList = filter?.limit ? matched.slice(0, filter.limit) : matched;
+    const now = filter?.now ?? new Date();
 
     const jobs: RawJob[] = await mapWithConcurrency(
       targetList,
       ATS_MAX_CONCURRENCY,
       async (posting) => {
         let description: string | null = null;
+        let detailStartDate: string | null = null;
+        let detailPostedOn: string | null = null;
         try {
           const detailRes = await atsFetch(filter?.fetchImpl, `${base}/job${posting.externalPath}`, {
             headers: { "user-agent": "flowfru-discovery/0.1" },
@@ -123,10 +129,18 @@ export class WorkdayJobAdapter implements JobAdapter {
           if (detailRes.ok) {
             const detail = (await detailRes.json()) as WdJobDetail;
             description = detail.jobPostingInfo?.jobDescription ?? null;
+            detailStartDate = detail.jobPostingInfo?.startDate ?? null;
+            detailPostedOn = detail.jobPostingInfo?.postedOn ?? null;
           }
         } catch {
           // ignore single posting detail failure (including timeouts)
         }
+
+        // Prefer Workday's exact ISO startDate from the detail payload when present;
+        // otherwise normalize the English/Spanish relative postedOn label against `now`.
+        const postedAt =
+          parsePostedDateToIso(detailStartDate, now) ??
+          parsePostedDateToIso(detailPostedOn ?? posting.postedOn, now);
 
         return {
           id: posting.externalPath,
@@ -135,7 +149,7 @@ export class WorkdayJobAdapter implements JobAdapter {
           location: posting.locationsText ?? null,
           url: `https://${this.tenant}.${this.dataCenter}.myworkdayjobs.com/${this.site}${posting.externalPath}`,
           departments: [],
-          postedAt: posting.postedOn ?? null,
+          postedAt,
           content: description,
           sector: this.sector,
           country: this.country,
