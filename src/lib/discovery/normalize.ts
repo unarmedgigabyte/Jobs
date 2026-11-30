@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { RawJob } from "./types";
 import type { JobPosting } from "@/lib/types";
 import type { TableInsert } from "@/lib/db-types";
@@ -10,7 +11,7 @@ import {
 import { hasSkillToken, stripDiacritics } from "@/lib/skill-match";
 import { sanitizeJobDescription } from "@/lib/job-description";
 import { canonicalizeSourceUrl } from "./url";
-import { computeFreshnessVerdict } from "./freshness";
+import { computeFreshnessVerdict, MS_PER_DAY } from "./freshness";
 import { detectWorkplaceType, isMexicoLocation, isMexicoOrLatamEligible } from "./location";
 
 const INGEST_SKILLS_CATALOG = [
@@ -278,6 +279,112 @@ export function extractJobRequiredSkills(
   return Array.from(seen.values());
 }
 
+const DATE_ONLY_ISO_RE = /^\d{4}-\d{2}-\d{2}$/;
+const CAPPED_RELATIVE_DATE_RE =
+  /(?:\b\d+\s*\+\s*(?:days?|dias?|weeks?|semanas?|months?|meses?)\b|\b(?:more\s+than|over|mas\s+de)\s+\d+)/i;
+
+function toUtcMidnightIso(reference: Date, subtractDays: number): string {
+  const utcDayStart = Date.UTC(
+    reference.getUTCFullYear(),
+    reference.getUTCMonth(),
+    reference.getUTCDate()
+  );
+  return new Date(utcDayStart - subtractDays * MS_PER_DAY).toISOString();
+}
+
+/**
+ * Parses an upstream employer posted date (ISO 8601, calendar date, or English/Spanish
+ * relative date like "Posted 3 Days Ago", "Posted Today", "Posted Yesterday",
+ * "Publicado hace 3 días", "hoy", "ayer") into a stable ISO 8601 timestamp.
+ *
+ * Returns `null` when the date is missing, unparseable, or represents an indeterminate
+ * capped window (such as "Posted 30+ Days Ago" / "Publicado hace más de 30 días") so
+ * downstream persistence stores NULL rather than fabricating sync time.
+ */
+export function parsePostedDateToIso(
+  value?: string | null,
+  now: Date = new Date()
+): string | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+
+  const folded = stripDiacritics(trimmed).toLowerCase();
+  if (folded === "date unknown" || folded === "unknown" || folded === "n/a") {
+    return null;
+  }
+
+  if (DATE_ONLY_ISO_RE.test(trimmed)) {
+    const parsed = Date.parse(`${trimmed}T00:00:00.000Z`);
+    return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null;
+  }
+
+  // Try direct ISO / RFC timestamp parsing first
+  const direct = Date.parse(trimmed);
+  if (Number.isFinite(direct)) {
+    return new Date(direct).toISOString();
+  }
+
+  // Indeterminate / capped relative windows (e.g. "Posted 30+ Days Ago", "hace más de 30 días")
+  if (CAPPED_RELATIVE_DATE_RE.test(folded)) {
+    return null;
+  }
+
+  if (
+    /\b(?:today|just\s+posted|just\s+now|hoy|recien\s+publicado)\b/.test(folded) ||
+    /\b0\s*(?:days?|dias?)\b/.test(folded)
+  ) {
+    return toUtcMidnightIso(now, 0);
+  }
+
+  if (/\b(?:yesterday|ayer)\b/.test(folded)) {
+    return toUtcMidnightIso(now, 1);
+  }
+
+  const hoursMatch =
+    folded.match(/\b(\d+)\s*(?:hours?|hrs?)\s*ago\b/) ??
+    folded.match(/\bhace\s+(\d+)\s*horas?\b/);
+  if (hoursMatch) {
+    const hours = Number.parseInt(hoursMatch[1], 10);
+    if (Number.isFinite(hours) && hours >= 0) {
+      const shifted = new Date(now.getTime() - hours * 60 * 60 * 1000);
+      return toUtcMidnightIso(shifted, 0);
+    }
+  }
+
+  const daysMatch =
+    folded.match(/\b(\d+)\s*days?\s*ago\b/) ??
+    folded.match(/\bhace\s+(\d+)\s*dias?\b/);
+  if (daysMatch) {
+    const days = Number.parseInt(daysMatch[1], 10);
+    if (Number.isFinite(days) && days >= 0) {
+      return toUtcMidnightIso(now, days);
+    }
+  }
+
+  const weeksMatch =
+    folded.match(/\b(\d+)\s*weeks?\s*ago\b/) ??
+    folded.match(/\bhace\s+(\d+)\s*semanas?\b/);
+  if (weeksMatch) {
+    const weeks = Number.parseInt(weeksMatch[1], 10);
+    if (Number.isFinite(weeks) && weeks >= 0) {
+      return toUtcMidnightIso(now, weeks * 7);
+    }
+  }
+
+  const monthsMatch =
+    folded.match(/\b(\d+)\s*months?\s*ago\b/) ??
+    folded.match(/\bhace\s+(\d+)\s*mes(?:es)?\b/);
+  if (monthsMatch) {
+    const months = Number.parseInt(monthsMatch[1], 10);
+    if (Number.isFinite(months) && months >= 0) {
+      return toUtcMidnightIso(now, months * 30);
+    }
+  }
+
+  return null;
+}
+
 export function normalizeIsoTimestamp(
   value?: string | null,
   fallbackIso?: string
@@ -289,6 +396,11 @@ export function normalizeIsoTimestamp(
     }
   }
   return fallbackIso ?? new Date().toISOString();
+}
+
+export function deterministicJobPostingId(canonicalSourceUrl: string): string {
+  const digest = createHash("sha256").update(canonicalSourceUrl).digest("hex").slice(0, 32);
+  return `job:${digest}`;
 }
 
 export interface NormalizeDbJobOptions {
@@ -353,7 +465,12 @@ export function normalizeToDbJobPosting(
 
   const now = options.now ?? new Date();
   const nowIso = now.toISOString();
-  const postedAt = normalizeIsoTimestamp(job.postedAt, nowIso);
+  // Preserve genuine employer posted dates (including EN/ES relative dates) and
+  // keep NULL when unlisted instead of fabricating sync time. If a previously dated
+  // role rolls over to a capped/unlisted window (e.g. "Posted 30+ Days Ago"),
+  // retain the previously recorded posted_at so freshness stays accurate.
+  const parsedPostedAt = parsePostedDateToIso(job.postedAt, now);
+  const postedAt = parsedPostedAt ?? options.existingPostedAt ?? null;
 
   // Preserve the earliest observed first_seen_at across repeated sightings
   const candidateFirstSeenIso = job.firstSeenAt
@@ -392,6 +509,10 @@ export function normalizeToDbJobPosting(
       : [];
 
   const row: TableInsert<"job_postings"> = {
+    id:
+      options.existingId?.trim() ||
+      job.externalKey?.trim() ||
+      deterministicJobPostingId(sourceUrl),
     source: job.source?.trim() || options.source,
     source_url: sourceUrl,
     title,
@@ -413,12 +534,6 @@ export function normalizeToDbJobPosting(
     last_seen_at: nowIso,
     freshness_verdict: freshnessVerdict,
   };
-
-  if (options.existingId) {
-    row.id = options.existingId;
-  } else if (job.externalKey) {
-    row.id = job.externalKey;
-  }
 
   return row;
 }
@@ -460,7 +575,8 @@ export function normalizeToJobPosting(job: RawJob, source: string): JobPosting {
     remote: workplaceType === "remote",
     workplaceType,
     source: job.source ?? source,
-    postedAt: job.postedAt ?? "date unknown",
+    postedAt: parsePostedDateToIso(job.postedAt) ?? null,
+    firstSeenAt: job.firstSeenAt ?? undefined,
     matchScore: 0,
     keySkillsMatched: [],
     keySkillsMissing: requiredSkills,

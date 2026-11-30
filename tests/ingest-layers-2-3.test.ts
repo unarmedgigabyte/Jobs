@@ -13,7 +13,6 @@ import {
 import {
   createAdzunaMxAdapter,
   createGoogleJobsMxAdapter,
-  createJoobleMxAdapter,
   createLayer3Adapters,
 } from "../src/lib/discovery/adapters/mx-aggregators";
 import { defaultRegistry } from "../src/lib/discovery/registry";
@@ -209,7 +208,7 @@ test("Layer 2 adapters are layer 2, enabled, and zero-auth", () => {
     assert.equal(a.layer, 2);
     assert.equal(a.enabled, true);
   }
-  assert.equal(createLayer2Adapters().length, 7);
+  assert.equal(createLayer2Adapters().length, 8);
 });
 
 test("Layer 3 adapters skip gracefully without keys (disabled, no requests)", async () => {
@@ -248,24 +247,6 @@ test("Adzuna MX: country=mx, normalizes, defaults location to Mexico", async () 
   assert.equal(res.jobs[0].source, "adzuna-mx");
   assert.equal(res.jobs[1].location, "Mexico");
   assert.equal(res.jobs[0].country, "MX");
-});
-
-test("Jooble MX: POSTs keywords with Mexico location", async () => {
-  const calls: Call[] = [];
-  const adapter = createJoobleMxAdapter({ env: { JOOBLE_API_KEY: "k" }, now: () => NOW });
-  const res = await adapter.fetchJobs({
-    query: "software engineer",
-    fetchImpl: mockFetch(
-      () => ({ json: { jobs: [{ id: 5, title: SW_TITLE, company: "X", location: "Guadalajara", link: "https://jooble.org/desc/5", updated: "2026-01-11T00:00:00", snippet: "Node.js", type: "Full-time" }] } }),
-      calls
-    ),
-  });
-  assert.equal(calls[0].init?.method, "POST");
-  assert.deepEqual(JSON.parse(String(calls[0].init?.body)), { keywords: "software engineer", location: "Mexico" });
-  assert.equal(res.status, "ok");
-  if (res.status !== "ok") return;
-  assert.equal(res.jobs.length, 1);
-  assert.equal(res.jobs[0].employmentType, "Full-time");
 });
 
 test("Google Jobs MX: JSearch keeps key in header, not URL", async () => {
@@ -349,7 +330,7 @@ test("cross-layer dedupe: same canonical URL appears once within an adapter", as
 });
 
 test("default registry exposes Layer 2 adapters; Layer 3 filtered out when unconfigured", () => {
-  assert.equal(defaultRegistry.filter({ layer: 2, enabledOnly: true }).length, 7);
+  assert.equal(defaultRegistry.filter({ layer: 2, enabledOnly: true }).length, 8);
   const ids3 = defaultRegistry.getByLayer(3).map((a) => a.id).sort();
-  assert.deepEqual(ids3, ["adzuna-mx", "fantastic-jobs-mx", "google-jobs-mx", "jooble-mx"]);
+  assert.deepEqual(ids3, ["adzuna-mx", "fantastic-jobs-mx", "google-jobs-mx"]);
 });

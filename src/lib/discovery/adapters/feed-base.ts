@@ -26,8 +26,12 @@ export interface FeedCandidate {
   location: string | null;
   url: string;
   postedAt: string | null;
+  /** Optional upstream first-seen timestamp (used when postedAt is null/unlisted). */
+  firstSeenAt?: string | null;
   content: string | null;
   employmentType?: string | null;
+  /** Optional upstream skill list (e.g. from freehire.me). */
+  requiredSkills?: string[];
   /** Remote-board candidates are remote by definition; location only narrows eligibility. */
   workplaceType?: WorkplaceType;
   /** Used when the upstream query was already scoped to Mexico and gives no location. */
@@ -204,6 +208,7 @@ export abstract class FeedAdapter implements JobAdapter {
         this.sourceKind === "global_remote_board"
           ? `${GLOBAL_MIDDLEMAN_REMOTE_PREFIX}${this.id}`
           : this.id;
+      const effectiveFirstSeen = c.firstSeenAt ?? c.postedAt;
       jobs.push({
         id: c.id,
         externalKey: `${this.id}:${c.id}`,
@@ -214,14 +219,15 @@ export abstract class FeedAdapter implements JobAdapter {
         url,
         departments: [],
         postedAt: c.postedAt,
-        firstSeenAt: c.postedAt,
+        firstSeenAt: effectiveFirstSeen,
         content,
         employmentType: c.employmentType ?? null,
+        requiredSkills: c.requiredSkills,
         sector,
         country: geo.countryCode,
         workplaceType: geo.workplaceType,
         freshnessVerdict: computeFreshnessVerdict({
-          firstSeenAt: c.postedAt,
+          firstSeenAt: effectiveFirstSeen,
           lastSeenAt: now,
           postedAt: c.postedAt,
           now,

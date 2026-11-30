@@ -235,7 +235,7 @@ function applyRowDefaults(table: CanonicalTableName, input: AnyRow): AnyRow {
         experience_years: base.experience_years ?? null,
         raw_text: base.raw_text,
         status: base.status ?? "active",
-        posted_at: base.posted_at ?? now,
+        posted_at: base.posted_at === undefined ? null : base.posted_at,
         first_seen_at: base.first_seen_at ?? now,
         last_seen_at: base.last_seen_at ?? now,
         freshness_verdict: base.freshness_verdict ?? "fresh",
@@ -791,6 +791,29 @@ export class InMemoryQueryBuilder<
         : ["id"];
       const uniqueKeys = getUniqueKeys(table);
       const affected: AnyRow[] = [];
+
+      // Simulate PostgREST batch key homogenization: when a multi-row payload mixes
+      // rows that specify `id` with rows that omit `id`, PostgREST pads missing keys
+      // with `id: null`, which Postgres rejects with 23502 NOT NULL violation.
+      const someHaveId = incoming.some(
+        (item) => Object.prototype.hasOwnProperty.call(item, "id") && item.id !== undefined
+      );
+      for (const rawInput of incoming) {
+        if (
+          rawInput.id === null ||
+          (incoming.length > 1 &&
+            someHaveId &&
+            (!Object.prototype.hasOwnProperty.call(rawInput, "id") || rawInput.id === undefined))
+        ) {
+          return {
+            data: null,
+            error: makeError(
+              "23502",
+              `null value in column "id" of relation "${table}" violates not-null constraint`
+            ),
+          };
+        }
+      }
 
       for (const rawInput of incoming) {
         const candidate = applyRowDefaults(table, rawInput);

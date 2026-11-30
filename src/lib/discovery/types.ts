@@ -109,8 +109,18 @@ export interface AtsAdapter {
 // "tenant"/"site" pair).
 export type CompanyEntry = {
   company: string;
-  adapter: "greenhouse" | "lever" | "workday" | "safran-drupal" | "successfactors" | "ashby";
+  adapter:
+    | "greenhouse"
+    | "lever"
+    | "workday"
+    | "safran-drupal"
+    | "successfactors"
+    | "ashby"
+    | "workable"
+    | "smartrecruiters";
   params: Record<string, string>;
+  /** Verified primary corporate domain used for company logo/favicon resolution. */
+  domain?: string;
   /** True if this entry's params have been checked against the live source. Unverified entries are still fetched, just flagged in the coverage report. */
   verified: boolean;
   sector?: string;

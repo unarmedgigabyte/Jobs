@@ -4,9 +4,10 @@ import type { CompanyEntry } from "./types";
 // The Company Watchlist (ADR-0002, Layer 4): the single canonical list of
 // employers polled directly through ATS Adapters, independent of broad feeds.
 //
-// Focus: 46 Mexico/CDMX banks, fintechs, consultancies, and tech employers
+// Focus: 63 Mexico/CDMX & LATAM banks, fintechs, consultancies, and tech employers
 // hiring in Mexico for Data & Analytics and Software & Tech roles with 100%
-// direct employer ATS application URLs. Every active entry was probed live\r\n// against its public ATS endpoint (Workday CXS sequentially; Workday returns\r\n// 429 on parallel bursts, so polling must stay serialized per tenant).
+// direct employer ATS application URLs and verified corporate domains. Slugs are
+// verified against live public ATS endpoints and the `open-jobs` slug directory.
 //
 // Dormant entries (aerospace/automotive) are kept so those Sectors can be
 // switched on later without re-researching sources; they are not registered
@@ -14,17 +15,22 @@ import type { CompanyEntry } from "./types";
 //
 // HOW TO ADD A COMPANY:
 //   1. Open the employer's real careers page and look at the URL.
-//   2. boards.greenhouse.io/{slug}        -> adapter "greenhouse", params { slug }
-//      jobs.lever.co/{site}               -> adapter "lever",      params { site }
-//      jobs.ashbyhq.com/{board}           -> adapter "ashby",      params { board }
+//   2. boards.greenhouse.io/{slug}        -> adapter "greenhouse",      params { slug }
+//      jobs.lever.co/{site}               -> adapter "lever",           params { site }
+//      jobs.ashbyhq.com/{board}           -> adapter "ashby",           params { board }
+//      apply.workable.com/{account}       -> adapter "workable",        params { account }
+//      jobs.smartrecruiters.com/{id}      -> adapter "smartrecruiters", params { companyId }
 //      {tenant}.wd{N}.myworkdayjobs.com/{site}
-//                                         -> adapter "workday",    params { tenant, site, dataCenter: "wd{N}" }
-//   3. Keep verified: false until confirmed live; wrong slugs surface cleanly as status "gone".
-//   4. Add `dormant: true` for employers in Sectors that are not enabled yet.
+//                                         -> adapter "workday",         params { tenant, site, dataCenter: "wd{N}" }
+//   3. Always add a verified root `domain` (used for zero-key company favicon badges).
+//   4. Keep verified: false until confirmed live; wrong slugs surface cleanly as status "gone".
+//   5. Add `dormant: true` for employers in Sectors that are not enabled yet.
 
 export type WatchlistCategory = "bank" | "fintech" | "consultancy" | "tech" | "enterprise";
 
 export type WatchlistEntry = CompanyEntry & {
+  /** Verified root corporate domain for company logo/favicon resolution. */
+  domain: string;
   /** Employer segment for documentation and analytics. */
   category?: WatchlistCategory;
   /** Retained for a future Sector but excluded from default syncs. */
@@ -33,12 +39,13 @@ export type WatchlistEntry = CompanyEntry & {
 
 export const COMPANY_WATCHLIST: WatchlistEntry[] = [
   // =========================================================================
-  // Active: Banks & Financial Institutions (12)
+  // Active: Banks & Financial Institutions (14)
   // =========================================================================
   {
     company: "BBVA",
     adapter: "workday",
     params: { tenant: "bbva", site: "BBVA", dataCenter: "wd3" },
+    domain: "bbva.mx",
     verified: true,
     sector: "data",
     country: "Mexico",
@@ -48,6 +55,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "Santander",
     adapter: "workday",
     params: { tenant: "santander", site: "SantanderCareers", dataCenter: "wd3" },
+    domain: "santander.com.mx",
     verified: true,
     sector: "data",
     country: "Mexico",
@@ -57,6 +65,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "Citi",
     adapter: "workday",
     params: { tenant: "citi", site: "2", dataCenter: "wd5" },
+    domain: "citigroup.com",
     verified: true,
     sector: "data",
     country: "Mexico",
@@ -66,6 +75,17 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "Mastercard",
     adapter: "workday",
     params: { tenant: "mastercard", site: "CorporateCareers", dataCenter: "wd1" },
+    domain: "mastercard.com",
+    verified: true,
+    sector: "data",
+    country: "Mexico",
+    category: "bank",
+  },
+  {
+    company: "Visa",
+    adapter: "smartrecruiters",
+    params: { companyId: "Visa" },
+    domain: "visa.com",
     verified: true,
     sector: "data",
     country: "Mexico",
@@ -75,6 +95,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "Capital One",
     adapter: "workday",
     params: { tenant: "capitalone", site: "Capital_One", dataCenter: "wd12" },
+    domain: "capitalone.com",
     verified: true,
     sector: "data",
     country: "Mexico",
@@ -84,6 +105,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "BlackRock",
     adapter: "workday",
     params: { tenant: "blackrock", site: "BlackRock_Professional", dataCenter: "wd1" },
+    domain: "blackrock.com",
     verified: true,
     sector: "data",
     country: "Mexico",
@@ -93,6 +115,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "PayPal",
     adapter: "workday",
     params: { tenant: "paypal", site: "jobs", dataCenter: "wd1" },
+    domain: "paypal.com",
     verified: true,
     sector: "data",
     country: "Mexico",
@@ -102,6 +125,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "State Street",
     adapter: "workday",
     params: { tenant: "statestreet", site: "Global", dataCenter: "wd1" },
+    domain: "statestreet.com",
     verified: true,
     sector: "data",
     country: "Mexico",
@@ -111,6 +135,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "FIS",
     adapter: "workday",
     params: { tenant: "fis", site: "SearchJobs", dataCenter: "wd5" },
+    domain: "fisglobal.com",
     verified: true,
     sector: "data",
     country: "Mexico",
@@ -120,6 +145,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "Fiserv",
     adapter: "workday",
     params: { tenant: "fiserv", site: "EXT", dataCenter: "wd5" },
+    domain: "fiserv.com",
     verified: true,
     sector: "data",
     country: "Mexico",
@@ -129,6 +155,17 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "Equifax",
     adapter: "workday",
     params: { tenant: "equifax", site: "External", dataCenter: "wd5" },
+    domain: "equifax.com",
+    verified: true,
+    sector: "data",
+    country: "Mexico",
+    category: "bank",
+  },
+  {
+    company: "Experian",
+    adapter: "smartrecruiters",
+    params: { companyId: "Experian" },
+    domain: "experian.com",
     verified: true,
     sector: "data",
     country: "Mexico",
@@ -138,18 +175,30 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "TransUnion",
     adapter: "workday",
     params: { tenant: "transunion", site: "TransUnion", dataCenter: "wd5" },
+    domain: "transunion.com",
     verified: true,
     sector: "data",
     country: "Mexico",
     category: "bank",
   },
   // =========================================================================
-  // Active: Fintechs (11)
+  // Active: Fintechs (14)
   // =========================================================================
   {
     company: "Nubank",
     adapter: "greenhouse",
     params: { slug: "nubank" },
+    domain: "nubank.com.br",
+    verified: true,
+    sector: "data",
+    country: "Mexico",
+    category: "fintech",
+  },
+  {
+    company: "Bitso",
+    adapter: "greenhouse",
+    params: { slug: "bitso" },
+    domain: "bitso.com",
     verified: true,
     sector: "data",
     country: "Mexico",
@@ -159,6 +208,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "Kavak",
     adapter: "lever",
     params: { site: "kavak" },
+    domain: "kavak.com",
     verified: true,
     sector: "data",
     country: "Mexico",
@@ -168,6 +218,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "Kueski",
     adapter: "ashby",
     params: { board: "kueski" },
+    domain: "kueski.com",
     verified: true,
     sector: "data",
     country: "Mexico",
@@ -177,6 +228,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "Clara",
     adapter: "greenhouse",
     params: { slug: "clara" },
+    domain: "clara.com",
     verified: true,
     sector: "data",
     country: "Mexico",
@@ -186,6 +238,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "Plata Card",
     adapter: "greenhouse",
     params: { slug: "platacard" },
+    domain: "platacard.mx",
     verified: true,
     sector: "data",
     country: "Mexico",
@@ -195,6 +248,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "Belvo",
     adapter: "ashby",
     params: { board: "belvo" },
+    domain: "belvo.com",
     verified: true,
     sector: "data",
     country: "Mexico",
@@ -204,6 +258,27 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "dLocal",
     adapter: "lever",
     params: { site: "dlocal" },
+    domain: "dlocal.com",
+    verified: true,
+    sector: "data",
+    country: "Mexico",
+    category: "fintech",
+  },
+  {
+    company: "Yuno",
+    adapter: "lever",
+    params: { site: "yuno" },
+    domain: "y.uno",
+    verified: true,
+    sector: "data",
+    country: "Mexico",
+    category: "fintech",
+  },
+  {
+    company: "Revolut",
+    adapter: "workable",
+    params: { account: "revolut" },
+    domain: "revolut.com",
     verified: true,
     sector: "data",
     country: "Mexico",
@@ -213,6 +288,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "Stripe",
     adapter: "greenhouse",
     params: { slug: "stripe" },
+    domain: "stripe.com",
     verified: true,
     sector: "data",
     country: "Mexico",
@@ -222,6 +298,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "Brex",
     adapter: "greenhouse",
     params: { slug: "brex" },
+    domain: "brex.com",
     verified: true,
     sector: "data",
     country: "Mexico",
@@ -231,6 +308,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "Deel",
     adapter: "ashby",
     params: { board: "deel" },
+    domain: "deel.com",
     verified: true,
     sector: "data",
     country: "Mexico",
@@ -240,18 +318,20 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "Oportun",
     adapter: "greenhouse",
     params: { slug: "oportun" },
+    domain: "oportun.com",
     verified: true,
     sector: "data",
     country: "Mexico",
     category: "fintech",
   },
   // =========================================================================
-  // Active: Consultancies & IT Services (4)
+  // Active: Consultancies & IT Services (7)
   // =========================================================================
   {
     company: "Accenture",
     adapter: "workday",
     params: { tenant: "accenture", site: "AccentureCareers", dataCenter: "wd103" },
+    domain: "accenture.com",
     verified: true,
     sector: "data",
     country: "Mexico",
@@ -261,6 +341,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "PwC",
     adapter: "workday",
     params: { tenant: "pwc", site: "Global_Experienced_Careers", dataCenter: "wd3" },
+    domain: "pwc.com",
     verified: true,
     sector: "data",
     country: "Mexico",
@@ -270,6 +351,37 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "Wizeline",
     adapter: "greenhouse",
     params: { slug: "wizeline" },
+    domain: "wizeline.com",
+    verified: true,
+    sector: "tech",
+    country: "Mexico",
+    category: "consultancy",
+  },
+  {
+    company: "NEORIS",
+    adapter: "greenhouse",
+    params: { slug: "neoris" },
+    domain: "neoris.com",
+    verified: true,
+    sector: "tech",
+    country: "Mexico",
+    category: "consultancy",
+  },
+  {
+    company: "Endava",
+    adapter: "smartrecruiters",
+    params: { companyId: "Endava" },
+    domain: "endava.com",
+    verified: true,
+    sector: "tech",
+    country: "Mexico",
+    category: "consultancy",
+  },
+  {
+    company: "DaCodes",
+    adapter: "workable",
+    params: { account: "dacodes-mx" },
+    domain: "dacodes.com",
     verified: true,
     sector: "tech",
     country: "Mexico",
@@ -279,18 +391,90 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "Kyndryl",
     adapter: "workday",
     params: { tenant: "kyndryl", site: "KyndrylProfessionalCareers", dataCenter: "wd5" },
+    domain: "kyndryl.com",
     verified: true,
     sector: "tech",
     country: "Mexico",
     category: "consultancy",
   },
   // =========================================================================
-  // Active: Tech Employers (19)
+  // Active: Tech & Enterprise Employers (28)
   // =========================================================================
+  {
+    company: "Platzi",
+    adapter: "workable",
+    params: { account: "platzi" },
+    domain: "platzi.com",
+    verified: true,
+    sector: "tech",
+    country: "Mexico",
+    category: "tech",
+  },
+  {
+    company: "Tiendanube",
+    adapter: "workable",
+    params: { account: "tiendanube-nuvemshop" },
+    domain: "tiendanube.com",
+    verified: true,
+    sector: "tech",
+    country: "Mexico",
+    category: "tech",
+  },
+  {
+    company: "Cabify",
+    adapter: "workable",
+    params: { account: "cabify" },
+    domain: "cabify.com",
+    verified: true,
+    sector: "data",
+    country: "Mexico",
+    category: "tech",
+  },
+  {
+    company: "DiDi",
+    adapter: "greenhouse",
+    params: { slug: "didi" },
+    domain: "didiglobal.com",
+    verified: true,
+    sector: "data",
+    country: "Mexico",
+    category: "tech",
+  },
+  {
+    company: "DoorDash Mexico",
+    adapter: "greenhouse",
+    params: { slug: "doordashmexico" },
+    domain: "doordash.com",
+    verified: true,
+    sector: "data",
+    country: "Mexico",
+    category: "tech",
+  },
+  {
+    company: "Wellhub",
+    adapter: "greenhouse",
+    params: { slug: "gympass" },
+    domain: "wellhub.com",
+    verified: true,
+    sector: "tech",
+    country: "Mexico",
+    category: "tech",
+  },
+  {
+    company: "Despegar",
+    adapter: "lever",
+    params: { site: "despegar" },
+    domain: "despegar.com",
+    verified: true,
+    sector: "data",
+    country: "Mexico",
+    category: "tech",
+  },
   {
     company: "Airbnb",
     adapter: "greenhouse",
     params: { slug: "airbnb" },
+    domain: "airbnb.com",
     verified: true,
     sector: "tech",
     country: "Mexico",
@@ -300,6 +484,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "Cloudflare",
     adapter: "greenhouse",
     params: { slug: "cloudflare" },
+    domain: "cloudflare.com",
     verified: true,
     sector: "tech",
     country: "Mexico",
@@ -309,6 +494,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "Datadog",
     adapter: "greenhouse",
     params: { slug: "datadog" },
+    domain: "datadoghq.com",
     verified: true,
     sector: "tech",
     country: "Mexico",
@@ -318,6 +504,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "Databricks",
     adapter: "greenhouse",
     params: { slug: "databricks" },
+    domain: "databricks.com",
     verified: true,
     sector: "data",
     country: "Mexico",
@@ -327,6 +514,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "MongoDB",
     adapter: "greenhouse",
     params: { slug: "mongodb" },
+    domain: "mongodb.com",
     verified: true,
     sector: "tech",
     country: "Mexico",
@@ -336,6 +524,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "Twilio",
     adapter: "greenhouse",
     params: { slug: "twilio" },
+    domain: "twilio.com",
     verified: true,
     sector: "tech",
     country: "Mexico",
@@ -345,6 +534,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "Snowflake",
     adapter: "ashby",
     params: { board: "snowflake" },
+    domain: "snowflake.com",
     verified: true,
     sector: "data",
     country: "Mexico",
@@ -354,6 +544,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "Samsara",
     adapter: "greenhouse",
     params: { slug: "samsara" },
+    domain: "samsara.com",
     verified: true,
     sector: "tech",
     country: "Mexico",
@@ -363,6 +554,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "Dropbox",
     adapter: "greenhouse",
     params: { slug: "dropbox" },
+    domain: "dropbox.com",
     verified: true,
     sector: "tech",
     country: "Mexico",
@@ -372,6 +564,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "Lyft",
     adapter: "greenhouse",
     params: { slug: "lyft" },
+    domain: "lyft.com",
     verified: true,
     sector: "tech",
     country: "Mexico",
@@ -381,6 +574,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "Elastic",
     adapter: "greenhouse",
     params: { slug: "elastic" },
+    domain: "elastic.co",
     verified: true,
     sector: "tech",
     country: "Mexico",
@@ -390,15 +584,37 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "GitLab",
     adapter: "greenhouse",
     params: { slug: "gitlab" },
+    domain: "gitlab.com",
     verified: true,
     sector: "tech",
     country: "Mexico",
     category: "tech",
   },
   {
+    company: "Bosch",
+    adapter: "smartrecruiters",
+    params: { companyId: "BoschGroup" },
+    domain: "bosch.com",
+    verified: true,
+    sector: "tech",
+    country: "Mexico",
+    category: "enterprise",
+  },
+  {
+    company: "ServiceNow",
+    adapter: "smartrecruiters",
+    params: { companyId: "ServiceNow" },
+    domain: "servicenow.com",
+    verified: true,
+    sector: "tech",
+    country: "Mexico",
+    category: "enterprise",
+  },
+  {
     company: "Salesforce",
     adapter: "workday",
     params: { tenant: "salesforce", site: "External_Career_Site", dataCenter: "wd12" },
+    domain: "salesforce.com",
     verified: true,
     sector: "tech",
     country: "Mexico",
@@ -408,6 +624,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "NVIDIA",
     adapter: "workday",
     params: { tenant: "nvidia", site: "NVIDIAExternalCareerSite", dataCenter: "wd5" },
+    domain: "nvidia.com",
     verified: true,
     sector: "tech",
     country: "Mexico",
@@ -417,6 +634,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "Intel",
     adapter: "workday",
     params: { tenant: "intel", site: "External", dataCenter: "wd1" },
+    domain: "intel.com",
     verified: true,
     sector: "tech",
     country: "Mexico",
@@ -426,6 +644,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "HP",
     adapter: "workday",
     params: { tenant: "hp", site: "ExternalCareerSite", dataCenter: "wd5" },
+    domain: "hp.com",
     verified: true,
     sector: "tech",
     country: "Mexico",
@@ -435,6 +654,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "Cisco",
     adapter: "workday",
     params: { tenant: "cisco", site: "Cisco_Careers", dataCenter: "wd5" },
+    domain: "cisco.com",
     verified: true,
     sector: "tech",
     country: "Mexico",
@@ -444,6 +664,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "Adobe",
     adapter: "workday",
     params: { tenant: "adobe", site: "external_experienced", dataCenter: "wd5" },
+    domain: "adobe.com",
     verified: true,
     sector: "tech",
     country: "Mexico",
@@ -453,6 +674,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "Workday",
     adapter: "workday",
     params: { tenant: "workday", site: "Workday", dataCenter: "wd5" },
+    domain: "workday.com",
     verified: true,
     sector: "tech",
     country: "Mexico",
@@ -465,7 +687,8 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "Safran",
     adapter: "safran-drupal",
     params: {},
-    verified: true, // confirmed live: Drupal 10, /jobs/mexico/ URL pattern present
+    domain: "safran-group.com",
+    verified: true,
     sector: "aerospace",
     country: "Mexico",
     dormant: true,
@@ -474,7 +697,8 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "GE Aerospace",
     adapter: "workday",
     params: { tenant: "geaerospace", site: "GE_ExternalSite", dataCenter: "wd5" },
-    verified: true, // https://geaerospace.wd5.myworkdayjobs.com/GE_ExternalSite
+    domain: "geaerospace.com",
+    verified: true,
     sector: "aerospace",
     country: "Mexico",
     dormant: true,
@@ -483,7 +707,8 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     company: "Airbus",
     adapter: "workday",
     params: { tenant: "ag", site: "Airbus", dataCenter: "wd3" },
-    verified: true, // ag.wd3.myworkdayjobs.com/en-US/Airbus
+    domain: "airbus.com",
+    verified: true,
     sector: "aerospace",
     country: "Mexico",
     dormant: true,
@@ -491,9 +716,8 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
   {
     company: "Collins Aerospace",
     adapter: "workday",
-    // RTX's shared corporate Workday tenant: Pratt & Whitney and Raytheon
-    // postings appear in the same feed, so filter by department/title later.
     params: { tenant: "globalhr", site: "REC_RTX_Ext_Gateway", dataCenter: "wd5" },
+    domain: "collinsaerospace.com",
     verified: true,
     sector: "aerospace",
     country: "Mexico",
@@ -508,6 +732,22 @@ function slugify(company: string): string {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "");
+}
+
+const WATCHLIST_DOMAIN_BY_KEY = new Map<string, string>(
+  COMPANY_WATCHLIST.map((entry) => [slugify(entry.company), entry.domain])
+);
+
+/**
+ * Resolves a verified corporate domain from the Company Watchlist for a given
+ * employer display name (case- and diacritic-insensitive). Returns `null` when
+ * the employer is not on the Watchlist.
+ */
+export function getWatchlistCompanyDomain(companyName?: string | null): string | null {
+  if (!companyName) return null;
+  const key = slugify(companyName);
+  if (!key) return null;
+  return WATCHLIST_DOMAIN_BY_KEY.get(key) ?? null;
 }
 
 /**
@@ -538,6 +778,16 @@ export function registerCompanyWatchlist(
         break;
       case "ashby":
         registry.registerCompany({ type: "ashby", ...base, board: params.board });
+        break;
+      case "workable":
+        registry.registerCompany({ type: "workable", ...base, account: params.account });
+        break;
+      case "smartrecruiters":
+        registry.registerCompany({
+          type: "smartrecruiters",
+          ...base,
+          companyId: params.companyId,
+        });
         break;
       case "workday":
         registry.registerCompany({
