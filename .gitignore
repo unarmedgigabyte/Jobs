@@ -10,12 +10,6 @@ out/
 .env.local
 .env*.local
 
-# Discovered job data — regenerate anytime with `npm run discover`
-data/jobs.json
-
-# Prisma
-prisma/*.db
-
 # OS/editor cruft
 .DS_Store
 *.log
@@ -26,11 +20,6 @@ tsconfig.tsbuildinfo
 # AI Job Search Repositories and reference folders
 AI-Job-Search-Repos/
 reference-*/
-
-# Backend ignores
-backend/node_modules/
-backend/dist/
-backend/.env
 
 # Local settings / editor / AI tool folders
 .agents/

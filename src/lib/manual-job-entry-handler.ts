@@ -5,6 +5,7 @@ import { normalizeToDbJobPosting } from "@/lib/discovery/normalize";
 import { canonicalizeSourceUrl } from "@/lib/discovery/url";
 import { mapJobPostingRow } from "@/lib/public-jobs";
 import { createClient } from "@/lib/supabase/server";
+import { runWithMissingUserRowFallback } from "@/lib/supabase/user-row-fallback";
 
 const MAX_REQUEST_BYTES = 1024 * 1024;
 const MAX_TITLE_LENGTH = 200;
@@ -119,14 +120,6 @@ export async function handlePostManualJobEntry(
     return json({ success: true, duplicate: true, job: mapJobPostingRow(existing) }, 200);
   }
 
-  // Ensure public.users row exists so submitted_by_user_id FK never fails for first-time users.
-  const { error: userUpsertError } = await client
-    .from("users")
-    .upsert({ id: user.id, email: user.email ?? "" }, { onConflict: "id" });
-  if (userUpsertError) {
-    return json({ success: false, error: "Could not save job posting" }, 500);
-  }
-
   const row = normalizeToDbJobPosting(
     {
       id: sourceUrl,
@@ -151,11 +144,19 @@ export async function handlePostManualJobEntry(
   );
   if (!row) return json({ success: false, error: "Could not classify job posting" }, 400);
 
-  const { data: saved, error } = await client
-    .from("job_postings")
-    .upsert({ ...row, submitted_by_user_id: user.id }, { onConflict: "source_url" })
-    .select("*")
-    .single();
+  const {
+    result: { data: saved, error },
+    userUpsertError,
+  } = await runWithMissingUserRowFallback(client, user, () =>
+    client
+      .from("job_postings")
+      .upsert({ ...row, submitted_by_user_id: user.id }, { onConflict: "source_url" })
+      .select("*")
+      .single()
+  );
+  if (userUpsertError) {
+    return json({ success: false, error: "Could not save job posting" }, 500);
+  }
   if (error || !saved) {
     return json({ success: false, error: "Could not save job posting" }, 409);
   }
