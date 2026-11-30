@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { Json, TableInsert, TableRow } from "@/lib/db-types";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, getRequestAuthUser } from "@/lib/supabase/server";
 import { sanitizeNextPath } from "@/lib/redirect-next";
 
 export interface AuthUserLike {
@@ -324,7 +324,7 @@ export async function loadCurrentUserInitial(
     supabaseClient ?? ((await createClient()) as unknown as AuthFlowSupabaseClient);
   const {
     data: { user },
-  } = await supabase.auth.getUser();
+  } = await getRequestAuthUser(supabase);
 
   if (!user) {
     return { initial: "?", displayName: null, isAuthenticated: false };

@@ -1,4 +1,5 @@
-import { createClient } from "@/lib/supabase/server";
+import { createClient, getRequestAuthUser } from "@/lib/supabase/server";
+import { runPairWithMissingUserRowFallback } from "@/lib/supabase/user-row-fallback";
 import type { SupabaseLikeClient } from "@/lib/supabase/client-like";
 import type { Json } from "@/lib/db-types";
 import { decryptFieldOrEmpty, encryptField } from "@/lib/encryption";
@@ -78,7 +79,7 @@ export async function loadCandidateProfileAndEeo(
   const {
     data: { user },
     error: authError,
-  } = await supabase.auth.getUser();
+  } = await getRequestAuthUser(supabase);
 
   if (authError || !user) return null;
 
@@ -142,7 +143,7 @@ export async function updateCandidateProfile(
   const {
     data: { user },
     error: authError,
-  } = await supabase.auth.getUser();
+  } = await getRequestAuthUser(supabase);
 
   if (authError || !user) {
     throw new ProfileAuthError();
@@ -164,21 +165,6 @@ export async function updateCandidateProfile(
   const veteranStatusEncrypted = encryptOrNull(veteranStatus);
   const disabilityStatusEncrypted = encryptOrNull(disabilityStatus);
 
-  // 1. Ensure public.users row exists
-  const { error: userError } = await supabase.from("users").upsert(
-    {
-      id: user.id,
-      email: user.email ?? "",
-    },
-    { onConflict: "id" }
-  );
-  if (userError) {
-    throw new ProfilePersistenceError(
-      `Failed to synchronize user account: ${userError.message}`,
-      { cause: userError }
-    );
-  }
-
   // Support both new `primaryCitizenship` and legacy `citizenshipStatus` field names
   const rawPrimaryCitizenship = formData.has("primaryCitizenship")
     ? String(formData.get("primaryCitizenship") ?? "")
@@ -194,27 +180,55 @@ export async function updateCandidateProfile(
     .map((v) => String(v).trim())
     .filter(Boolean);
 
-  // 2. Upsert Candidate Profile
-  const { error: profileError } = await supabase.from("profiles").upsert(
-    {
-      user_id: user.id,
-      full_name: String(formData.get("fullName") ?? "").trim() || null,
-      city: String(formData.get("city") ?? "").trim() || null,
-      region: String(formData.get("region") ?? "").trim() || null,
-      country: String(formData.get("country") ?? "").trim() || null,
-      headline: String(formData.get("headline") ?? "").trim() || null,
-      linkedin: String(formData.get("linkedin") ?? "").trim() || null,
-      primary_citizenship: normalizeNullableIsoCode(rawPrimaryCitizenship),
-      secondary_citizenship: normalizeNullableIsoCode(rawSecondaryCitizenship),
-      apply_scope: rawApplyScope === "worldwide" ? "worldwide" : "specific",
-      apply_countries: applyCountries,
-      hide_restricted_citizenship_jobs: formData.get("hideRestrictedCitizenshipJobs") === "on",
-      employment_types: employmentTypes,
-      phone_encrypted: phoneEncrypted,
-      address_encrypted: addressEncrypted,
-    },
-    { onConflict: "user_id" }
+  // Upsert Candidate Profile and isolated EEO Response in parallel;
+  // only falls back to upserting public.users if Postgres reports a 23503 missing-user FK conflict.
+  const {
+    first: { error: profileError },
+    second: { error: eeoError },
+    userUpsertError,
+  } = await runPairWithMissingUserRowFallback(
+    supabase,
+    user,
+    () =>
+      supabase.from("profiles").upsert(
+        {
+          user_id: user.id,
+          full_name: String(formData.get("fullName") ?? "").trim() || null,
+          city: String(formData.get("city") ?? "").trim() || null,
+          region: String(formData.get("region") ?? "").trim() || null,
+          country: String(formData.get("country") ?? "").trim() || null,
+          headline: String(formData.get("headline") ?? "").trim() || null,
+          linkedin: String(formData.get("linkedin") ?? "").trim() || null,
+          primary_citizenship: normalizeNullableIsoCode(rawPrimaryCitizenship),
+          secondary_citizenship: normalizeNullableIsoCode(rawSecondaryCitizenship),
+          apply_scope: rawApplyScope === "worldwide" ? "worldwide" : "specific",
+          apply_countries: applyCountries,
+          hide_restricted_citizenship_jobs: formData.get("hideRestrictedCitizenshipJobs") === "on",
+          employment_types: employmentTypes,
+          phone_encrypted: phoneEncrypted,
+          address_encrypted: addressEncrypted,
+        },
+        { onConflict: "user_id" }
+      ),
+    () =>
+      supabase.from("eeo_responses").upsert(
+        {
+          user_id: user.id,
+          gender_encrypted: genderEncrypted,
+          race_ethnicity_encrypted: raceEthnicityEncrypted,
+          veteran_status_encrypted: veteranStatusEncrypted,
+          disability_status_encrypted: disabilityStatusEncrypted,
+        },
+        { onConflict: "user_id" }
+      )
   );
+
+  if (userUpsertError) {
+    throw new ProfilePersistenceError(
+      `Failed to synchronize user account: ${userUpsertError.message}`,
+      { cause: userUpsertError }
+    );
+  }
 
   if (profileError) {
     throw new ProfilePersistenceError(
@@ -222,18 +236,6 @@ export async function updateCandidateProfile(
       { cause: profileError }
     );
   }
-
-  // 3. Upsert isolated EEO Response
-  const { error: eeoError } = await supabase.from("eeo_responses").upsert(
-    {
-      user_id: user.id,
-      gender_encrypted: genderEncrypted,
-      race_ethnicity_encrypted: raceEthnicityEncrypted,
-      veteran_status_encrypted: veteranStatusEncrypted,
-      disability_status_encrypted: disabilityStatusEncrypted,
-    },
-    { onConflict: "user_id" }
-  );
 
   if (eeoError) {
     throw new ProfilePersistenceError(

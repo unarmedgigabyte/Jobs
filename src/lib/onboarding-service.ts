@@ -1,4 +1,8 @@
-import { createClient } from "@/lib/supabase/server";
+import { createClient, getRequestAuthUser } from "@/lib/supabase/server";
+import {
+  runPairWithMissingUserRowFallback,
+  runWithMissingUserRowFallback,
+} from "@/lib/supabase/user-row-fallback";
 import type { SupabaseLikeClient } from "@/lib/supabase/client-like";
 import type { Json } from "@/lib/db-types";
 import { decryptFieldOrEmpty, encryptField } from "@/lib/encryption";
@@ -37,6 +41,7 @@ export class OnboardingPersistenceError extends Error {
 
 export interface OnboardingServiceDeps {
   supabase?: SupabaseLikeClient;
+  user?: { id: string; email?: string | null };
 }
 
 async function resolveSupabase(deps: OnboardingServiceDeps): Promise<SupabaseLikeClient> {
@@ -44,34 +49,19 @@ async function resolveSupabase(deps: OnboardingServiceDeps): Promise<SupabaseLik
   return (await createClient()) as unknown as SupabaseLikeClient;
 }
 
-async function requireAuthenticatedUser(supabase: SupabaseLikeClient) {
+async function requireAuthenticatedUser(
+  supabase: SupabaseLikeClient,
+  preResolvedUser?: { id: string; email?: string | null }
+) {
+  if (preResolvedUser) return preResolvedUser;
   const {
     data: { user },
     error,
-  } = await supabase.auth.getUser();
+  } = await getRequestAuthUser(supabase);
   if (error || !user) {
     throw new OnboardingAuthError();
   }
   return user;
-}
-
-async function ensurePublicUserRow(
-  supabase: SupabaseLikeClient,
-  user: { id: string; email?: string | null }
-): Promise<void> {
-  const { error } = await supabase.from("users").upsert(
-    {
-      id: user.id,
-      email: user.email ?? "",
-    },
-    { onConflict: "id" }
-  );
-  if (error) {
-    throw new OnboardingPersistenceError(
-      `Failed to synchronize user account: ${error.message}`,
-      { cause: error }
-    );
-  }
 }
 
 function encryptNullableField(value?: string | null): Json | null {
@@ -158,13 +148,16 @@ export async function readOnboardingDraft(
   deps: OnboardingServiceDeps = {}
 ): Promise<OnboardingDraft> {
   const supabase = await resolveSupabase(deps);
-  const {
-    data: { user },
-    error: authError,
-  } = await supabase.auth.getUser();
-
-  if (authError || !user) {
-    return {};
+  let user = deps.user ?? null;
+  if (!user) {
+    const {
+      data: { user: fetchedUser },
+      error: authError,
+    } = await getRequestAuthUser(supabase);
+    if (authError || !fetchedUser) {
+      return {};
+    }
+    user = fetchedUser;
   }
 
   const { data, error } = await supabase
@@ -188,21 +181,31 @@ export async function writeOnboardingDraft(
   deps: OnboardingServiceDeps = {}
 ): Promise<OnboardingDraft> {
   const supabase = await resolveSupabase(deps);
-  const user = await requireAuthenticatedUser(supabase);
+  const user = await requireAuthenticatedUser(supabase, deps.user);
 
   // Encrypt PII before mutating database so EncryptionConfigError fails loudly
   // without persisting plaintext contact fields.
   const persisted = serializeDraftForStorage(draft);
 
-  await ensurePublicUserRow(supabase, user);
-
-  const { error } = await supabase.from("onboarding_drafts").upsert(
-    {
-      user_id: user.id,
-      draft_json: persisted as unknown as Json,
-    },
-    { onConflict: "user_id" }
+  const {
+    result: { error },
+    userUpsertError,
+  } = await runWithMissingUserRowFallback(supabase, user, () =>
+    supabase.from("onboarding_drafts").upsert(
+      {
+        user_id: user.id,
+        draft_json: persisted as unknown as Json,
+      },
+      { onConflict: "user_id" }
+    )
   );
+
+  if (userUpsertError) {
+    throw new OnboardingPersistenceError(
+      `Failed to synchronize user account: ${userUpsertError.message}`,
+      { cause: userUpsertError }
+    );
+  }
 
   if (error) {
     throw new OnboardingPersistenceError(
@@ -214,11 +217,20 @@ export async function writeOnboardingDraft(
   return draft;
 }
 
+async function resolveAuthOnboardingDeps(
+  deps: OnboardingServiceDeps
+): Promise<{ supabase: SupabaseLikeClient; user: { id: string; email?: string | null } }> {
+  const supabase = await resolveSupabase(deps);
+  const user = await requireAuthenticatedUser(supabase, deps.user);
+  return { supabase, user };
+}
+
 export async function saveResumeStepDraft(
   formData: FormData,
   deps: OnboardingServiceDeps = {}
 ): Promise<OnboardingDraft> {
-  const draft = await readOnboardingDraft(deps);
+  const authedDeps = await resolveAuthOnboardingDeps(deps);
+  const draft = await readOnboardingDraft(authedDeps);
 
   if (formData.has("next")) {
     const nextVal = sanitizeNextPath(String(formData.get("next") ?? ""));
@@ -309,14 +321,15 @@ export async function saveResumeStepDraft(
     }
   }
 
-  return writeOnboardingDraft(draft, deps);
+  return writeOnboardingDraft(draft, authedDeps);
 }
 
 export async function saveNameStepDraft(
   formData: FormData,
   deps: OnboardingServiceDeps = {}
 ): Promise<OnboardingDraft> {
-  const draft = await readOnboardingDraft(deps);
+  const authedDeps = await resolveAuthOnboardingDeps(deps);
+  const draft = await readOnboardingDraft(authedDeps);
   draft.fullName = String(formData.get("fullName") ?? "").trim();
   draft.phone = String(formData.get("phone") ?? "").trim();
   draft.address = String(formData.get("address") ?? "").trim();
@@ -327,28 +340,30 @@ export async function saveNameStepDraft(
   if (composedLocation) {
     draft.location = composedLocation;
   }
-  return writeOnboardingDraft(draft, deps);
+  return writeOnboardingDraft(draft, authedDeps);
 }
 
 export async function saveBasicsStepDraft(
   formData: FormData,
   deps: OnboardingServiceDeps = {}
 ): Promise<OnboardingDraft> {
-  const draft = await readOnboardingDraft(deps);
+  const authedDeps = await resolveAuthOnboardingDeps(deps);
+  const draft = await readOnboardingDraft(authedDeps);
   if (formData.has("phone")) {
     const p = String(formData.get("phone") ?? "").trim();
     if (p) draft.phone = p;
   }
   draft.headline = String(formData.get("headline") ?? "").trim();
   draft.linkedin = String(formData.get("linkedin") ?? "").trim();
-  return writeOnboardingDraft(draft, deps);
+  return writeOnboardingDraft(draft, authedDeps);
 }
 
 export async function savePreferencesStepDraft(
   formData: FormData,
   deps: OnboardingServiceDeps = {}
 ): Promise<OnboardingDraft> {
-  const draft = await readOnboardingDraft(deps);
+  const authedDeps = await resolveAuthOnboardingDeps(deps);
+  const draft = await readOnboardingDraft(authedDeps);
   draft.employmentTypes = formData
     .getAll("employmentTypes")
     .map((v) => String(v).trim())
@@ -365,7 +380,7 @@ export async function savePreferencesStepDraft(
     String(formData.get("applyCountries") ?? "MX"),
     ["MX"]
   );
-  return writeOnboardingDraft(draft, deps);
+  return writeOnboardingDraft(draft, authedDeps);
 }
 
 /**
@@ -376,7 +391,8 @@ export async function saveCareerStepDraft(
   formData: FormData,
   deps: OnboardingServiceDeps = {}
 ): Promise<OnboardingDraft> {
-  const draft = await readOnboardingDraft(deps);
+  const authedDeps = await resolveAuthOnboardingDeps(deps);
+  const draft = await readOnboardingDraft(authedDeps);
 
   draft.headline = String(formData.get("headline") ?? "").trim();
   draft.linkedin = String(formData.get("linkedin") ?? "").trim();
@@ -402,7 +418,7 @@ export async function saveCareerStepDraft(
     ["MX"]
   );
 
-  return writeOnboardingDraft(draft, deps);
+  return writeOnboardingDraft(draft, authedDeps);
 }
 
 export interface OnboardingCompletionResult {
@@ -413,9 +429,8 @@ export async function completeOnboarding(
   formData: FormData,
   deps: OnboardingServiceDeps = {}
 ): Promise<OnboardingCompletionResult> {
-  const supabase = await resolveSupabase(deps);
-  const user = await requireAuthenticatedUser(supabase);
-  const draft = await readOnboardingDraft({ ...deps, supabase });
+  const { supabase, user } = await resolveAuthOnboardingDeps(deps);
+  const draft = await readOnboardingDraft({ ...deps, supabase, user });
 
   draft.gender = String(formData.get("gender") ?? "").trim();
   draft.raceEthnicity = String(formData.get("raceEthnicity") ?? "").trim();
@@ -431,10 +446,8 @@ export async function completeOnboarding(
   const veteranStatusEncrypted = encryptNullableField(draft.veteranStatus);
   const disabilityStatusEncrypted = encryptNullableField(draft.disabilityStatus);
 
-  // 1. Ensure public.users row exists
-  await ensurePublicUserRow(supabase, user);
-
-  // 2. Upsert Candidate Profile
+  // 1. Upsert Candidate Profile and isolated EEO Response in parallel
+  // (only falls back to upserting public.users if Postgres reports a 23503 missing-user FK conflict).
   const primaryCitizenship = normalizeNullableIsoCode(
     draft.primaryCitizenship ?? draft.citizenshipStatus
   );
@@ -449,27 +462,54 @@ export async function completeOnboarding(
     "Data & Tech Specialist";
   const syncedCareer = extractSyncedCareerSnapshot(structuredContent, targetRole);
 
-  const { error: profileError } = await supabase.from("profiles").upsert(
-    {
-      user_id: user.id,
-      full_name: draft.fullName?.trim() || null,
-      headline: draft.headline?.trim() || null,
-      linkedin: draft.linkedin?.trim() || null,
-      city: draft.city?.trim() || null,
-      region: draft.region?.trim() || null,
-      country: draft.country?.trim() || null,
-      primary_citizenship: primaryCitizenship,
-      secondary_citizenship: secondaryCitizenship,
-      apply_scope: applyScope,
-      apply_countries: applyCountries,
-      hide_restricted_citizenship_jobs: Boolean(draft.hideRestrictedCitizenshipJobs),
-      employment_types: draft.employmentTypes ?? [],
-      phone_encrypted: phoneEncrypted,
-      address_encrypted: addressEncrypted,
-      synced_career_json: serializeSyncedCareerSnapshot(syncedCareer),
-    },
-    { onConflict: "user_id" }
+  const {
+    first: { error: profileError },
+    second: { error: eeoError },
+    userUpsertError,
+  } = await runPairWithMissingUserRowFallback(
+    supabase,
+    user,
+    () =>
+      supabase.from("profiles").upsert(
+        {
+          user_id: user.id,
+          full_name: draft.fullName?.trim() || null,
+          headline: draft.headline?.trim() || null,
+          linkedin: draft.linkedin?.trim() || null,
+          city: draft.city?.trim() || null,
+          region: draft.region?.trim() || null,
+          country: draft.country?.trim() || null,
+          primary_citizenship: primaryCitizenship,
+          secondary_citizenship: secondaryCitizenship,
+          apply_scope: applyScope,
+          apply_countries: applyCountries,
+          hide_restricted_citizenship_jobs: Boolean(draft.hideRestrictedCitizenshipJobs),
+          employment_types: draft.employmentTypes ?? [],
+          phone_encrypted: phoneEncrypted,
+          address_encrypted: addressEncrypted,
+          synced_career_json: serializeSyncedCareerSnapshot(syncedCareer),
+        },
+        { onConflict: "user_id" }
+      ),
+    () =>
+      supabase.from("eeo_responses").upsert(
+        {
+          user_id: user.id,
+          gender_encrypted: genderEncrypted,
+          race_ethnicity_encrypted: raceEthnicityEncrypted,
+          veteran_status_encrypted: veteranStatusEncrypted,
+          disability_status_encrypted: disabilityStatusEncrypted,
+        },
+        { onConflict: "user_id" }
+      )
   );
+
+  if (userUpsertError) {
+    throw new OnboardingPersistenceError(
+      `Failed to synchronize user account: ${userUpsertError.message}`,
+      { cause: userUpsertError }
+    );
+  }
 
   if (profileError) {
     throw new OnboardingPersistenceError(
@@ -477,18 +517,6 @@ export async function completeOnboarding(
       { cause: profileError }
     );
   }
-
-  // 3. Upsert isolated EEO Response
-  const { error: eeoError } = await supabase.from("eeo_responses").upsert(
-    {
-      user_id: user.id,
-      gender_encrypted: genderEncrypted,
-      race_ethnicity_encrypted: raceEthnicityEncrypted,
-      veteran_status_encrypted: veteranStatusEncrypted,
-      disability_status_encrypted: disabilityStatusEncrypted,
-    },
-    { onConflict: "user_id" }
-  );
 
   if (eeoError) {
     throw new OnboardingPersistenceError(
@@ -555,32 +583,32 @@ export async function completeOnboarding(
     }
   }
 
-  // 5. Delete Onboarding Draft only after all canonical writes succeed
-  const { error: deleteDraftError } = await supabase
-    .from("onboarding_drafts")
-    .delete()
-    .eq("user_id", user.id);
+  // 5. Delete Onboarding Draft and update Supabase auth metadata in parallel
+  // strictly after all canonical Profile, EEO, and Active Resume writes succeed.
+  const [deleteDraftRes] = await Promise.all([
+    supabase.from("onboarding_drafts").delete().eq("user_id", user.id),
+    (async () => {
+      try {
+        await supabase.auth.updateUser({
+          data: {
+            full_name: draft.fullName?.trim() || undefined,
+            headline: draft.headline?.trim() || undefined,
+            country: draft.country?.trim() || undefined,
+            city: draft.city?.trim() || undefined,
+            onboarding_completed: true,
+          },
+        });
+      } catch (authMetaErr) {
+        console.warn("Supabase user metadata update warning:", authMetaErr);
+      }
+    })(),
+  ]);
 
-  if (deleteDraftError) {
+  if (deleteDraftRes.error) {
     throw new OnboardingPersistenceError(
-      `Failed to clear Onboarding Draft: ${deleteDraftError.message}`,
-      { cause: deleteDraftError }
+      `Failed to clear Onboarding Draft: ${deleteDraftRes.error.message}`,
+      { cause: deleteDraftRes.error }
     );
-  }
-
-  // 6. Update Supabase auth metadata (non-fatal if auth service warns)
-  try {
-    await supabase.auth.updateUser({
-      data: {
-        full_name: draft.fullName?.trim() || undefined,
-        headline: draft.headline?.trim() || undefined,
-        country: draft.country?.trim() || undefined,
-        city: draft.city?.trim() || undefined,
-        onboarding_completed: true,
-      },
-    });
-  } catch (authMetaErr) {
-    console.warn("Supabase user metadata update warning:", authMetaErr);
   }
 
   return {
