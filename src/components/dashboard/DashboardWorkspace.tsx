@@ -192,9 +192,9 @@ export function DashboardWorkspace({
           ))}
       </div>
 
-      {!isGuest && (
+      {!isGuest && tailoringJob && (
         <TailoringSessionDrawer
-          isOpen={Boolean(tailoringJob)}
+          isOpen={true}
           job={tailoringJob}
           profiles={profiles}
           activeProfile={activeProfile}

@@ -1,10 +1,7 @@
 "use client";
 
-import { useState } from "react";
 import Link from "next/link";
 import { logout } from "@/lib/auth-actions";
-import { useByokStatus } from "@/lib/llm/byok-client";
-import { LLMSettingsModal } from "@/components/llm/LLMSettingsModal";
 
 export interface TopBarProps {
   userInitial: string;
@@ -19,74 +16,25 @@ function AuthenticatedTopBarControls({
   userInitial: string;
   userName?: string | null;
 }) {
-  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  const { status, isLoaded } = useByokStatus();
-
-  const getProviderBadge = () => {
-    if (!isLoaded) {
-      return { label: "BYOK Key", icon: "🔑", isConfigured: false };
-    }
-    if (!status.configured || !status.activeProvider) {
-      return { label: "BYOK Key Settings", icon: "🔑", isConfigured: false };
-    }
-    switch (status.activeProvider) {
-      case "anthropic":
-        return { label: "Claude", icon: "🤖", isConfigured: true };
-      case "openai":
-        return { label: "ChatGPT", icon: "⚡", isConfigured: true };
-      case "gemini":
-        return { label: "Gemini", icon: "💎", isConfigured: true };
-    }
-  };
-
-  const badge = getProviderBadge();
-
   return (
-    <>
-      <div className="flex items-center gap-3 md:gap-4">
-        {/* Encrypted BYOK Settings Pill Button */}
+    <div className="flex items-center gap-3 md:gap-4">
+      <form action={logout}>
         <button
-          type="button"
-          onClick={() => setIsSettingsOpen(true)}
-          className="flex items-center gap-1.5 rounded-full border border-sky-deep/20 bg-white px-3 py-1.5 text-xs font-medium text-ink shadow-sm transition-all hover:border-sky-deep/50 hover:bg-sky-soft/40"
-          title="Configure encrypted BYOK Key & allowlisted AI models"
+          type="submit"
+          className="text-sm text-slate transition-colors hover:text-ink"
         >
-          <span>{badge.icon}</span>
-          <span className="hidden font-semibold sm:inline">{badge.label}</span>
-          {badge.isConfigured ? (
-            <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
-              BYOK
-            </span>
-          ) : (
-            <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
-              Setup
-            </span>
-          )}
+          Sign out
         </button>
+      </form>
 
-        <form action={logout}>
-          <button
-            type="submit"
-            className="text-sm text-slate transition-colors hover:text-ink"
-          >
-            Sign out
-          </button>
-        </form>
-
-        <div
-          className="flex h-8 w-8 items-center justify-center rounded-full bg-sky text-sm font-semibold text-white shadow-sm"
-          title={userName ?? undefined}
-          aria-label={userName ? `Signed in as ${userName}` : "User profile"}
-        >
-          {userInitial}
-        </div>
+      <div
+        className="flex h-8 w-8 items-center justify-center rounded-full bg-sky text-sm font-semibold text-white shadow-sm"
+        title={userName ?? undefined}
+        aria-label={userName ? `Signed in as ${userName}` : "User profile"}
+      >
+        {userInitial}
       </div>
-
-      <LLMSettingsModal
-        isOpen={isSettingsOpen}
-        onClose={() => setIsSettingsOpen(false)}
-      />
-    </>
+    </div>
   );
 }
 

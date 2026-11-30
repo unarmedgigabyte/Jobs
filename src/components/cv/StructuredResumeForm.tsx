@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type KeyboardEvent } from "react";
+import { memo, useState, type KeyboardEvent } from "react";
 import {
   createEmptyEducationEntry,
   createEmptyExperienceEntry,
@@ -43,7 +43,7 @@ const INPUT_CLASS =
   "w-full rounded-xl border border-ink/15 bg-white px-3 py-2 text-xs text-ink placeholder:text-slate/70 transition-colors focus:border-sky-deep focus:outline-none focus:ring-2 focus:ring-sky-soft";
 const LABEL_CLASS = "mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate";
 
-export function StructuredResumeForm({
+export const StructuredResumeForm = memo(function StructuredResumeForm({
   value,
   onChange,
   visibleSections = ALL_SECTIONS,
@@ -876,7 +876,7 @@ export function StructuredResumeForm({
       )}
     </div>
   );
-}
+});
 
 function ChevronIcon({ rotated }: { rotated: boolean }) {
   return (

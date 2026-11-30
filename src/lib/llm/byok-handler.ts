@@ -1,14 +1,37 @@
 import { NextRequest, NextResponse } from "next/server";
 import { EncryptionConfigError } from "@/lib/encryption";
 import {
+  ALLOWED_LLM_MODELS,
+  ALLOWED_LLM_PROVIDERS,
+  getDefaultModelForProvider,
+  isAllowedModel,
+  isAllowedProvider,
+  type LLMProvider,
+} from "./types";
+import {
   ByokAuthError,
   ByokPersistenceError,
   ByokValidationError,
   deleteByokCredentials,
   getByokStatus,
+  loadDecryptedByokCredentialsForUser,
+  requireByokUser,
+  resolveByokSupabase,
   saveByokCredentials,
   type ByokServiceDeps,
 } from "./byok-service";
+import {
+  invokeProviderCompletion,
+  isOpenAiReasoningOrGpt5Model,
+  isTimeoutError,
+} from "./generate-handler";
+
+export const BYOK_TEST_TIMEOUT_MS = 15_000;
+
+export interface TestByokDeps extends ByokServiceDeps {
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+}
 
 function mapByokErrorToResponse(error: unknown): NextResponse {
   if (error instanceof ByokAuthError) {
@@ -95,6 +118,167 @@ export async function handleDeleteByok(
       deps
     );
     return NextResponse.json(status, { status: 200 });
+  } catch (error) {
+    return mapByokErrorToResponse(error);
+  }
+}
+
+/**
+ * Authenticated live provider connection check (`POST /api/byok/test`).
+ * Verifies either a candidate plaintext `apiKey` (before persisting) or the
+ * user's server-side encrypted BYOK Key decrypted from Supabase.
+ */
+export async function handleTestByok(
+  request: NextRequest,
+  deps: TestByokDeps = {}
+): Promise<NextResponse> {
+  try {
+    const supabase = await resolveByokSupabase(deps);
+    const user = await requireByokUser(supabase);
+
+    let parsed: unknown;
+    try {
+      parsed = await request.json();
+    } catch {
+      return NextResponse.json(
+        { ok: false, error: "Request body must be valid JSON." },
+        { status: 400 }
+      );
+    }
+
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return NextResponse.json(
+        { ok: false, error: "Request body must be a JSON object." },
+        { status: 400 }
+      );
+    }
+
+    const body = parsed as Record<string, unknown>;
+    if (!isAllowedProvider(body.provider)) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: `Invalid LLM provider. Supported providers: ${ALLOWED_LLM_PROVIDERS.join(", ")}.`,
+        },
+        { status: 400 }
+      );
+    }
+
+    const provider: LLMProvider = body.provider;
+    const candidateApiKey =
+      typeof body.apiKey === "string" ? body.apiKey.trim() : "";
+
+    let stored = null;
+    if (!candidateApiKey || body.model === undefined || body.model === null || body.model === "") {
+      stored = await loadDecryptedByokCredentialsForUser(supabase, user.id);
+    }
+
+    const storedProviderCreds = stored?.providers[provider];
+    const requestedModel =
+      body.model !== undefined && body.model !== null && body.model !== ""
+        ? body.model
+        : storedProviderCreds?.model ?? getDefaultModelForProvider(provider);
+
+    if (!isAllowedModel(provider, requestedModel)) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: `Model is not allowlisted for ${provider}. Allowed models: ${ALLOWED_LLM_MODELS[provider].join(", ")}.`,
+        },
+        { status: 400 }
+      );
+    }
+
+    const effectiveApiKey = candidateApiKey || storedProviderCreds?.apiKey || "";
+    if (!effectiveApiKey) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: `No BYOK Key configured for ${provider}. Paste your ${provider} API key to test the connection.`,
+        },
+        { status: 422 }
+      );
+    }
+
+    const fetchImpl = deps.fetchImpl ?? fetch;
+    const timeoutMs = deps.timeoutMs ?? BYOK_TEST_TIMEOUT_MS;
+    const startedAt = Date.now();
+
+    try {
+      const signal = AbortSignal.timeout(timeoutMs);
+      const maxTokens = isOpenAiReasoningOrGpt5Model(provider, requestedModel)
+        ? 128
+        : 20;
+
+      const result = await invokeProviderCompletion({
+        provider,
+        apiKey: effectiveApiKey,
+        model: requestedModel,
+        messages: [
+          { role: "user", content: "Respond strictly with the single word: OK" },
+        ],
+        temperature: 0,
+        maxTokens,
+        fetchImpl,
+        signal,
+      });
+
+      const latencyMs = Math.max(0, Date.now() - startedAt);
+
+      if (!result.ok) {
+        // Never return 401 for upstream key errors (401 is reserved for FlowFRU auth)
+        const mappedStatus =
+          result.status === 429
+            ? 429
+            : result.status >= 500
+              ? 502
+              : 422;
+        return NextResponse.json(
+          {
+            ok: false,
+            provider,
+            model: requestedModel,
+            error:
+              result.error ||
+              `Connection to ${provider} (${requestedModel}) failed with status ${result.status}.`,
+          },
+          { status: mappedStatus }
+        );
+      }
+
+      return NextResponse.json(
+        {
+          ok: true,
+          provider,
+          model: requestedModel,
+          latencyMs,
+          message: `Connected successfully to ${requestedModel}.`,
+        },
+        { status: 200 }
+      );
+    } catch (error: unknown) {
+      if (isTimeoutError(error)) {
+        return NextResponse.json(
+          {
+            ok: false,
+            provider,
+            model: requestedModel,
+            error: `Connection test to ${provider} timed out after ${Math.round(timeoutMs / 1000)} seconds. Please check your key or try again.`,
+          },
+          { status: 504 }
+        );
+      }
+      console.error("BYOK connection test error:", error);
+      return NextResponse.json(
+        {
+          ok: false,
+          provider,
+          model: requestedModel,
+          error: `Could not reach ${provider}. Please check your network and try again.`,
+        },
+        { status: 502 }
+      );
+    }
   } catch (error) {
     return mapByokErrorToResponse(error);
   }
