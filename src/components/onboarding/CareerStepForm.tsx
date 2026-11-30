@@ -8,6 +8,7 @@ import { CountryFlag, CountryMultiSelect, CountrySelect } from "@/components/geo
 import { saveCareerStep } from "@/lib/onboarding-actions";
 import { normalizeCountryCodeList, type OnboardingDraft } from "@/lib/onboarding";
 import { FIELD, LABEL } from "@/lib/field-styles";
+import { SubmitButton } from "@/components/ui/SubmitButton";
 import { CTA_FULL } from "@/lib/cta-styles";
 
 interface CareerStepFormProps {
@@ -335,9 +336,9 @@ export function CareerStepForm({ initialDraft, actionError }: CareerStepFormProp
           >
             Back
           </Link>
-          <button type="submit" className={CTA_FULL}>
+          <SubmitButton pendingText="Saving & continuing…" className={CTA_FULL}>
             Continue to Voluntary EEO
-          </button>
+          </SubmitButton>
         </div>
       </form>
     </OnboardingShell>

@@ -1,5 +1,5 @@
 import type { TableRow } from "@/lib/db-types";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, getRequestAuthUser } from "@/lib/supabase/server";
 import { mapJobPostingRow, MAX_PUBLIC_JOBS_LIMIT } from "@/lib/public-jobs";
 import {
   listResumeProfiles,
@@ -94,7 +94,7 @@ export async function loadDashboardData(
       .eq("status", "active")
       .order("posted_at", { ascending: false })
       .range(0, MAX_PUBLIC_JOBS_LIMIT - 1),
-    supabase.auth.getUser(),
+    getRequestAuthUser(supabase),
   ]);
 
   if (jobsRes.error) {
@@ -129,6 +129,7 @@ export async function loadDashboardData(
           .maybeSingle(),
         listResumeProfiles({
           supabase: supabase as unknown as ResumeProfilesSupabaseClient,
+          user,
         }),
       ]);
 
