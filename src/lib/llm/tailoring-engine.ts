@@ -3,7 +3,7 @@ import type {
   JobPosting,
   ResumeProfile,
 } from "@/lib/types";
-import { hasSkillToken } from "@/lib/skill-match";
+import { createSkillMatcher, type SkillTextMatcher } from "@/lib/skill-match";
 import { DOMAIN_STANDARDS, TECHNICAL_SKILLS_CATALOG } from "@/lib/scoring";
 import {
   createCloudResumeProfile,
@@ -96,8 +96,9 @@ export function extractKeywordsFromJob(job: Partial<JobPosting>): string[] {
 
   const jobText = `${job.title || ""}\n${job.description || ""}`;
   if (jobText.trim()) {
+    const jobMatcher = createSkillMatcher(jobText);
     for (const skill of KEYWORD_CATALOG) {
-      if (hasSkillToken(jobText, skill)) {
+      if (jobMatcher.has(skill)) {
         addUniqueKeyword(result, seenLower, skill);
       }
     }
@@ -107,18 +108,19 @@ export function extractKeywordsFromJob(job: Partial<JobPosting>): string[] {
 }
 
 function resumeHasKeyword(
-  resumeContent: string,
-  parsedSkills: string[],
+  resumeMatcher: SkillTextMatcher,
+  parsedSkillsSet: Set<string>,
+  parsedSkillsMatcher: SkillTextMatcher,
   keyword: string
 ): boolean {
   const lower = keyword.trim().toLowerCase();
-  if (parsedSkills.some((s) => s.trim().toLowerCase() === lower)) {
+  if (parsedSkillsSet.has(lower)) {
     return true;
   }
-  if (parsedSkills.some((s) => hasSkillToken(s, keyword))) {
+  if (parsedSkillsMatcher.has(keyword)) {
     return true;
   }
-  return hasSkillToken(resumeContent, keyword);
+  return resumeMatcher.has(keyword);
 }
 
 /**
@@ -144,12 +146,15 @@ export function buildKeywordChecklist(
   const parsedSkills = Array.isArray(profile.parsedSkills)
     ? profile.parsedSkills
     : [];
+  const parsedSkillsSet = new Set(parsedSkills.map((s) => s.trim().toLowerCase()));
+  const parsedSkillsMatcher = createSkillMatcher(parsedSkills.join("\n"));
+  const resumeMatcher = createSkillMatcher(content);
 
   const presentKeywords: string[] = [];
   const missingKeywords: string[] = [];
 
   for (const kw of allKeywords) {
-    if (resumeHasKeyword(content, parsedSkills, kw)) {
+    if (resumeHasKeyword(resumeMatcher, parsedSkillsSet, parsedSkillsMatcher, kw)) {
       presentKeywords.push(kw);
     } else {
       missingKeywords.push(kw);

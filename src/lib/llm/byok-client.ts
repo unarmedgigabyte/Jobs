@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useEffect, useCallback, useSyncExternalStore } from "react";
 import {
   createEmptyByokStatus,
   type ByokStatusResponse,
@@ -19,7 +19,61 @@ export class ByokApiError extends Error {
   }
 }
 
+export interface ByokStatusCacheSnapshot {
+  status: ByokStatusResponse;
+  isLoaded: boolean;
+}
+
+export interface TestByokConnectionResult {
+  ok: boolean;
+  message: string;
+  provider?: LLMProvider;
+  model?: string;
+  latencyMs?: number;
+}
+
+const INITIAL_SNAPSHOT: ByokStatusCacheSnapshot = {
+  status: createEmptyByokStatus(),
+  isLoaded: false,
+};
+
+let currentSnapshot: ByokStatusCacheSnapshot = INITIAL_SNAPSHOT;
+let inflightFetch: Promise<ByokStatusResponse> | null = null;
+const listeners = new Set<() => void>();
+
+function emitSnapshot(next: ByokStatusCacheSnapshot): void {
+  currentSnapshot = next;
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
+function subscribeByokStatus(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function getByokStatusSnapshot(): ByokStatusCacheSnapshot {
+  return currentSnapshot;
+}
+
+function getServerByokStatusSnapshot(): ByokStatusCacheSnapshot {
+  return INITIAL_SNAPSHOT;
+}
+
+export function resetByokStatusCacheForTests(): void {
+  inflightFetch = null;
+  currentSnapshot = {
+    status: createEmptyByokStatus(),
+    isLoaded: false,
+  };
+  listeners.clear();
+}
+
 function notifyByokStatusChanged(status: ByokStatusResponse): void {
+  emitSnapshot({ status, isLoaded: true });
   if (typeof window === "undefined") return;
   window.dispatchEvent(
     new CustomEvent<ByokStatusResponse>(BYOK_STATUS_CHANGED_EVENT, {
@@ -48,20 +102,66 @@ async function parseByokResponse(res: Response): Promise<ByokStatusResponse> {
   return data as ByokStatusResponse;
 }
 
-export async function fetchByokStatus(): Promise<ByokStatusResponse> {
-  const res = await fetch("/api/byok", {
+export async function fetchByokStatus(
+  fetchImpl: typeof fetch = fetch
+): Promise<ByokStatusResponse> {
+  const res = await fetchImpl("/api/byok", {
     method: "GET",
     cache: "no-store",
   });
   return parseByokResponse(res);
 }
 
-export async function saveByokConfig(input: {
-  provider: LLMProvider;
-  model: string;
-  apiKey?: string;
-}): Promise<ByokStatusResponse> {
-  const res = await fetch("/api/byok", {
+/**
+ * Loads BYOK Key status through a shared module-level cache so concurrent
+ * mounts coalesce into a single `GET /api/byok` network request.
+ */
+export async function ensureByokStatusLoaded(
+  fetchImpl: typeof fetch = fetch
+): Promise<ByokStatusResponse> {
+  if (currentSnapshot.isLoaded) {
+    return currentSnapshot.status;
+  }
+  return refreshByokStatus(fetchImpl);
+}
+
+/**
+ * Forces a fresh `GET /api/byok` fetch while coalescing any concurrent calls.
+ */
+export async function refreshByokStatus(
+  fetchImpl: typeof fetch = fetch
+): Promise<ByokStatusResponse> {
+  if (inflightFetch) {
+    return inflightFetch;
+  }
+
+  inflightFetch = fetchByokStatus(fetchImpl)
+    .then((next) => {
+      emitSnapshot({ status: next, isLoaded: true });
+      return next;
+    })
+    .catch((err) => {
+      if (!currentSnapshot.isLoaded) {
+        emitSnapshot({ status: currentSnapshot.status, isLoaded: true });
+      }
+      throw err;
+    })
+    .finally(() => {
+      inflightFetch = null;
+    });
+
+  return inflightFetch;
+}
+
+export async function saveByokConfig(
+  input: {
+    provider: LLMProvider;
+    model: string;
+    apiKey?: string;
+  },
+  fetchImpl: typeof fetch = fetch
+): Promise<ByokStatusResponse> {
+  const res = await fetchImpl("/api/byok", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
@@ -72,12 +172,13 @@ export async function saveByokConfig(input: {
 }
 
 export async function clearByokConfig(
-  provider?: LLMProvider
+  provider?: LLMProvider,
+  fetchImpl: typeof fetch = fetch
 ): Promise<ByokStatusResponse> {
   const url = provider
     ? `/api/byok?provider=${encodeURIComponent(provider)}`
     : "/api/byok";
-  const res = await fetch(url, {
+  const res = await fetchImpl(url, {
     method: "DELETE",
   });
   const status = await parseByokResponse(res);
@@ -86,76 +187,145 @@ export async function clearByokConfig(
 }
 
 /**
- * React hook for reading and mutating encrypted server-side BYOK status.
- * Plaintext API keys are never stored in browser localStorage or returned by GET /api/byok.
+ * Runs a live authenticated provider connection check via `POST /api/byok/test`.
+ * When `apiKey` is provided, tests the candidate key before persisting; when
+ * omitted, tests the encrypted key stored server-side for `provider`.
  */
-export function useByokStatus() {
-  const [status, setStatus] = useState<ByokStatusResponse>(createEmptyByokStatus);
-  const [isLoaded, setIsLoaded] = useState(false);
+export async function testByokConnection(
+  input: {
+    provider: LLMProvider;
+    model?: string;
+    apiKey?: string;
+  },
+  fetchImpl: typeof fetch = fetch
+): Promise<TestByokConnectionResult> {
+  try {
+    const res = await fetchImpl("/api/byok/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        provider: input.provider,
+        ...(input.model ? { model: input.model } : {}),
+        ...(input.apiKey?.trim() ? { apiKey: input.apiKey.trim() } : {}),
+      }),
+    });
+
+    let data: Record<string, unknown> = {};
+    try {
+      const parsed = await res.json();
+      if (parsed && typeof parsed === "object") {
+        data = parsed as Record<string, unknown>;
+      }
+    } catch {
+      data = {};
+    }
+
+    if (!res.ok || data.ok === false) {
+      return {
+        ok: false,
+        provider: input.provider,
+        model: typeof data.model === "string" ? data.model : input.model,
+        message:
+          typeof data.error === "string" && data.error.trim()
+            ? data.error
+            : `Connection test failed with status ${res.status}.`,
+      };
+    }
+
+    return {
+      ok: true,
+      provider: input.provider,
+      model: typeof data.model === "string" ? data.model : input.model,
+      latencyMs: typeof data.latencyMs === "number" ? data.latencyMs : undefined,
+      message:
+        typeof data.message === "string" && data.message.trim()
+          ? data.message
+          : `Connected successfully to ${input.model ?? input.provider}.`,
+    };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      provider: input.provider,
+      model: input.model,
+      message:
+        err instanceof Error
+          ? err.message
+          : "Failed to verify LLM provider connection.",
+    };
+  }
+}
+
+export interface UseByokStatusOptions {
+  enabled?: boolean;
+}
+
+/**
+ * React hook backed by a single shared client cache for server-side encrypted
+ * BYOK Key status. Plaintext API keys are never stored in browser localStorage.
+ */
+export function useByokStatus(options: UseByokStatusOptions = {}) {
+  const { enabled = true } = options;
+  const snapshot = useSyncExternalStore(
+    subscribeByokStatus,
+    getByokStatusSnapshot,
+    getServerByokStatusSnapshot
+  );
 
   const refresh = useCallback(async () => {
     try {
-      const next = await fetchByokStatus();
-      setStatus(next);
-      return next;
+      return await refreshByokStatus();
     } catch {
       return null;
-    } finally {
-      setIsLoaded(true);
     }
   }, []);
 
   useEffect(() => {
-    let cancelled = false;
-    fetchByokStatus()
-      .then((next) => {
-        if (!cancelled) {
-          setStatus(next);
-          setIsLoaded(true);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setIsLoaded(true);
-        }
-      });
+    if (!enabled) return;
 
-    const handleChange = (event: Event) => {
+    if (!currentSnapshot.isLoaded) {
+      void ensureByokStatusLoaded().catch(() => {
+        // Error state already resolves isLoaded=true inside refreshByokStatus
+      });
+    }
+
+    const handleExternalChange = (event: Event) => {
       const custom = event as CustomEvent<ByokStatusResponse>;
-      if (custom.detail) {
-        setStatus(custom.detail);
-        setIsLoaded(true);
+      if (custom.detail && custom.detail !== currentSnapshot.status) {
+        emitSnapshot({ status: custom.detail, isLoaded: true });
       }
     };
 
-    window.addEventListener(BYOK_STATUS_CHANGED_EVENT, handleChange);
+    window.addEventListener(BYOK_STATUS_CHANGED_EVENT, handleExternalChange);
     return () => {
-      cancelled = true;
-      window.removeEventListener(BYOK_STATUS_CHANGED_EVENT, handleChange);
+      window.removeEventListener(BYOK_STATUS_CHANGED_EVENT, handleExternalChange);
     };
-  }, []);
+  }, [enabled]);
 
   const save = useCallback(
     async (input: { provider: LLMProvider; model: string; apiKey?: string }) => {
-      const updated = await saveByokConfig(input);
-      setStatus(updated);
-      return updated;
+      return saveByokConfig(input);
     },
     []
   );
 
   const clear = useCallback(async (provider?: LLMProvider) => {
-    const updated = await clearByokConfig(provider);
-    setStatus(updated);
-    return updated;
+    return clearByokConfig(provider);
   }, []);
 
+  const testConnection = useCallback(
+    async (input: { provider: LLMProvider; model?: string; apiKey?: string }) => {
+      return testByokConnection(input);
+    },
+    []
+  );
+
   return {
-    status,
-    isLoaded,
-    isConfigured: status.configured,
+    status: snapshot.status,
+    isLoaded: snapshot.isLoaded,
+    isConfigured: snapshot.status.configured,
     refresh,
     save,
     clear,
+    testConnection,
   };
 }

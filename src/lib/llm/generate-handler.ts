@@ -37,10 +37,38 @@ function isSupabaseClient(
   );
 }
 
-function isTimeoutError(error: unknown): boolean {
+export function isTimeoutError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   const name = (error as { name?: unknown }).name;
   return name === "TimeoutError" || name === "AbortError";
+}
+
+export interface ProviderCallResult {
+  ok: boolean;
+  status: number;
+  payload?: LLMCompletionResponse;
+  error?: string;
+}
+
+export async function invokeProviderCompletion(params: {
+  provider: LLMProvider;
+  apiKey: string;
+  model: string;
+  messages: LLMMessage[];
+  systemPrompt?: string;
+  temperature: number;
+  maxTokens: number;
+  fetchImpl: typeof fetch;
+  signal: AbortSignal;
+}): Promise<ProviderCallResult> {
+  switch (params.provider) {
+    case "anthropic":
+      return callAnthropicRaw(params);
+    case "openai":
+      return callOpenAIRaw(params);
+    case "gemini":
+      return callGeminiRaw(params);
+  }
 }
 
 async function safeParseJson(response: Response): Promise<Record<string, unknown>> {
@@ -154,7 +182,7 @@ export async function handleGenerateLlm(
     return NextResponse.json(
       {
         error:
-          "No BYOK Key configured on your account. Open AI Settings to save an encrypted Anthropic, OpenAI, or Google Gemini API key.",
+          "No BYOK Key configured on your account. Click Connect to your LLM inside Customize Resume to save an encrypted Anthropic, OpenAI, or Google Gemini API key.",
       },
       { status: 422 }
     );
@@ -166,7 +194,7 @@ export async function handleGenerateLlm(
   if (!providerCreds?.apiKey) {
     return NextResponse.json(
       {
-        error: `No BYOK Key configured for ${provider}. Open AI Settings to save your encrypted ${provider} API key.`,
+        error: `No BYOK Key configured for ${provider}. Click Connect to your LLM inside Customize Resume to save your encrypted ${provider} API key.`,
       },
       { status: 422 }
     );
@@ -219,44 +247,32 @@ export async function handleGenerateLlm(
 
   try {
     const signal = AbortSignal.timeout(timeoutMs);
+    const effectiveMaxTokens = testOnly
+      ? isOpenAiReasoningOrGpt5Model(provider, model)
+        ? 128
+        : 20
+      : maxTokens;
 
-    switch (provider) {
-      case "anthropic":
-        return await callAnthropic({
-          apiKey: providerCreds.apiKey,
-          model,
-          messages: payloadMessages,
-          systemPrompt,
-          temperature,
-          maxTokens: testOnly ? 20 : maxTokens,
-          fetchImpl,
-          signal,
-        });
+    const result = await invokeProviderCompletion({
+      provider,
+      apiKey: providerCreds.apiKey,
+      model,
+      messages: payloadMessages,
+      systemPrompt,
+      temperature,
+      maxTokens: effectiveMaxTokens,
+      fetchImpl,
+      signal,
+    });
 
-      case "openai":
-        return await callOpenAI({
-          apiKey: providerCreds.apiKey,
-          model,
-          messages: payloadMessages,
-          systemPrompt,
-          temperature,
-          maxTokens: testOnly ? 20 : maxTokens,
-          fetchImpl,
-          signal,
-        });
-
-      case "gemini":
-        return await callGemini({
-          apiKey: providerCreds.apiKey,
-          model,
-          messages: payloadMessages,
-          systemPrompt,
-          temperature,
-          maxTokens: testOnly ? 20 : maxTokens,
-          fetchImpl,
-          signal,
-        });
+    if (!result.ok || !result.payload) {
+      return NextResponse.json(
+        { error: result.error || `LLM provider error (${result.status})` },
+        { status: result.status }
+      );
     }
+
+    return NextResponse.json(result.payload);
   } catch (error: unknown) {
     if (isTimeoutError(error)) {
       return NextResponse.json(
@@ -276,6 +292,19 @@ export async function handleGenerateLlm(
   }
 }
 
+export function isOpenAiReasoningOrGpt5Model(
+  provider: LLMProvider,
+  model: string
+): boolean {
+  if (provider !== "openai") return false;
+  return (
+    model.startsWith("o1") ||
+    model.startsWith("o3") ||
+    model.startsWith("o4") ||
+    model.startsWith("gpt-5")
+  );
+}
+
 interface ProviderCallParams {
   apiKey: string;
   model: string;
@@ -287,7 +316,7 @@ interface ProviderCallParams {
   signal: AbortSignal;
 }
 
-async function callAnthropic(params: ProviderCallParams): Promise<NextResponse> {
+async function callAnthropicRaw(params: ProviderCallParams): Promise<ProviderCallResult> {
   const { apiKey, model, messages, systemPrompt, temperature, maxTokens, fetchImpl, signal } =
     params;
 
@@ -324,7 +353,7 @@ async function callAnthropic(params: ProviderCallParams): Promise<NextResponse> 
   if (!res.ok) {
     const errObj = data.error as { message?: string } | undefined;
     const errorMsg = errObj?.message || `Anthropic API error (${res.status})`;
-    return NextResponse.json({ error: errorMsg }, { status: res.status });
+    return { ok: false, status: res.status, error: errorMsg };
   }
 
   const contentArr = Array.isArray(data.content)
@@ -345,10 +374,10 @@ async function callAnthropic(params: ProviderCallParams): Promise<NextResponse> 
     },
   };
 
-  return NextResponse.json(responsePayload);
+  return { ok: true, status: 200, payload: responsePayload };
 }
 
-async function callOpenAI(params: ProviderCallParams): Promise<NextResponse> {
+async function callOpenAIRaw(params: ProviderCallParams): Promise<ProviderCallResult> {
   const { apiKey, model, messages, systemPrompt, temperature, maxTokens, fetchImpl, signal } =
     params;
 
@@ -364,7 +393,7 @@ async function callOpenAI(params: ProviderCallParams): Promise<NextResponse> {
     formattedMessages.push({ role: "user", content: "Hello" });
   }
 
-  const isReasoningModel = model.startsWith("o1") || model.startsWith("o3");
+  const isReasoningModel = isOpenAiReasoningOrGpt5Model("openai", model);
 
   const requestBody: Record<string, unknown> = {
     model,
@@ -393,7 +422,7 @@ async function callOpenAI(params: ProviderCallParams): Promise<NextResponse> {
   if (!res.ok) {
     const errObj = data.error as { message?: string } | undefined;
     const errorMsg = errObj?.message || `OpenAI API error (${res.status})`;
-    return NextResponse.json({ error: errorMsg }, { status: res.status });
+    return { ok: false, status: res.status, error: errorMsg };
   }
 
   const choices = Array.isArray(data.choices)
@@ -414,10 +443,10 @@ async function callOpenAI(params: ProviderCallParams): Promise<NextResponse> {
     },
   };
 
-  return NextResponse.json(responsePayload);
+  return { ok: true, status: 200, payload: responsePayload };
 }
 
-async function callGemini(params: ProviderCallParams): Promise<NextResponse> {
+async function callGeminiRaw(params: ProviderCallParams): Promise<ProviderCallResult> {
   const { apiKey, model, messages, systemPrompt, temperature, maxTokens, fetchImpl, signal } =
     params;
 
@@ -462,7 +491,7 @@ async function callGemini(params: ProviderCallParams): Promise<NextResponse> {
   if (!res.ok) {
     const errObj = data.error as { message?: string } | undefined;
     const errorMsg = errObj?.message || `Gemini API error (${res.status})`;
-    return NextResponse.json({ error: errorMsg }, { status: res.status });
+    return { ok: false, status: res.status, error: errorMsg };
   }
 
   const candidates = Array.isArray(data.candidates)
@@ -487,5 +516,5 @@ async function callGemini(params: ProviderCallParams): Promise<NextResponse> {
     },
   };
 
-  return NextResponse.json(responsePayload);
+  return { ok: true, status: 200, payload: responsePayload };
 }

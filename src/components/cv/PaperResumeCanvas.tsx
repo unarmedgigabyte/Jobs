@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { memo, useCallback, useMemo } from "react";
 import type { CvDiffEntry } from "@/lib/types";
 import {
   buildDiffHighlightSet,
@@ -13,37 +13,45 @@ interface PaperResumeCanvasProps {
   onChange: (content: string) => void;
 }
 
-export function PaperResumeCanvas({
+const EMPTY_DIFF_ENTRIES: CvDiffEntry[] = [];
+
+export const PaperResumeCanvas = memo(function PaperResumeCanvas({
   content,
-  diffEntries = [],
+  diffEntries = EMPTY_DIFF_ENTRIES,
   onChange,
 }: PaperResumeCanvasProps) {
   const lines = useMemo(() => content.split("\n"), [content]);
-  const [editingIndex, setEditingIndex] = useState<number | null>(null);
 
   const changed = useMemo(() => buildDiffHighlightSet(diffEntries), [diffEntries]);
 
-  const handleLineChange = (index: number, newText: string, prefix = "") => {
-    const nextLine = prefix ? `${prefix}${newText}` : newText;
-    if (nextLine === lines[index]) return;
-    const next = [...lines];
-    next[index] = nextLine;
-    onChange(next.join("\n"));
-  };
+  const handleLineChange = useCallback(
+    (index: number, newText: string, prefix = "") => {
+      const nextLine = prefix ? `${prefix}${newText}` : newText;
+      if (nextLine === lines[index]) return;
+      const next = [...lines];
+      next[index] = nextLine;
+      onChange(next.join("\n"));
+    },
+    [lines, onChange]
+  );
 
-  const handleAddBulletAfter = (index: number) => {
-    const next = [...lines];
-    next.splice(index + 1, 0, "- New achievement or responsibility bullet point");
-    onChange(next.join("\n"));
-    setEditingIndex(index + 1);
-  };
+  const handleAddBulletAfter = useCallback(
+    (index: number) => {
+      const next = [...lines];
+      next.splice(index + 1, 0, "- New achievement or responsibility bullet point");
+      onChange(next.join("\n"));
+    },
+    [lines, onChange]
+  );
 
-  const handleRemoveLine = (index: number) => {
-    const next = [...lines];
-    next.splice(index, 1);
-    onChange(next.join("\n"));
-    setEditingIndex(null);
-  };
+  const handleRemoveLine = useCallback(
+    (index: number) => {
+      const next = [...lines];
+      next.splice(index, 1);
+      onChange(next.join("\n"));
+    },
+    [lines, onChange]
+  );
 
   return (
     <div className="flex flex-col items-center">
@@ -76,17 +84,17 @@ export function PaperResumeCanvas({
 
           if (isDivider) {
             return (
-              <div key={`${index}-hr`} className="my-3 border-b border-line/60" />
+              <div key={`line-${index}`} className="my-3 border-b border-line/60" />
             );
           }
 
           if (!line.trim()) {
-            return <div key={`${index}-empty`} className="h-2" />;
+            return <div key={`line-${index}`} className="h-2" />;
           }
 
           return (
             <div
-              key={`${index}-${line.slice(0, 15)}`}
+              key={`line-${index}`}
               className={`group relative rounded px-1 transition-colors ${
                 isChanged ? "border-l-4 border-emerald-500 bg-emerald-50/80" : ""
               } hover:bg-sky-soft/40`}
@@ -95,9 +103,7 @@ export function PaperResumeCanvas({
                 <h1
                   contentEditable
                   suppressContentEditableWarning
-                  onFocus={() => setEditingIndex(index)}
                   onBlur={(e) => {
-                    setEditingIndex(null);
                     handleLineChange(index, e.currentTarget.textContent || "", prefix);
                   }}
                   className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-ink outline-none border-b-2 border-ink/10 pb-1 mb-2"
@@ -108,9 +114,7 @@ export function PaperResumeCanvas({
                 <h2
                   contentEditable
                   suppressContentEditableWarning
-                  onFocus={() => setEditingIndex(index)}
                   onBlur={(e) => {
-                    setEditingIndex(null);
                     handleLineChange(index, e.currentTarget.textContent || "", prefix);
                   }}
                   className="mt-4 mb-2 font-display text-sm sm:text-base font-bold uppercase tracking-wider text-sky-deep border-b border-sky-deep/30 pb-0.5 outline-none"
@@ -121,9 +125,7 @@ export function PaperResumeCanvas({
                 <h3
                   contentEditable
                   suppressContentEditableWarning
-                  onFocus={() => setEditingIndex(index)}
                   onBlur={(e) => {
-                    setEditingIndex(null);
                     handleLineChange(index, e.currentTarget.textContent || "", prefix);
                   }}
                   className="mt-2 text-sm sm:text-base font-semibold text-ink outline-none"
@@ -136,9 +138,7 @@ export function PaperResumeCanvas({
                   <div
                     contentEditable
                     suppressContentEditableWarning
-                    onFocus={() => setEditingIndex(index)}
                     onBlur={(e) => {
-                      setEditingIndex(null);
                       handleLineChange(index, e.currentTarget.textContent || "", prefix);
                     }}
                     className="flex-1 outline-none"
@@ -150,9 +150,7 @@ export function PaperResumeCanvas({
                 <p
                   contentEditable
                   suppressContentEditableWarning
-                  onFocus={() => setEditingIndex(index)}
                   onBlur={(e) => {
-                    setEditingIndex(null);
                     handleLineChange(index, e.currentTarget.textContent || "", prefix);
                   }}
                   className="py-0.5 text-xs sm:text-sm text-slate leading-relaxed outline-none"
@@ -188,4 +186,4 @@ export function PaperResumeCanvas({
       </article>
     </div>
   );
-}
+});

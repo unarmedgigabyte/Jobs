@@ -1,5 +1,5 @@
 declare module "react-dom" {
-  import type { ReactNode, ReactPortal } from "react";
+  import type { Key, ReactNode, ReactPortal } from "react";
 
   export type FormStatus =
     | {
@@ -16,10 +16,11 @@ declare module "react-dom" {
       };
 
   export function useFormStatus(): FormStatus;
+  export function flushSync<R>(fn: () => R): R;
   export function createPortal(
     children: ReactNode,
     container: Element | DocumentFragment,
-    key?: string | null
+    key?: Key | null
   ): ReactPortal;
 }
 
