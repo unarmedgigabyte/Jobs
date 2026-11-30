@@ -19,7 +19,7 @@ A status assigned to a **Job Posting** based on how long it has been observed an
 _Avoid_: Liveness, age tag, staleness flag
 
 **Ingest Pipeline**:
-The scheduled and on-demand process that collects **Job Postings** from the global career-site feed, regional and remote job feeds, broad aggregator APIs, and the **Company Watchlist**, deduplicates them, and marks vanished roles closed.
+The scheduled and on-demand process that collects **Job Postings** from zero-key global career-site feeds, multi-**ATS** and regional/remote tech feeds, and the **Company Watchlist** (with optional aggregator APIs), deduplicates them, and marks vanished roles closed.
 _Avoid_: Sync job, scraper, crawler
 
 **ATS (Applicant Tracking System)**:
@@ -35,7 +35,7 @@ A curated list of specific target employers polled directly via **ATS Adapters**
 _Avoid_: Company registry, board list
 
 **Manual Job Entry**:
-A **Job Posting** added directly by a candidate pasting a role's title, company, link, and description text so it can be scored and tailored alongside automatically ingested roles.
+A **Job Posting** added directly by a candidate via link auto-extraction (official **ATS** APIs or public job metadata) or pasted role details so it can be scored and tailored alongside automatically ingested roles.
 _Avoid_: Community listing, scraped URL, job submission
 
 **ITAR Restriction**:
@@ -49,8 +49,12 @@ _Avoid_: Public jobs page, anonymous dashboard, demo mode
 ### Candidate & Resumes
 
 **Candidate Profile**:
-A signed-in user's personal identity, contact details, **Citizenship**, **Apply Scope**, work preferences, and structured experience/education synced from their **Active Resume**, kept ready for job filtering and future application autofill.
+A signed-in user's personal identity, contact details, **Citizenship**, **Apply Scope**, **Language Proficiency**, work preferences, and structured experience/education/certifications synced from their **Active Resume**, kept ready for job filtering and future application autofill.
 _Avoid_: Account, user settings, bio
+
+**Language Proficiency**:
+A candidate's structured CEFR self-assessment for each spoken language across Reading, Speaking, Writing, and General levels, stored on the **Candidate Profile** for application autofill and summarized by General level on **Resume Profiles**.
+_Avoid_: Language tags, fluency list, spoken languages
 
 **EEO Response**:
 Voluntary demographic self-identification (gender, race or ethnicity, veteran status, and disability status) stored strictly isolated from the **Candidate Profile** for future application autofill and clearable at any time.
@@ -69,7 +73,7 @@ Temporary state saved while a new user progresses through initial setup before t
 _Avoid_: Wizard state, signup cookie
 
 **Resume Profile**:
-One of up to five saved, structured CV variants (summary, skills, work experience, education, and projects) belonging to a candidate, with exactly one marked as the **Active Resume**.
+One of up to five saved, structured CV variants (summary, skills, work experience, education, projects, and certifications, plus concise general language levels from **Language Proficiency**) belonging to a candidate, with exactly one marked as the **Active Resume**.
 _Avoid_: CV draft, resume file, master doc
 
 **Active Resume**:
