@@ -7,6 +7,7 @@ import {
 } from "@/lib/supabase/server";
 import {
   applyExcludeGlobalMiddlemanBoards,
+  applyMexicoRegionalCountryFilter,
   mapJobPostingRow,
   MAX_PUBLIC_JOBS_LIMIT,
   PUBLIC_JOBS_CACHE_TAG,
@@ -15,6 +16,10 @@ import {
   listResumeProfiles,
   type ResumeProfilesSupabaseClient,
 } from "@/lib/resume-profiles";
+import {
+  normalizeLanguageProficiencies,
+  type LanguageProficiencyEntry,
+} from "@/lib/structured-resume";
 import type { CloudResumeProfile, JobPosting } from "@/lib/types";
 import {
   DEFAULT_CANDIDATE_DASHBOARD_CONTEXT,
@@ -28,6 +33,7 @@ export interface DashboardPageData {
   profiles: CloudResumeProfile[];
   activeProfileId: string | null;
   candidate: CandidateDashboardContext;
+  candidateLanguages: LanguageProficiencyEntry[];
   isGuest: boolean;
 }
 
@@ -46,6 +52,7 @@ type ProfileDashboardRow = Pick<
   | "apply_scope"
   | "apply_countries"
   | "hide_restricted_citizenship_jobs"
+  | "languages_json"
 >;
 
 type JobPostingColumn = keyof TableRow<"job_postings">;
@@ -57,6 +64,7 @@ export interface DashboardJobPostingsQuery {
     operator: string,
     value: unknown
   ): DashboardJobPostingsQuery;
+  or?(filters: string): DashboardJobPostingsQuery;
   order(
     column: JobPostingColumn,
     options?: { ascending?: boolean; nullsFirst?: boolean }
@@ -116,6 +124,9 @@ async function fetchActiveJobPostingRows(
 
   if (!includeGlobalRemoteBoards && typeof query.not === "function") {
     query = applyExcludeGlobalMiddlemanBoards(query);
+  }
+  if (!includeGlobalRemoteBoards && typeof query.or === "function") {
+    query = applyMexicoRegionalCountryFilter({ or: (filters) => query.or!(filters) });
   }
 
   return query
@@ -206,6 +217,7 @@ export async function loadDashboardData(
   let fullName: string | null = null;
   let profiles: CloudResumeProfile[] = [];
   let activeProfileId: string | null = null;
+  let candidateLanguages: LanguageProficiencyEntry[] = [];
   let candidate: CandidateDashboardContext = isGuest
     ? {
         ...DEFAULT_CANDIDATE_DASHBOARD_CONTEXT,
@@ -220,7 +232,7 @@ export async function loadDashboardData(
         supabase
           .from("profiles")
           .select(
-            "full_name, primary_citizenship, secondary_citizenship, apply_scope, apply_countries, hide_restricted_citizenship_jobs"
+            "full_name, primary_citizenship, secondary_citizenship, apply_scope, apply_countries, hide_restricted_citizenship_jobs, languages_json"
           )
           .eq("user_id", user.id)
           .maybeSingle(),
@@ -237,6 +249,9 @@ export async function loadDashboardData(
         null;
 
       if (profileRow) {
+        candidateLanguages = normalizeLanguageProficiencies(
+          profileRow.languages_json
+        );
         candidate = {
           primaryCitizenship: profileRow.primary_citizenship ?? null,
           secondaryCitizenship: profileRow.secondary_citizenship ?? null,
@@ -269,6 +284,7 @@ export async function loadDashboardData(
     profiles,
     activeProfileId,
     candidate,
+    candidateLanguages,
     isGuest,
   };
 }

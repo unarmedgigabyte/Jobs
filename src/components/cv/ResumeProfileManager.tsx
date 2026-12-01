@@ -9,6 +9,7 @@ import type {
   StructuredResumeContent,
 } from "@/lib/types";
 import type { LanguageProficiencyEntry } from "@/lib/structured-resume";
+import { mergeParsedLanguageProficiencies } from "@/lib/structured-inputs";
 import {
   MAX_RESUME_PROFILES,
   ResumeProfileApiError,
@@ -61,6 +62,15 @@ export function ResumeProfileManager({
   candidateLanguages,
 }: ResumeProfileManagerProps) {
   const [profiles, setProfiles] = useState<CloudResumeProfile[]>(initialProfiles ?? []);
+  const [localCandidateLanguages, setLocalCandidateLanguages] = useState<
+    LanguageProficiencyEntry[]
+  >(() => [...(candidateLanguages ?? [])]);
+
+  useEffect(() => {
+    if (candidateLanguages) {
+      setLocalCandidateLanguages([...candidateLanguages]);
+    }
+  }, [candidateLanguages]);
   const [activeProfileId, setActiveProfileId] = useState<string | null>(
     initialActiveProfileId ??
       initialProfiles?.find((profile) => profile.isActive)?.id ??
@@ -352,7 +362,9 @@ export function ResumeProfileManager({
   };
 
   const handleExportPdf = (profile: CloudResumeProfile) => {
-    const { doc, fileName } = buildCvPdfExport(profile, { candidateLanguages });
+    const { doc, fileName } = buildCvPdfExport(profile, {
+      candidateLanguages: localCandidateLanguages,
+    });
     doc.save(fileName);
   };
 
@@ -432,6 +444,38 @@ export function ResumeProfileManager({
 
       const createPayload = buildParsedCvCreatePayload(data, file.name, profiles.length);
       const saved = await createCloudResumeProfile(createPayload);
+
+      if (
+        Array.isArray(data.languageProficiencies) &&
+        data.languageProficiencies.length > 0
+      ) {
+        const optimisticallyMerged = mergeParsedLanguageProficiencies(
+          localCandidateLanguages,
+          data.languageProficiencies
+        );
+        setLocalCandidateLanguages(optimisticallyMerged);
+
+        try {
+          const langRes = await fetch("/api/profile", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              languageProficiencies: data.languageProficiencies,
+            }),
+          });
+          if (langRes.ok) {
+            const langPayload = (await langRes.json().catch(() => null)) as {
+              languageProficiencies?: LanguageProficiencyEntry[];
+            } | null;
+            if (Array.isArray(langPayload?.languageProficiencies)) {
+              setLocalCandidateLanguages(langPayload.languageProficiencies);
+            }
+          }
+        } catch {
+          // Keep optimistic local merge so preview renders Language (General) immediately
+        }
+      }
+
       setProfiles(saved.profiles);
       setActiveProfileId(saved.activeProfileId);
       setSelectedProfileId(saved.profile.id);
@@ -631,7 +675,7 @@ export function ResumeProfileManager({
           isMutating={isMutating}
           isSyncingProfile={syncingProfileId === selectedProfile.id}
           diffEntries={diffEntries}
-          candidateLanguages={candidateLanguages}
+          candidateLanguages={localCandidateLanguages}
           onBack={() => void handleBackToTable()}
           onTitleChange={handleTitleChange}
           onTargetRoleChange={handleTargetRoleChange}

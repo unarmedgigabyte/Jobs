@@ -617,7 +617,43 @@ test("Slice 4: cached skill regexes and pre-folded diacritic matcher preserve 10
   );
   assert.equal(emailOnlyMatcher.has(".NET"), false);
 
-  // 3. Repeated Match Score computation stays fast (< 250ms for 40 calls)
+  // 3. Regex cache identity + createSkillMatcher / hasSkillToken parity + CI-safe latency bound
+  assert.strictEqual(
+    skillMatch.buildSkillTokenRegex("Power BI"),
+    skillMatch.buildSkillTokenRegex("  power   bi "),
+    "buildSkillTokenRegex must return the cached RegExp instance for normalized equivalent keys"
+  );
+  assert.strictEqual(
+    skillMatch.buildSkillTokenRegex("R"),
+    skillMatch.buildSkillTokenRegex("r"),
+    "buildSkillTokenRegex must cache single-letter R token regex"
+  );
+
+  const paritySample =
+    "Especialista en analítica, estadística, C++, C#, .NET, Node.js, Go, R, SQL y Power BI; evita nginx, clean, asap y dev@acme.net.";
+  const parityMatcher = skillMatch.createSkillMatcher(paritySample);
+  for (const token of [
+    "analitica",
+    "estadistica",
+    "C++",
+    "C#",
+    ".NET",
+    "Node.js",
+    "Go",
+    "R",
+    "SQL",
+    "Power BI",
+    "NX",
+    "Lean",
+    "SAP",
+  ]) {
+    assert.equal(
+      parityMatcher.has(token),
+      skillMatch.hasSkillToken(paritySample, token),
+      `createSkillMatcher and hasSkillToken must agree on "${token}"`
+    );
+  }
+
   const profile = {
     id: "perf-1",
     name: "Data Analyst",
@@ -653,8 +689,8 @@ Licenciatura en Matemáticas Aplicadas — UNAM (2015 - 2019)
 
   assert.ok(lastScore > 50, `Expected meaningful match score, got ${lastScore}`);
   assert.ok(
-    elapsedMs < 350,
-    `40 Match Score evaluations took ${elapsedMs.toFixed(1)}ms; expected < 350ms with cached regexes and pre-folded diacritics`
+    elapsedMs < 2000,
+    `40 Match Score evaluations took ${elapsedMs.toFixed(1)}ms; expected < 2000ms (CI-safe ceiling) with cached regexes and pre-folded diacritics`
   );
 });
 

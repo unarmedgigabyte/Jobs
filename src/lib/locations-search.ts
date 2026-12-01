@@ -691,3 +691,65 @@ export function searchWorldwideLocations(
 
   return scored.slice(0, safeLimit).map((item) => item.option);
 }
+
+export interface LocationIndexDiagnostics {
+  totalCities: number;
+  totalCountries: number;
+  prefix2BucketCount: number;
+  candidateCount: number;
+}
+
+/**
+ * Read-only diagnostic reporting how many indexed city candidates a query visits
+ * relative to the full city dataset.
+ */
+export function getLocationIndexDiagnostics(q: string): LocationIndexDiagnostics {
+  const index = getLocationIndex();
+  const trimmedRaw = q.slice(0, 120).trim();
+  const normalized = fastNormalize(trimmedRaw).replace(/[^a-z0-9\s-]/g, " ").replace(/\s+/g, " ").trim();
+
+  if (!normalized) {
+    return {
+      totalCities: index.cities.length,
+      totalCountries: index.countries.length,
+      prefix2BucketCount: index.prefix2Buckets.size,
+      candidateCount: 0,
+    };
+  }
+
+  const tokens = normalized.split(" ").filter(Boolean);
+  let candidateCount = 0;
+
+  if (normalized.length === 1) {
+    candidateCount += index.prefix1TopBuckets.get(normalized)?.length ?? 0;
+  } else if (tokens.length === 1) {
+    const prefix2 = normalized.slice(0, 2);
+    candidateCount += index.prefix2Buckets.get(prefix2)?.length ?? 0;
+    candidateCount += index.regionPrefix2Buckets.get(prefix2)?.length ?? 0;
+    for (const country of index.countries) {
+      const isExactCountry =
+        country.normPrimary === normalized ||
+        (country.normAliases.length > 0 && hasExactAlias(country.normAliases, normalized));
+      if (isExactCountry || (normalized.length >= 3 && country.normPrimary.startsWith(normalized))) {
+        candidateCount += index.topCitiesByCountry.get(country.option.countryCode)?.length ?? 0;
+      }
+    }
+  } else {
+    const usedKeys = new Set<string>();
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i];
+      if (i === 0 ? token.length < 2 : token.length < 3) continue;
+      const key = token.slice(0, 2);
+      if (usedKeys.has(key)) continue;
+      usedKeys.add(key);
+      candidateCount += index.prefix2Buckets.get(key)?.length ?? 0;
+    }
+  }
+
+  return {
+    totalCities: index.cities.length,
+    totalCountries: index.countries.length,
+    prefix2BucketCount: index.prefix2Buckets.size,
+    candidateCount,
+  };
+}

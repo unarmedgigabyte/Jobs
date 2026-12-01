@@ -601,7 +601,7 @@ export async function updateResumeProfileRecord(
   deps: ResumeProfilesDeps = {}
 ): Promise<CloudResumeProfile> {
   const supabase = await resolveResumeProfilesSupabase(deps);
-  const user = await requireResumeProfilesUser(supabase);
+  const user = await requireResumeProfilesUser(supabase, deps.user);
 
   const trimmedId = id.trim();
   if (!trimmedId) {
@@ -706,23 +706,22 @@ export async function updateResumeProfileRecord(
     throw new ResumeProfileNotFoundError();
   }
 
-  return mapRowToResumeProfile(data);
+  const updated = mapRowToResumeProfile(data);
+  const contentUpdated =
+    input.structuredContent !== undefined || input.content !== undefined;
+
+  if (updated.isActive && contentUpdated) {
+    await syncCareerSnapshotToCandidateProfile(updated, supabase, user);
+  }
+
+  return updated;
 }
 
-/**
- * Syncs ONLY structured career fields (headline/summary, skills, work experience, education,
- * projects) and `synced_resume_id` from a Resume Profile into `profiles` (ADR-0005).
- * Never touches encrypted phone/address PII, location, Citizenship, Apply Scope,
- * employment types, or isolated `eeo_responses`.
- */
-export async function syncResumeProfileToCandidateProfile(
-  resumeProfileId: string,
-  deps: ResumeProfilesDeps = {}
+async function syncCareerSnapshotToCandidateProfile(
+  resume: CloudResumeProfile,
+  supabase: ResumeProfilesSupabaseClient,
+  user: { id: string; email?: string | null }
 ): Promise<ProfileSyncResult> {
-  const supabase = await resolveResumeProfilesSupabase(deps);
-  const user = await requireResumeProfilesUser(supabase, deps.user);
-  const resume = await getResumeProfileRecord(resumeProfileId, { supabase, user });
-
   const syncedCareer = extractSyncedCareerSnapshot(
     resolveStructuredResumeContent(resume),
     resume.targetRole
@@ -801,6 +800,23 @@ export async function syncResumeProfileToCandidateProfile(
     syncedCareer,
     headline: syncedHeadline,
   };
+}
+
+/**
+ * Syncs ONLY structured career fields (headline/summary, skills, work experience, education,
+ * projects, certifications) and `synced_resume_id` from a Resume Profile into `profiles` (ADR-0005).
+ * Never touches encrypted phone/address PII, location, Citizenship, Apply Scope,
+ * employment types, or isolated `eeo_responses`.
+ */
+export async function syncResumeProfileToCandidateProfile(
+  resumeProfileId: string,
+  deps: ResumeProfilesDeps = {}
+): Promise<ProfileSyncResult> {
+  const supabase = await resolveResumeProfilesSupabase(deps);
+  const user = await requireResumeProfilesUser(supabase, deps.user);
+  const resume = await getResumeProfileRecord(resumeProfileId, { supabase, user });
+
+  return syncCareerSnapshotToCandidateProfile(resume, supabase, user);
 }
 
 export async function duplicateResumeProfileRecord(

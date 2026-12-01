@@ -173,12 +173,24 @@ function isBlockedIpv6(ip: string): boolean {
     hextets[3] === 0 &&
     hextets[4] === 0;
 
-  // ::/128 (unspecified) and ::1/128 (loopback)
-  if (allZeroPrefix && hextets[5] === 0 && hextets[6] === 0 && (hextets[7] === 0 || hextets[7] === 1)) {
+  // ::/96 (deprecated IPv4-compatible IPv6; includes ::/128, ::1/128, ::127.0.0.1, ::169.254.169.254)
+  if (allZeroPrefix && hextets[5] === 0) {
     return true;
   }
 
-  // ::ffff:0:0/96 (IPv4-mapped IPv6) and ::ffff:0:0:0/96 (IPv4-translated)
+  // ::ffff:0:0:0/96 (RFC 2765 IPv4-translated IPv6)
+  if (
+    hextets[0] === 0 &&
+    hextets[1] === 0 &&
+    hextets[2] === 0 &&
+    hextets[3] === 0 &&
+    hextets[4] === 0xffff &&
+    hextets[5] === 0
+  ) {
+    return true;
+  }
+
+  // ::ffff:0:0/96 (IPv4-mapped IPv6)
   if (allZeroPrefix && hextets[5] === 0xffff) {
     const v4 = `${(hextets[6] >>> 8) & 0xff}.${hextets[6] & 0xff}.${(hextets[7] >>> 8) & 0xff}.${hextets[7] & 0xff}`;
     return isBlockedIpv4(v4);
@@ -249,6 +261,16 @@ type ValidatedUrlResult =
   | { ok: true; url: URL }
   | { ok: false; status: "invalid_url" | "ssrf_blocked"; reason: string };
 
+/**
+ * Validates that a candidate URL uses HTTPS on port 443 with no embedded credentials
+ * and resolves exclusively to publicly routable IP addresses.
+ *
+ * Security boundary note (DNS rebinding): this check resolves the hostname immediately
+ * prior to `fetchImpl`, while `fetchImpl` (Node `fetch` / injected seam) performs its
+ * own connection-time DNS resolution to preserve TLS SNI and certificate verification.
+ * Network egress firewalling at the deployment boundary provides defense-in-depth
+ * against sub-second DNS rebinding between pre-check and socket connect.
+ */
 async function validatePublicHttpsUrl(
   rawUrl: string,
   dnsLookup: DnsResolver
@@ -571,7 +593,6 @@ type MatchedAtsTarget =
   | { kind: "workday"; tenant: string; dataCenter: string; site: string; jobPath: string };
 
 const WORKDAY_HOST_RE = /^([a-z0-9-]+)\.(wd\d+)\.myworkdayjobs\.com$/i;
-const WORKDAY_LOCALE_RE = /^[a-z]{2}(?:-[a-z]{2,4})?$/i;
 
 function matchAtsUrl(url: URL): MatchedAtsTarget | null {
   const host = url.hostname.toLowerCase();
@@ -659,11 +680,7 @@ function matchAtsUrl(url: URL): MatchedAtsTarget | null {
   if (wdHost) {
     const jobIdx = segments.findIndex((s) => s.toLowerCase() === "job");
     if (jobIdx >= 1 && jobIdx < segments.length - 1) {
-      let siteIdx = jobIdx - 1;
-      if (siteIdx > 0 && WORKDAY_LOCALE_RE.test(segments[0])) {
-        siteIdx = jobIdx - 1;
-      }
-      const site = segments[siteIdx];
+      const site = segments[jobIdx - 1];
       const jobPath = segments.slice(jobIdx).join("/");
       if (site && jobPath) {
         return {

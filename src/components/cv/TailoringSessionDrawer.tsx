@@ -17,7 +17,12 @@ import type {
   StructuredResumeContent,
 } from "@/lib/types";
 import type { CandidateDashboardContext } from "@/lib/dashboard-jobs";
-import { resolveStructuredResumeContent } from "@/lib/structured-resume";
+import {
+  projectLanguagesForResume,
+  resolveStructuredResumeContent,
+  type LanguageProficiencyEntry,
+  type ResumeLanguageEntry,
+} from "@/lib/structured-resume";
 import {
   buildCvPdfExport,
   syncPaperToStructured,
@@ -58,6 +63,7 @@ export interface TailoringSessionDrawerProps {
   profiles: CloudResumeProfile[];
   activeProfile: CloudResumeProfile | null;
   candidate?: CandidateDashboardContext | null;
+  candidateLanguages?: readonly LanguageProficiencyEntry[];
   onClose: () => void;
   onProfilesUpdated?: (payload: ResumeProfilesPayload) => void;
 }
@@ -293,12 +299,16 @@ const DocumentEditorPane = memo(function DocumentEditorPane({
   editorView,
   tailoredMarkdown,
   tailoredStructured,
+  candidateLanguages,
+  projectedLanguages,
   onPaperEdit,
   onStructuredEdit,
 }: {
   editorView: "paper" | "structured";
   tailoredMarkdown: string;
   tailoredStructured: StructuredResumeContent | null;
+  candidateLanguages?: readonly LanguageProficiencyEntry[];
+  projectedLanguages?: readonly ResumeLanguageEntry[];
   onPaperEdit: (nextMarkdown: string) => void;
   onStructuredEdit: (nextStructured: StructuredResumeContent) => void;
 }) {
@@ -310,7 +320,11 @@ const DocumentEditorPane = memo(function DocumentEditorPane({
             Click any heading, line, or bullet directly on the page to edit — your Match Score
             updates live.
           </p>
-          <PaperResumeCanvas content={tailoredMarkdown} onChange={onPaperEdit} />
+          <PaperResumeCanvas
+            content={tailoredMarkdown}
+            projectedLanguages={projectedLanguages}
+            onChange={onPaperEdit}
+          />
         </div>
       ) : (
         <div className="mx-auto max-w-2xl">
@@ -318,6 +332,7 @@ const DocumentEditorPane = memo(function DocumentEditorPane({
             <StructuredResumeForm
               value={tailoredStructured}
               onChange={onStructuredEdit}
+              candidateLanguages={candidateLanguages}
               compact={true}
             />
           )}
@@ -333,6 +348,7 @@ export function TailoringSessionDrawer({
   profiles,
   activeProfile,
   candidate = null,
+  candidateLanguages,
   onClose,
   onProfilesUpdated,
 }: TailoringSessionDrawerProps) {
@@ -804,6 +820,14 @@ export function TailoringSessionDrawer({
     [scheduleDebouncedScoreUpdate]
   );
 
+  const projectedLanguages = useMemo(
+    () =>
+      candidateLanguages && candidateLanguages.length > 0
+        ? projectLanguagesForResume(candidateLanguages)
+        : projectLanguagesForResume(tailoredStructured?.languages ?? []),
+    [candidateLanguages, tailoredStructured?.languages]
+  );
+
   const handleDownloadPdf = () => {
     if (!job || !baseProfile || !tailoredStructured) return;
     const effectiveTitle = cvTitleRef.current.trim() || baseProfile.name;
@@ -823,6 +847,7 @@ export function TailoringSessionDrawer({
         company: job.company,
         jobTitle: job.title || baseProfile.targetRole,
         templateFormat: job.company ? "name-company-role" : "name-role",
+        candidateLanguages,
       }
     );
     doc.save(fileName);
@@ -1710,6 +1735,8 @@ export function TailoringSessionDrawer({
                       editorView={editorView}
                       tailoredMarkdown={tailoredMarkdown}
                       tailoredStructured={tailoredStructured}
+                      candidateLanguages={candidateLanguages}
+                      projectedLanguages={projectedLanguages}
                       onPaperEdit={handlePaperEdit}
                       onStructuredEdit={handleStructuredEdit}
                     />
