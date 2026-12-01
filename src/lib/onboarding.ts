@@ -6,6 +6,7 @@ import {
   normalizeStructuredResume,
   parseResumeTextToStructured,
   serializeStructuredResumeToMarkdown,
+  type LanguageProficiencyEntry,
   type StructuredEducationEntry,
   type StructuredExperienceEntry,
   type StructuredResumeContent,
@@ -24,6 +25,7 @@ export type OnboardingDraft = {
   workHistory?: string[];
   education?: string[];
   structuredResume?: StructuredResumeContent;
+  languageProficiencies?: LanguageProficiencyEntry[];
   rawText?: string;
   resumeFileName?: string;
 
