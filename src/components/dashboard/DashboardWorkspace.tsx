@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import type { CloudResumeProfile, JobPosting } from "@/lib/types";
+import type { LanguageProficiencyEntry } from "@/lib/structured-resume";
 import {
   RESUME_PROFILES_CHANGED_EVENT,
   setActiveCloudResumeProfile,
@@ -24,6 +25,7 @@ export interface DashboardWorkspaceProps {
   initialProfiles: CloudResumeProfile[];
   initialActiveProfileId: string | null;
   candidate?: CandidateDashboardContext;
+  candidateLanguages?: readonly LanguageProficiencyEntry[];
   isGuest?: boolean;
   initialRole?: string;
   initialLocation?: string;
@@ -39,6 +41,7 @@ export function DashboardWorkspace({
   initialProfiles,
   initialActiveProfileId,
   candidate = DEFAULT_CANDIDATE_DASHBOARD_CONTEXT,
+  candidateLanguages,
   isGuest = false,
   initialRole = "",
   initialLocation = "",
@@ -232,6 +235,7 @@ export function DashboardWorkspace({
           profiles={profiles}
           activeProfile={activeProfile}
           candidate={candidate}
+          candidateLanguages={candidateLanguages}
           onClose={() => setTailoringJob(null)}
           onProfilesUpdated={handleProfilesUpdated}
         />

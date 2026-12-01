@@ -1,5 +1,8 @@
 import { createClient, getRequestAuthUser } from "@/lib/supabase/server";
-import { runPairWithMissingUserRowFallback } from "@/lib/supabase/user-row-fallback";
+import {
+  runPairWithMissingUserRowFallback,
+  runWithMissingUserRowFallback,
+} from "@/lib/supabase/user-row-fallback";
 import type { SupabaseLikeClient } from "@/lib/supabase/client-like";
 import type { Json } from "@/lib/db-types";
 import { decryptFieldOrEmpty, encryptField } from "@/lib/encryption";
@@ -7,6 +10,7 @@ import {
   normalizeCountryCodeList,
   normalizeNullableIsoCode,
 } from "@/lib/onboarding";
+import { mergeParsedLanguageProficiencies } from "@/lib/structured-inputs";
 import {
   normalizeLanguageProficiencies,
   normalizeSyncedCareerSnapshot,
@@ -95,6 +99,91 @@ export async function loadCandidateLanguages(
 
   if (error || !data) return [];
   return normalizeLanguageProficiencies(data.languages_json);
+}
+
+/**
+ * Merges newly parsed Language Proficiency entries into the authenticated user's
+ * Candidate Profile without touching PII, Citizenship, Apply Scope, or EEO Responses.
+ */
+export async function mergeCandidateProfileLanguages(
+  parsedLanguages: unknown,
+  deps: ProfileServiceDeps = {}
+): Promise<LanguageProficiencyEntry[]> {
+  const supabase = await resolveSupabase(deps);
+  const {
+    data: { user },
+    error: authError,
+  } = await getRequestAuthUser(supabase);
+
+  if (authError || !user) {
+    throw new ProfileAuthError();
+  }
+
+  const { data: existingProfile, error: lookupError } = await supabase
+    .from("profiles")
+    .select("id, languages_json")
+    .eq("user_id", user.id)
+    .maybeSingle();
+
+  if (lookupError) {
+    throw new ProfilePersistenceError(
+      `Failed to read Candidate Profile languages: ${lookupError.message}`,
+      { cause: lookupError }
+    );
+  }
+
+  const existing = normalizeLanguageProficiencies(existingProfile?.languages_json);
+  const merged = mergeParsedLanguageProficiencies(existing, parsedLanguages);
+
+  if (existingProfile) {
+    if (merged.length === existing.length) {
+      return merged;
+    }
+
+    const { error: updateError } = await supabase
+      .from("profiles")
+      .update({ languages_json: serializeLanguageProficiencies(merged) })
+      .eq("user_id", user.id);
+
+    if (updateError) {
+      throw new ProfilePersistenceError(
+        `Failed to update Candidate Profile languages: ${updateError.message}`,
+        { cause: updateError }
+      );
+    }
+
+    return merged;
+  }
+
+  if (merged.length === 0) {
+    return merged;
+  }
+
+  const {
+    result: { error: insertError },
+    userUpsertError,
+  } = await runWithMissingUserRowFallback(supabase, user, () =>
+    supabase.from("profiles").insert({
+      user_id: user.id,
+      languages_json: serializeLanguageProficiencies(merged),
+    })
+  );
+
+  if (userUpsertError) {
+    throw new ProfilePersistenceError(
+      `Failed to synchronize user account: ${userUpsertError.message}`,
+      { cause: userUpsertError }
+    );
+  }
+
+  if (insertError) {
+    throw new ProfilePersistenceError(
+      `Failed to save Candidate Profile languages: ${insertError.message}`,
+      { cause: insertError }
+    );
+  }
+
+  return merged;
 }
 
 export async function loadCandidateProfileAndEeo(

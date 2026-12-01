@@ -64,6 +64,9 @@ test("Slice 1: blocks loopback, private IPv4/IPv6, link-local, and cloud metadat
     "https://[fc00::1]/job",
     "https://[fe80::1]/job",
     "https://[::ffff:169.254.169.254]/job",
+    "https://[::ffff:0:127.0.0.1]/job",
+    "https://[::127.0.0.1]/job",
+    "https://[::169.254.169.254]/job",
     "https://localhost/job",
     "https://metadata.google.internal/computeMetadata/v1/",
   ]) {
@@ -86,6 +89,9 @@ test("Slice 1: blocks loopback, private IPv4/IPv6, link-local, and cloud metadat
     [{ address: "fe80::1234", family: 6 }],
     [{ address: "::ffff:127.0.0.1", family: 6 }],
     [{ address: "::ffff:a9fe:a9fe", family: 6 }],
+    [{ address: "::ffff:0:127.0.0.1", family: 6 }],
+    [{ address: "::127.0.0.1", family: 6 }],
+    [{ address: "::169.254.169.254", family: 6 }],
     // Mixed public + private DNS records must fail closed
     [
       { address: "93.184.216.34", family: 4 },

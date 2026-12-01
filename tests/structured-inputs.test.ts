@@ -454,3 +454,109 @@ test("completeOnboarding projects 4-dimension Language Proficiency onto the Acti
     else process.env.ENCRYPTION_MASTER_KEY = prevKey;
   }
 });
+
+test("mergeParsedLanguageProficiencies dedupes case-insensitively, preserves user sub-skills, and persists via mergeCandidateProfileLanguages", async () => {
+  const { mergeParsedLanguageProficiencies } = await import("../src/lib/structured-inputs");
+  const { mergeCandidateProfileLanguages, loadCandidateLanguages } = await import(
+    "../src/lib/profile-service"
+  );
+  const { createInMemorySupabaseStore, seedAuthUser } = await import(
+    "./helpers/in-memory-supabase"
+  );
+
+  const existing = [
+    {
+      id: "lang-english",
+      language: "English",
+      general: "C1" as const,
+      reading: "C2" as const,
+      speaking: "B2" as const,
+      writing: "C1" as const,
+    },
+  ];
+
+  const parsed = [
+    {
+      id: "parsed-1",
+      language: "english",
+      general: "B2" as const,
+      reading: "B2" as const,
+      speaking: "B2" as const,
+      writing: "B2" as const,
+    },
+    {
+      id: "parsed-2",
+      language: "French",
+      general: "B1" as const,
+      reading: "B1" as const,
+      speaking: "B1" as const,
+      writing: "B1" as const,
+    },
+    {
+      id: "parsed-3",
+      language: "FRENCH",
+      general: "A2" as const,
+      reading: "A2" as const,
+      speaking: "A2" as const,
+      writing: "A2" as const,
+    },
+  ];
+
+  const merged = mergeParsedLanguageProficiencies(existing, parsed);
+  assert.equal(merged.length, 2);
+  // Existing English entry and its custom reading/speaking overrides are preserved verbatim
+  assert.deepEqual(merged[0], existing[0]);
+  // New French entry is appended once
+  assert.equal(merged[1].language, "French");
+  assert.equal(merged[1].general, "B1");
+  assert.equal(merged[1].reading, "B1");
+
+  // Persist into Candidate Profile without touching contact PII or citizenship
+  const store = createInMemorySupabaseStore();
+  const user = seedAuthUser(store, {
+    email: "cv-lang-merge@example.com",
+    createPublicUser: true,
+  });
+  store.tables.profiles.push({
+    id: "prof-lang-1",
+    user_id: user.id,
+    full_name: "Ana Sofía",
+    headline: "Data Analyst",
+    city: "CDMX",
+    region: "CDMX",
+    country: "Mexico",
+    linkedin: null,
+    phone_encrypted: { iv: "1", tag: "2", ciphertext: "3", version: 1 },
+    address_encrypted: null,
+    primary_citizenship: "MX",
+    secondary_citizenship: null,
+    apply_scope: "specific",
+    apply_countries: ["MX"],
+    hide_restricted_citizenship_jobs: false,
+    employment_types: [],
+    languages_json: existing,
+    synced_resume_id: null,
+    synced_career_json: null,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  });
+
+  const supabase = store.asUser(user.id);
+  const saved = await mergeCandidateProfileLanguages(parsed, { supabase });
+  assert.equal(saved.length, 2);
+  assert.equal(saved[0].reading, "C2");
+  assert.equal(saved[1].language, "French");
+
+  const reloaded = await loadCandidateLanguages({ supabase });
+  assert.equal(reloaded.length, 2);
+  assert.equal(reloaded[0].reading, "C2");
+  assert.equal(reloaded[1].language, "French");
+  // Contact PII & citizenship remain untouched
+  assert.deepEqual(store.tables.profiles[0].phone_encrypted, {
+    iv: "1",
+    tag: "2",
+    ciphertext: "3",
+    version: 1,
+  });
+  assert.equal(store.tables.profiles[0].primary_citizenship, "MX");
+});

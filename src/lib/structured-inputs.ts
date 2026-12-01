@@ -1,5 +1,7 @@
+import { stripDiacritics } from "./skill-match";
 import {
   createLanguageProficiencyFromGeneral,
+  normalizeLanguageProficiencies,
   normalizeLanguageProficiencyLevel,
   updateLanguageProficiencyGeneral,
   type LanguageProficiencyEntry,
@@ -95,10 +97,6 @@ const PRESENT_STATUS_RE =
 const EXPECTED_PREFIX_RE =
   /^(?:expected|esperad[oa]|en\s+curso|in\s+progress)(?:[\s:,-]+(.*))?$/i;
 
-function foldDiacritics(value: string): string {
-  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-}
-
 function parseCoreMonthYear(input: string): { month: MonthAbbreviation | ""; year: string } | null {
   const cleaned = input.trim().replace(/[()]/g, "").trim();
   if (!cleaned) return { month: "", year: "" };
@@ -123,7 +121,7 @@ function parseCoreMonthYear(input: string): { month: MonthAbbreviation | ""; yea
   }
 
   // Month name + Year (English or Spanish, optional period/comma)
-  const folded = foldDiacritics(cleaned).toLowerCase();
+  const folded = stripDiacritics(cleaned).toLowerCase();
   const wordYearMatch = folded.match(/^([a-z]+)\.?(?:\s*,\s*|\s+)((?:19|20)\d{2})$/);
   if (wordYearMatch) {
     const month = MONTH_TOKEN_MAP[wordYearMatch[1]];
@@ -146,7 +144,7 @@ export function parseMonthYearString(raw: string | null | undefined): ParsedMont
     return { month: "", year: "", status: "none" };
   }
 
-  const folded = foldDiacritics(trimmed);
+  const folded = stripDiacritics(trimmed);
 
   if (PRESENT_STATUS_RE.test(folded)) {
     return { month: "", year: "", status: "present" };
@@ -527,7 +525,7 @@ export const COMMON_LANGUAGE_OPTIONS: readonly BilingualCatalogOption[] = [
 ];
 
 function normalizeSearchToken(value: string): string {
-  return foldDiacritics(value).toLowerCase().replace(/\s+/g, " ").trim();
+  return stripDiacritics(value).toLowerCase().replace(/\s+/g, " ").trim();
 }
 
 export function searchBilingualOptions(
@@ -662,6 +660,50 @@ export function hasCustomLanguageSkillOverrides(entry: LanguageProficiencyEntry)
     entry.speaking !== entry.general ||
     entry.writing !== entry.general
   );
+}
+
+/**
+ * Merges newly parsed CV Language Proficiency entries into a candidate's existing list.
+ * Existing languages (matched case- and diacritic-insensitively) are preserved verbatim
+ * so user-customized Reading/Speaking/Writing sub-skills are never overwritten.
+ */
+export function mergeParsedLanguageProficiencies(
+  existing: readonly LanguageProficiencyEntry[],
+  parsed: unknown
+): LanguageProficiencyEntry[] {
+  const incoming = normalizeLanguageProficiencies(parsed);
+  if (incoming.length === 0) return [...existing];
+
+  const merged: LanguageProficiencyEntry[] = [...existing];
+  const seenKeys = new Set(
+    merged.map((entry) => normalizeSearchToken(entry.language)).filter(Boolean)
+  );
+  const usedIds = new Set(merged.map((entry) => entry.id));
+
+  for (const entry of incoming) {
+    const cleanName = entry.language.trim();
+    if (!cleanName) continue;
+    const key = normalizeSearchToken(cleanName);
+    if (!key || seenKeys.has(key)) continue;
+    seenKeys.add(key);
+
+    const baseId = `lang-${key.replace(/[^a-z0-9]+/g, "-") || merged.length + 1}`;
+    let uniqueId = baseId;
+    let suffix = 2;
+    while (usedIds.has(uniqueId)) {
+      uniqueId = `${baseId}-${suffix}`;
+      suffix += 1;
+    }
+    usedIds.add(uniqueId);
+
+    merged.push({
+      ...entry,
+      id: uniqueId,
+      language: cleanName,
+    });
+  }
+
+  return merged;
 }
 
 const MARKDOWN_LANGUAGES_HEADING_RE = /^##\s+(?:languages?|idiomas?)\s*$/im;

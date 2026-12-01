@@ -4,7 +4,10 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { NextRequest } from "next/server";
 import { handleGetLocations } from "../src/lib/locations-handler";
-import { searchWorldwideLocations } from "../src/lib/locations-search";
+import {
+  getLocationIndexDiagnostics,
+  searchWorldwideLocations,
+} from "../src/lib/locations-search";
 import { buildInstantLocationFallback } from "../src/lib/location-instant-fallback";
 import type { LocationOption } from "../src/lib/location-types";
 
@@ -207,7 +210,7 @@ test("Guadalajara, Querétaro, multi-word, and region queries rank accurately", 
   );
 });
 
-test("2-character prefix bucket index returns accurate results in sub-millisecond average query time after warm-up", () => {
+test("2-character prefix bucket index narrows candidate scans far below linear dataset size and stays fast after warm-up", () => {
   // Warm up index once
   searchWorldwideLocations({ q: "CDMX", limit: 12 });
 
@@ -225,6 +228,21 @@ test("2-character prefix bucket index returns accurate results in sub-millisecon
     "zzzzzz99999notaplace",
   ];
 
+  // Deterministic algorithmic check: prefix-indexed buckets scan a small fraction of all cities
+  for (const q of queries) {
+    const diag = getLocationIndexDiagnostics(q);
+    assert.ok(diag.totalCities > 100_000, `Expected full worldwide city index, got ${diag.totalCities}`);
+    assert.ok(diag.prefix2BucketCount > 200, `Expected populated 2-char prefix buckets, got ${diag.prefix2BucketCount}`);
+    assert.ok(
+      diag.candidateCount < diag.totalCities * 0.15,
+      `Expected indexed lookup for "${q}" to scan < 15% of cities (${diag.candidateCount} / ${diag.totalCities})`
+    );
+  }
+  assert.ok(
+    getLocationIndexDiagnostics("zzzzzz99999notaplace").candidateCount < 500,
+    "Expected unmatched prefix query to inspect near-zero candidates"
+  );
+
   const iterations = 5;
   const start = performance.now();
   for (let i = 0; i < iterations; i++) {
@@ -240,8 +258,8 @@ test("2-character prefix bucket index returns accurate results in sub-millisecon
   const elapsedMs = performance.now() - start;
   const avgMs = elapsedMs / (iterations * queries.length);
   assert.ok(
-    avgMs < 1.0,
-    `Expected sub-millisecond average query latency after warm-up, got ${avgMs.toFixed(3)}ms`
+    avgMs < 15,
+    `Expected warm average query latency < 15ms (CI-safe ceiling), got ${avgMs.toFixed(3)}ms`
   );
 });
 

@@ -615,3 +615,241 @@ test("Slice 6: Dashboard UI contracts enforce Google Favicons, semantic descript
     "JobBoard must render 1-click browser Google site: ATS search links"
   );
 });
+
+test("Slice 7: loadDashboardData excludes foreign domestic ATS roles (US/GB/DE/IN) at DB level before 200-row slice so MX/LATAM/GLOBAL/null roles are never crowded out", async () => {
+  const store = createInMemorySupabaseStore();
+  const service = store.asServiceRole();
+
+  const rows: TableInsert<"job_postings">[] = [];
+  const foreignCountries = ["US", "GB", "DE", "IN"] as const;
+
+  // Seed 220 newer non-middleman ATS postings in foreign domestic markets (US/GB/DE/IN)
+  for (let i = 0; i < 220; i++) {
+    const country = foreignCountries[i % foreignCountries.length];
+    rows.push({
+      id: `foreign-ats-${i}`,
+      source: i % 2 === 0 ? "greenhouse:stripe" : "lever:netflix",
+      source_url: `https://boards.greenhouse.io/stripe/jobs/foreign-${i}`,
+      title: `Data Engineer ${i}`,
+      company: "Global ATS Corp",
+      location: country === "US" ? "San Francisco, CA, US" : `Hub, ${country}`,
+      country_code: country,
+      sector: "data",
+      hub: "other_mx",
+      workplace_type: "onsite",
+      raw_text: "<p>Domestic foreign ATS role</p>",
+      status: "active",
+      posted_at: `2026-11-30T${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}:00.000Z`,
+      first_seen_at: "2026-11-30T10:00:00.000Z",
+    });
+  }
+
+  // Seed 10 older Mexico ATS postings
+  for (let i = 0; i < 10; i++) {
+    rows.push({
+      id: `mx-ats-${i}`,
+      source: "greenhouse:kavak",
+      source_url: `https://boards.greenhouse.io/kavak/jobs/mx-ats-${i}`,
+      title: `Senior Data Analyst ${i}`,
+      company: "Kavak",
+      location: "Mexico City, CDMX, Mexico",
+      country_code: "MX",
+      sector: "data",
+      hub: "cdmx",
+      workplace_type: "hybrid",
+      raw_text: "<p>SQL y Python en Ciudad de México</p>",
+      status: "active",
+      posted_at: `2026-11-${String(10 + i).padStart(2, "0")}T12:00:00.000Z`,
+      first_seen_at: `2026-11-${String(10 + i).padStart(2, "0")}T12:00:00.000Z`,
+    });
+  }
+
+  await service.from("job_postings").insert(rows);
+
+  // Also simulate regional/global/untagged country_code rows directly in table store
+  store.tables.job_postings.push(
+    {
+      ...store.tables.job_postings[store.tables.job_postings.length - 1],
+      id: "latam-ats-1",
+      source_url: "https://jobs.lever.co/bitso/latam-1",
+      title: "Analytics Engineer LATAM",
+      country_code: "LATAM",
+    },
+    {
+      ...store.tables.job_postings[store.tables.job_postings.length - 1],
+      id: "global-ats-1",
+      source_url: "https://jobs.lever.co/bitso/global-1",
+      title: "Analytics Engineer Global",
+      country_code: "GLOBAL",
+    },
+    {
+      ...store.tables.job_postings[store.tables.job_postings.length - 1],
+      id: "null-country-ats-1",
+      source_url: "https://jobs.lever.co/bitso/null-1",
+      title: "Analytics Engineer Untagged",
+      country_code: null as unknown as string,
+    }
+  );
+
+  // Default Mexico/regional dashboard load must NOT be crowded out by 220 newer US/GB/DE/IN ATS rows
+  const defaultDash = await loadDashboardData(store.asAnon() as never);
+  assert.equal(defaultDash.jobs.length, 13);
+  assert.ok(
+    !defaultDash.jobs.some((j) => j.id.startsWith("foreign-ats-")),
+    "Foreign domestic US/GB/DE/IN ATS postings must be excluded at DB level before slicing"
+  );
+  assert.ok(defaultDash.jobs.some((j) => j.id === "mx-ats-0"));
+  assert.ok(defaultDash.jobs.some((j) => j.id === "latam-ats-1"));
+  assert.ok(defaultDash.jobs.some((j) => j.id === "global-ats-1"));
+  assert.ok(defaultDash.jobs.some((j) => j.id === "null-country-ats-1"));
+
+  // Worldwide load still includes foreign domestic ATS postings
+  const worldwideDash = await loadDashboardData(store.asAnon() as never, {
+    location: "Worldwide",
+  });
+  assert.equal(worldwideDash.jobs.length, 200);
+  assert.ok(worldwideDash.jobs.some((j) => j.id.startsWith("foreign-ats-")));
+});
+
+test("Slice 8: /api/jobs matchesExperienceLevel and queryPublicJobs have bilingual EN/ES and unlisted-experience parity with /dashboard", async () => {
+  const { matchesExperienceLevel } = await import("../src/lib/public-jobs");
+  const store = createInMemorySupabaseStore();
+  const service = store.asServiceRole();
+
+  await service.from("job_postings").insert([
+    {
+      id: "api-unlisted",
+      source: "greenhouse:kavak",
+      source_url: "https://boards.greenhouse.io/kavak/jobs/api-unlisted",
+      title: "Analista de Datos",
+      company: "Kavak",
+      location: "Mexico City, CDMX, Mexico",
+      country_code: "MX",
+      sector: "data",
+      hub: "cdmx",
+      workplace_type: "hybrid",
+      experience_years: null,
+      raw_text: "<p>Empresa con 20 años en México. SQL y Power BI.</p>",
+      status: "active",
+      posted_at: "2026-11-30T12:00:00.000Z",
+    },
+    {
+      id: "api-es-entry-sin-exp",
+      source: "greenhouse:clip",
+      source_url: "https://boards.greenhouse.io/clip/jobs/api-es-entry",
+      title: "Analista de Datos",
+      company: "Clip",
+      location: "Mexico City, CDMX, Mexico",
+      country_code: "MX",
+      sector: "data",
+      hub: "cdmx",
+      workplace_type: "hybrid",
+      experience_years: null,
+      raw_text: "<p>Vacante para recién egresado, sin experiencia previa.</p>",
+      status: "active",
+      posted_at: "2026-11-29T12:00:00.000Z",
+    },
+    {
+      id: "api-es-junior-1-2",
+      source: "lever:bitso",
+      source_url: "https://jobs.lever.co/bitso/api-es-junior",
+      title: "Analista de Negocios",
+      company: "Bitso",
+      location: "Mexico City, CDMX, Mexico",
+      country_code: "MX",
+      sector: "data",
+      hub: "cdmx",
+      workplace_type: "remote",
+      experience_years: null,
+      raw_text: "<p>Requisitos: 1-2 años de experiencia en SQL y Python.</p>",
+      status: "active",
+      posted_at: "2026-11-28T12:00:00.000Z",
+    },
+    {
+      id: "api-es-gerente",
+      source: "ashby:nu",
+      source_url: "https://jobs.ashbyhq.com/nu/api-es-gerente",
+      title: "Gerente de Analítica de Datos",
+      company: "Nu Mexico",
+      location: "Mexico City, CDMX, Mexico",
+      country_code: "MX",
+      sector: "data",
+      hub: "cdmx",
+      workplace_type: "hybrid",
+      experience_years: null,
+      raw_text: "<p>Liderar equipo de ciencia de datos en CDMX.</p>",
+      status: "active",
+      posted_at: "2026-11-27T12:00:00.000Z",
+    },
+  ]);
+
+  // Direct helper parity checks for Spanish phrases & unlisted semantics
+  assert.equal(
+    matchesExperienceLevel(
+      {
+        title: "Analista de Datos",
+        experience_years: null,
+        raw_text: "Recién egresado, sin experiencia previa.",
+      },
+      "entry",
+      { includeUnlistedExperience: false }
+    ),
+    true
+  );
+  assert.equal(
+    matchesExperienceLevel(
+      {
+        title: "Gerente de Analítica",
+        experience_years: null,
+        raw_text: "Dirigir equipo de BI.",
+      },
+      "lead",
+      { includeUnlistedExperience: false }
+    ),
+    true
+  );
+  assert.equal(
+    matchesExperienceLevel(
+      {
+        title: "Gerente de Analítica",
+        experience_years: null,
+        raw_text: "Dirigir equipo de BI.",
+      },
+      "entry"
+    ),
+    false
+  );
+
+  const anon = store.asAnon();
+
+  // Entry: explicit Spanish "sin experiencia" / "recién egresado" ranked FIRST, unlisted BELOW, junior/gerente HIDDEN
+  const entryRes = await queryPublicJobs({ level: "entry" }, anon);
+  assert.deepEqual(
+    entryRes.jobs.map((j) => j.id),
+    ["api-es-entry-sin-exp", "api-unlisted"]
+  );
+
+  // Strict entry (includeUnlistedExperience: false): ONLY explicit entry match
+  const entryStrict = await queryPublicJobs(
+    { level: "entry", includeUnlistedExperience: false },
+    anon
+  );
+  assert.deepEqual(
+    entryStrict.jobs.map((j) => j.id),
+    ["api-es-entry-sin-exp"]
+  );
+
+  // Junior: Spanish "1-2 años" ranked FIRST, unlisted BELOW
+  const juniorRes = await queryPublicJobs({ level: "junior" }, anon);
+  assert.deepEqual(
+    juniorRes.jobs.map((j) => j.id),
+    ["api-es-junior-1-2", "api-unlisted"]
+  );
+
+  // Lead: Spanish "Gerente" ranked FIRST, unlisted BELOW
+  const leadRes = await queryPublicJobs({ level: "lead" }, anon);
+  assert.deepEqual(
+    leadRes.jobs.map((j) => j.id),
+    ["api-es-gerente", "api-unlisted"]
+  );
+});
