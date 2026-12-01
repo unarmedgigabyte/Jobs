@@ -46,28 +46,56 @@ const SENIORITY_LEVELS: Record<string, number> = {
   internship: 1,
   trainee: 1,
   becario: 1,
+  becaria: 1,
   practicante: 1,
+  pasante: 1,
+  egresado: 1,
+  egresada: 1,
   junior: 2,
   jr: 2,
   entry: 2,
   associate: 2,
+  auxiliar: 2,
+  asistente: 2,
   analyst: 3,
+  analista: 3,
   developer: 3,
+  desarrollador: 3,
+  desarrolladora: 3,
+  programador: 3,
+  programadora: 3,
   engineer: 3,
+  ingeniero: 3,
+  ingeniera: 3,
   scientist: 3,
+  cientifico: 3,
+  cientifica: 3,
   specialist: 3,
+  especialista: 3,
   consultant: 3,
+  consultor: 3,
+  consultora: 3,
   mid: 3,
+  intermedio: 3,
+  semisenior: 3,
   ssr: 3,
   senior: 4,
   sr: 4,
   lead: 5,
+  lider: 5,
   principal: 5,
   staff: 5,
   architect: 5,
+  arquitecto: 5,
+  arquitecta: 5,
   manager: 6,
   gerente: 6,
+  subgerente: 6,
+  coordinador: 6,
+  coordinadora: 6,
+  jefe: 6,
   director: 7,
+  directora: 7,
   head: 7,
   vp: 8,
   chief: 8,
@@ -85,20 +113,139 @@ const TITLE_STOP_WORDS = new Set([
   "team",
   "role",
   "position",
+  "de",
   "del",
+  "en",
+  "el",
+  "la",
   "los",
   "las",
   "para",
   "con",
+  "sin",
   "por",
   "una",
   "uno",
+  "al",
+  "y",
+  "o",
   "remote",
+  "remoto",
   "hybrid",
+  "hibrido",
   "onsite",
+  "presencial",
   "mexico",
   "latam",
 ]);
+
+/** Bidirectional EN <-> ES role title token equivalents (diacritic-folded). */
+const BILINGUAL_TITLE_SYNONYMS: Record<string, readonly string[]> = {
+  datos: ["data"],
+  data: ["datos"],
+  analista: ["analyst"],
+  analyst: ["analista"],
+  analitica: ["analytics"],
+  analytics: ["analitica"],
+  ingeniero: ["engineer", "developer"],
+  ingeniera: ["engineer", "developer"],
+  ingenieria: ["engineering"],
+  engineer: ["ingeniero", "ingeniera", "desarrollador"],
+  engineering: ["ingenieria"],
+  desarrollador: ["developer", "engineer"],
+  desarrolladora: ["developer", "engineer"],
+  programador: ["developer", "engineer"],
+  programadora: ["developer", "engineer"],
+  developer: ["desarrollador", "desarrolladora", "programador"],
+  cientifico: ["scientist"],
+  cientifica: ["scientist"],
+  ciencia: ["science"],
+  scientist: ["cientifico", "cientifica"],
+  science: ["ciencia"],
+  arquitecto: ["architect"],
+  arquitecta: ["architect"],
+  architect: ["arquitecto", "arquitecta"],
+  gerente: ["manager"],
+  jefe: ["manager", "lead"],
+  manager: ["gerente", "jefe"],
+  lider: ["lead"],
+  lead: ["lider"],
+  negocios: ["business"],
+  negocio: ["business"],
+  business: ["negocios", "negocio"],
+  inteligencia: ["intelligence"],
+  intelligence: ["inteligencia"],
+  producto: ["product"],
+  product: ["producto"],
+  sistemas: ["systems"],
+  systems: ["sistemas"],
+  nube: ["cloud"],
+  cloud: ["nube"],
+  seguridad: ["security"],
+  ciberseguridad: ["security", "cybersecurity"],
+  security: ["seguridad", "ciberseguridad"],
+  movil: ["mobile"],
+  mobile: ["movil"],
+  calidad: ["quality", "qa"],
+  quality: ["calidad"],
+  becario: ["intern", "internship", "trainee"],
+  becaria: ["intern", "internship", "trainee"],
+  practicante: ["intern", "internship", "trainee"],
+  pasante: ["intern", "internship", "trainee"],
+  intern: ["becario", "becaria", "practicante", "pasante"],
+  especialista: ["specialist"],
+  specialist: ["especialista"],
+  consultor: ["consultant"],
+  consultora: ["consultant"],
+  consultant: ["consultor", "consultora"],
+  financiero: ["financial", "finance"],
+  financiera: ["financial", "finance"],
+  financial: ["financiero", "financiera"],
+  cuantitativo: ["quantitative"],
+  cuantitativa: ["quantitative"],
+  quantitative: ["cuantitativo", "cuantitativa"],
+  estadistica: ["statistics"],
+  statistics: ["estadistica"],
+  reportes: ["reporting"],
+  reporteria: ["reporting"],
+  reporting: ["reportes", "reporteria"],
+  visualizacion: ["visualization"],
+  visualization: ["visualizacion"],
+  automatizacion: ["automation"],
+  automation: ["automatizacion"],
+  pruebas: ["testing", "qa"],
+  testing: ["pruebas"],
+  operaciones: ["operations"],
+  operations: ["operaciones"],
+  proyectos: ["project", "projects"],
+  project: ["proyectos", "proyecto"],
+};
+
+/** Spanish aliases mapped to canonical English skill / standard display labels. */
+const BILINGUAL_SKILL_ALIASES: Record<string, readonly string[]> = {
+  "Data Warehouse": ["almacen de datos", "bodega de datos"],
+  "Data Modeling": ["modelado de datos"],
+  "Machine Learning": ["aprendizaje automatico"],
+  Statistics: ["estadistica", "estadistico"],
+  "A/B Testing": ["pruebas a/b"],
+  "REST API": ["api rest", "apis rest"],
+  Microservices: ["microservicios"],
+  "System Design": ["diseno de sistemas"],
+  "Data Governance": ["gobierno de datos", "gobernanza de datos"],
+  Agile: ["metodologias agiles", "agil"],
+};
+
+const BILINGUAL_DEGREE_GROUPS: readonly (readonly string[])[] = [
+  ["data science", "ciencia de datos", "analytics", "analitica", "business intelligence", "inteligencia de negocios"],
+  ["statistics", "estadistica", "mathematics", "applied mathematics", "matematicas", "actuarial", "actuaria"],
+  ["computer science", "ciencias de la computacion", "software engineering", "ingenieria de software", "information systems", "sistemas computacionales", "computer engineering", "ingenieria en sistemas"],
+  ["economics", "economia", "finance", "finanzas"],
+  ["physics", "fisica"],
+  ["aerospace", "aeronautical"],
+  ["mechanical", "mechatronics", "industrial", "manufacturing"],
+  ["electrical", "electronics"],
+  ["materials", "metallurgical"],
+];
 
 const SHORT_TITLE_TOKENS = new Set([
   "bi",
@@ -329,47 +476,6 @@ const CERTIFICATIONS = [
   "Lean Silver",
 ];
 
-const DEGREE_FIELDS = [
-  // Data, Analytics & Tech fields (English + Spanish)
-  "data science",
-  "ciencia de datos",
-  "analytics",
-  "analitica",
-  "statistics",
-  "estadistica",
-  "mathematics",
-  "applied mathematics",
-  "matematicas",
-  "actuarial",
-  "actuaria",
-  "computer science",
-  "ciencias de la computacion",
-  "software engineering",
-  "ingenieria de software",
-  "information systems",
-  "sistemas computacionales",
-  "computer engineering",
-  "economics",
-  "economia",
-  "finance",
-  "finanzas",
-  "business intelligence",
-  "physics",
-  "fisica",
-
-  // Engineering & Dormant Sector fields
-  "aerospace",
-  "aeronautical",
-  "mechanical",
-  "mechatronics",
-  "industrial",
-  "manufacturing",
-  "electrical",
-  "electronics",
-  "materials",
-  "metallurgical",
-];
-
 const DEGREE_LEVEL_PATTERNS = [
   /\b(b\.?s\.?c?|b\.?a\.?|b\.?eng\.?|bachelor'?s?|licenciatura|ingenier[ií]a)\b/i,
   /\b(m\.?s\.?c?|m\.?a\.?|mba|master'?s?|maestr[ií]a)\b/i,
@@ -431,11 +537,17 @@ const EXPLICIT_JUNIOR_OR_INTERN_PATTERNS = [
   "internship",
   "trainee",
   "becario",
+  "becaria",
   "practicante",
+  "pasante",
+  "egresado",
+  "egresada",
   "junior",
   "jr",
   "entry",
   "associate",
+  "auxiliar",
+  "asistente",
 ].map((key) => ({
   level: SENIORITY_LEVELS[key],
   label: key.charAt(0).toUpperCase() + key.slice(1),
@@ -770,6 +882,13 @@ export function evaluateCandidateJobEligibility(
   };
 }
 
+function matcherHasSkillOrAlias(matcher: SkillTextMatcher, skill: string): boolean {
+  if (matcher.has(skill)) return true;
+  const aliases = BILINGUAL_SKILL_ALIASES[skill];
+  if (!aliases) return false;
+  return aliases.some((alias) => matcher.has(alias));
+}
+
 function candidateHasSkill(
   skill: string,
   resumeMatcher: SkillTextMatcher,
@@ -778,8 +897,8 @@ function candidateHasSkill(
 ): boolean {
   const lower = skill.trim().toLowerCase();
   if (parsedSkillsSet.has(lower)) return true;
-  if (parsedSkillsMatcher.has(skill)) return true;
-  return resumeMatcher.has(skill);
+  if (matcherHasSkillOrAlias(parsedSkillsMatcher, skill)) return true;
+  return matcherHasSkillOrAlias(resumeMatcher, skill);
 }
 
 /**
@@ -841,7 +960,11 @@ export function computeMultidimensionalMatchScore(
   const titleSearchMatcher = createSkillMatcher(
     `${targetRole}\n${resumeContent.slice(0, 1200)}`
   );
-  const matchedTitleWords = titleWords.filter((w) => titleSearchMatcher.has(w));
+  const matchedTitleWords = titleWords.filter((w) => {
+    if (titleSearchMatcher.has(w)) return true;
+    const synonyms = BILINGUAL_TITLE_SYNONYMS[w];
+    return synonyms ? synonyms.some((syn) => titleSearchMatcher.has(syn)) : false;
+  });
   const wordOverlapRatio =
     titleWords.length > 0 ? matchedTitleWords.length / titleWords.length : 0.7;
 
@@ -873,7 +996,7 @@ export function computeMultidimensionalMatchScore(
   }
 
   for (const catalogSkill of TECHNICAL_SKILLS_CATALOG) {
-    if (jobMatcher.has(catalogSkill)) {
+    if (matcherHasSkillOrAlias(jobMatcher, catalogSkill)) {
       const key = catalogSkill.toLowerCase();
       if (!requiredSkillMap.has(key)) {
         requiredSkillMap.set(key, catalogSkill);
@@ -894,7 +1017,7 @@ export function computeMultidimensionalMatchScore(
   const coveredStandards: string[] = [];
   let requestedStandardsCount = 0;
   for (const std of DOMAIN_STANDARDS) {
-    if (jobMatcher.has(std)) {
+    if (matcherHasSkillOrAlias(jobMatcher, std)) {
       requestedStandardsCount += 1;
       if (candidateHasSkill(std, resumeMatcher, parsedSkillsSet, parsedSkillsMatcher)) {
         coveredStandards.push(std.toUpperCase());
@@ -981,12 +1104,13 @@ export function computeMultidimensionalMatchScore(
 
   let hasAlignedDegreeField = false;
   let hasAnyDegreeFieldInResume = false;
-  for (const field of DEGREE_FIELDS) {
-    const inResume = resumeMatcher.has(field);
+  for (const group of BILINGUAL_DEGREE_GROUPS) {
+    const inResume = group.some((field) => resumeMatcher.has(field));
     if (inResume) {
       hasAnyDegreeFieldInResume = true;
-      if (jobMatcher.has(field)) {
+      if (group.some((field) => jobMatcher.has(field))) {
         hasAlignedDegreeField = true;
+        break;
       }
     }
   }

@@ -14,11 +14,11 @@ export default async function DashboardPage({
     jobId?: string;
   }>;
 }) {
-  const [params, dashboardData] = await Promise.all([
-    searchParams,
-    loadDashboardData(),
-  ]);
+  const params = await searchParams;
   const initialFilters = parseDashboardSearchParams(params);
+  const dashboardData = await loadDashboardData(undefined, {
+    location: initialFilters.location,
+  });
   const { jobs, fullName, profiles, activeProfileId, candidate, isGuest } =
     dashboardData;
 

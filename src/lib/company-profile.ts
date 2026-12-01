@@ -1,4 +1,5 @@
 import { classifyApplyUrl } from "@/lib/discovery/source-classification";
+import { resolveCompanyDomain } from "@/lib/company-logo";
 import { getSectorById, normalizeSectorId } from "@/lib/sectors";
 import {
   getEmploymentTypeLabel,
@@ -216,7 +217,8 @@ export function buildDeterministicCompanyProfile(
     }
   }
 
-  const fallbackDomain = inferDomainFromCompanyName(cleanName);
+  const verifiedDomain = resolveCompanyDomain(cleanName);
+  const fallbackDomain = verifiedDomain ?? inferDomainFromCompanyName(cleanName);
   const websiteUrl =
     corporateWebsiteUrl ?? (fallbackDomain ? `https://${fallbackDomain}` : null);
 

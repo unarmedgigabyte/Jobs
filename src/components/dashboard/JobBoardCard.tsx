@@ -8,7 +8,7 @@ import { FreshnessBadge } from "@/components/jobs/FreshnessBadge";
 import { getSectorById } from "@/lib/sectors";
 import {
   buildDescriptionSnippet,
-  formatRelativePostedDate,
+  formatJobPostedDate,
   getEmploymentTypeLabel,
   getWorkplaceTypeLabel,
 } from "@/lib/job-feed-format";
@@ -40,7 +40,10 @@ export function JobBoardCard({
   const itarCleared = job.multidimensionalScore?.itarCleared;
   const workplaceLabel = getWorkplaceTypeLabel(job.workplaceType, job.remote);
   const employmentLabel = getEmploymentTypeLabel(job);
-  const relativePosted = formatRelativePostedDate(job.postedAt);
+  const dateInfo = formatJobPostedDate({
+    postedAt: job.postedAt,
+    firstSeenAt: job.firstSeenAt,
+  });
 
   const snippetData = useMemo(
     () => buildDescriptionSnippet(job.description, compact ? 115 : 175),
@@ -81,7 +84,11 @@ export function JobBoardCard({
         />
       )}
 
-      <CompanyBadge company={job.company} size={compact ? "sm" : "md"} />
+      <CompanyBadge
+        company={job.company}
+        sourceUrl={job.url}
+        size={compact ? "sm" : "md"}
+      />
 
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -146,12 +153,25 @@ export function JobBoardCard({
               {sectorDisplayName}
             </span>
           )}
-          {typeof job.experienceYears === "number" && job.experienceYears > 0 && (
+          {typeof job.experienceYears === "number" && job.experienceYears > 0 ? (
             <span className="rounded-md bg-surface-raised px-2 py-0.5 font-medium text-slate">
               {job.experienceYears}+ yrs
             </span>
-          )}
-          <span className="ml-auto text-[11px] text-slate/85">{relativePosted}</span>
+          ) : job.experienceYears === 0 ? (
+            <span className="rounded-md bg-surface-raised px-2 py-0.5 font-medium text-slate">
+              Entry / 0 yrs
+            </span>
+          ) : job.experienceUnlisted ? (
+            <span className="rounded-md border border-dashed border-line bg-surface-raised/60 px-2 py-0.5 font-medium text-slate/85">
+              Experience unlisted
+            </span>
+          ) : null}
+          <span
+            className="ml-auto text-[11px] text-slate/85"
+            title={dateInfo.detailLabel}
+          >
+            {dateInfo.compactLabel}
+          </span>
         </div>
 
         {snippetData.snippet && (
