@@ -12,12 +12,22 @@ import {
   createEmptyStructuredResume,
   normalizeLanguageProficiencies,
   normalizeStructuredResume,
+  projectLanguagesForResume,
   type LanguageProficiencyEntry,
+  type StructuredCertificationEntry,
   type StructuredEducationEntry,
   type StructuredExperienceEntry,
   type StructuredProjectEntry,
   type StructuredResumeContent,
 } from "@/lib/structured-resume";
+import { DEGREE_OPTIONS, FIELD_OF_STUDY_OPTIONS } from "@/lib/structured-inputs";
+import type { LocationOption } from "@/lib/location-types";
+import { LocationSearchInput } from "@/components/geo";
+import {
+  BilingualCombobox,
+  LanguageProficiencyEditor,
+  MonthYearPicker,
+} from "@/components/forms";
 import { FIELD, LABEL } from "@/lib/field-styles";
 import { SubmitButton } from "@/components/ui/SubmitButton";
 import { CTA_FULL } from "@/lib/cta-styles";
@@ -34,13 +44,19 @@ function makeClientId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
-function hasAnyResumeContent(structured: StructuredResumeContent): boolean {
+function hasAnyResumeContent(
+  structured: StructuredResumeContent,
+  languageCount = 0
+): boolean {
   return (
     Boolean(structured.summary.trim()) ||
     structured.skills.length > 0 ||
     structured.experience.length > 0 ||
     structured.education.length > 0 ||
-    structured.projects.length > 0
+    structured.projects.length > 0 ||
+    (structured.certifications?.length ?? 0) > 0 ||
+    (structured.languages?.length ?? 0) > 0 ||
+    languageCount > 0
   );
 }
 
@@ -73,14 +89,17 @@ export function ResumeStepForm({
   const [parsing, setParsing] = useState(false);
   const [parseSuccess, setParseSuccess] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
-  const [showManualEditor, setShowManualEditor] = useState<boolean>(
-    hasAnyResumeContent(initialStructured)
-  );
-
-  const [structured, setStructured] = useState<StructuredResumeContent>(initialStructured);
   const [languageProficiencies, setLanguageProficiencies] = useState<LanguageProficiencyEntry[]>(
     () => normalizeLanguageProficiencies(initialDraft.languageProficiencies)
   );
+  const [showManualEditor, setShowManualEditor] = useState<boolean>(
+    hasAnyResumeContent(
+      initialStructured,
+      initialDraft.languageProficiencies?.length ?? 0
+    )
+  );
+
+  const [structured, setStructured] = useState<StructuredResumeContent>(initialStructured);
   const [skillDraft, setSkillDraft] = useState("");
   const [geoHints, setGeoHints] = useState({
     city: initialDraft.city ?? "",
@@ -386,8 +405,79 @@ export function ResumeStepForm({
     }));
   }
 
+  // --- Certification Handlers ---
+  const certifications = structured.certifications ?? [];
+
+  function addCertification() {
+    const entry: StructuredCertificationEntry = {
+      id: makeClientId("cert"),
+      name: "",
+      issuer: "",
+      issueDate: "",
+      expirationDate: "",
+      credentialId: "",
+      url: "",
+    };
+    setStructured((prev) => ({
+      ...prev,
+      certifications: [...(prev.certifications ?? []), entry],
+    }));
+  }
+
+  function updateCertification(
+    id: string,
+    patch: Partial<StructuredCertificationEntry>
+  ) {
+    setStructured((prev) => ({
+      ...prev,
+      certifications: (prev.certifications ?? []).map((entry) =>
+        entry.id === id ? { ...entry, ...patch } : entry
+      ),
+    }));
+  }
+
+  function removeCertification(id: string) {
+    setStructured((prev) => ({
+      ...prev,
+      certifications: (prev.certifications ?? []).filter((entry) => entry.id !== id),
+    }));
+  }
+
+  // --- Language Proficiency Handler ---
+  function handleLanguageProficienciesChange(next: LanguageProficiencyEntry[]) {
+    setLanguageProficiencies(next);
+    const projected = projectLanguagesForResume(next);
+    setStructured((prev) => ({
+      ...prev,
+      languages: projected.length > 0 ? projected : undefined,
+    }));
+  }
+
+  // --- Contact Location Autocomplete Handler ---
+  function handleContactLocationSelect(option: LocationOption) {
+    setStructured((prev) => ({
+      ...prev,
+      contact: { ...prev.contact, location: option.label },
+    }));
+    if (option.kind === "city") {
+      setGeoHints((prev) => ({
+        ...prev,
+        city: option.city,
+        region: option.region,
+        country: option.countryName,
+      }));
+    } else if (option.kind === "country") {
+      setGeoHints((prev) => ({
+        ...prev,
+        city: "",
+        region: "",
+        country: option.countryName,
+      }));
+    }
+  }
+
   const shouldRenderStructuredSections =
-    showManualEditor || hasAnyResumeContent(structured);
+    showManualEditor || hasAnyResumeContent(structured, languageProficiencies.length);
 
   const structuredPayloadJson = JSON.stringify(structured);
 
@@ -544,18 +634,21 @@ export function ResumeStepForm({
             />
           </div>
           <div>
-            <label className={LABEL}>Current location</label>
-            <input
+            <LocationSearchInput
+              id="onboarding-contact-location"
               name="location"
+              label="Current location"
               value={structured.contact.location}
-              onChange={(e) =>
+              onChange={(nextLoc) =>
                 setStructured((prev) => ({
                   ...prev,
-                  contact: { ...prev.contact, location: e.target.value },
+                  contact: { ...prev.contact, location: nextLoc },
                 }))
               }
-              placeholder="e.g. Mexico City, Mexico"
-              className={FIELD}
+              onSelect={handleContactLocationSelect}
+              includeWorldwide={false}
+              includeRemote={false}
+              placeholder="Search city or country (e.g. Mexico City, Monterrey)..."
             />
           </div>
         </div>
@@ -746,60 +839,49 @@ export function ResumeStepForm({
                         </div>
                       </div>
 
-                      <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
-                        <div>
-                          <label className={LABEL}>Location</label>
-                          <input
-                            type="text"
-                            value={entry.location}
-                            onChange={(e) =>
-                              updateExperience(entry.id, { location: e.target.value })
-                            }
-                            placeholder="Mexico City, MX"
-                            className={FIELD}
-                          />
-                        </div>
-                        <div>
-                          <label className={LABEL}>Start date</label>
-                          <input
-                            type="text"
+                      <div className="mt-3 space-y-3">
+                        <LocationSearchInput
+                          label="Location"
+                          value={entry.location}
+                          onChange={(nextLoc) =>
+                            updateExperience(entry.id, { location: nextLoc })
+                          }
+                          onSelect={(opt) =>
+                            updateExperience(entry.id, { location: opt.label })
+                          }
+                          includeWorldwide={false}
+                          includeRemote={true}
+                          placeholder="Search city, country, or Remote..."
+                        />
+
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          <MonthYearPicker
+                            label="Start date"
                             value={entry.startDate}
-                            onChange={(e) =>
-                              updateExperience(entry.id, { startDate: e.target.value })
+                            onChange={(nextDate) =>
+                              updateExperience(entry.id, { startDate: nextDate })
                             }
-                            placeholder="e.g. Jan 2022"
-                            className={FIELD}
                           />
-                        </div>
-                        <div>
-                          <label className={LABEL}>End date</label>
-                          <input
-                            type="text"
+                          <MonthYearPicker
+                            label="End date"
                             value={entry.current ? "Present" : entry.endDate}
-                            disabled={entry.current}
-                            onChange={(e) =>
-                              updateExperience(entry.id, { endDate: e.target.value })
+                            onChange={(nextDate) =>
+                              updateExperience(entry.id, {
+                                endDate: nextDate,
+                                current: nextDate.toLowerCase() === "present",
+                              })
                             }
-                            placeholder="e.g. Dec 2024"
-                            className={`${FIELD} disabled:bg-surface-raised/70 disabled:text-slate`}
+                            statusMode="present"
+                            isStatusActive={entry.current}
+                            onStatusToggle={(active) =>
+                              updateExperience(entry.id, {
+                                current: active,
+                                endDate: active ? "Present" : "",
+                              })
+                            }
                           />
                         </div>
                       </div>
-
-                      <label className="mt-2.5 inline-flex cursor-pointer items-center gap-2 text-xs text-slate">
-                        <input
-                          type="checkbox"
-                          checked={entry.current}
-                          onChange={(e) =>
-                            updateExperience(entry.id, {
-                              current: e.target.checked,
-                              endDate: e.target.checked ? "Present" : "",
-                            })
-                          }
-                          className="h-3.5 w-3.5 rounded accent-sky"
-                        />
-                        <span>I currently work in this role</span>
-                      </label>
 
                       {/* Bullets */}
                       <div className="mt-4 space-y-2">
@@ -928,68 +1010,53 @@ export function ResumeStepForm({
                           />
                         </div>
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                          <div>
-                            <label className={LABEL}>Degree</label>
-                            <input
-                              type="text"
-                              value={entry.degree}
-                              onChange={(e) =>
-                                updateEducation(entry.id, { degree: e.target.value })
-                              }
-                              placeholder="e.g. B.S., Licenciatura, M.Sc."
-                              className={FIELD}
-                            />
-                          </div>
-                          <div>
-                            <label className={LABEL}>Field of study</label>
-                            <input
-                              type="text"
-                              value={entry.field}
-                              onChange={(e) =>
-                                updateEducation(entry.id, { field: e.target.value })
-                              }
-                              placeholder="e.g. Computer Science"
-                              className={FIELD}
-                            />
-                          </div>
+                          <BilingualCombobox
+                            label="Degree"
+                            value={entry.degree}
+                            onChange={(nextDegree) =>
+                              updateEducation(entry.id, { degree: nextDegree })
+                            }
+                            options={DEGREE_OPTIONS}
+                            placeholder="Search B.S., Licenciatura, Ingeniería, M.S...."
+                          />
+                          <BilingualCombobox
+                            label="Field of study"
+                            value={entry.field}
+                            onChange={(nextField) =>
+                              updateEducation(entry.id, { field: nextField })
+                            }
+                            options={FIELD_OF_STUDY_OPTIONS}
+                            placeholder="Search Computer Science, Ciencia de Datos..."
+                          />
                         </div>
-                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                          <div>
-                            <label className={LABEL}>Start date</label>
-                            <input
-                              type="text"
-                              value={entry.startDate}
-                              onChange={(e) =>
-                                updateEducation(entry.id, { startDate: e.target.value })
-                              }
-                              placeholder="e.g. 2016"
-                              className={FIELD}
-                            />
-                          </div>
-                          <div>
-                            <label className={LABEL}>End date</label>
-                            <input
-                              type="text"
-                              value={entry.endDate}
-                              onChange={(e) =>
-                                updateEducation(entry.id, { endDate: e.target.value })
-                              }
-                              placeholder="e.g. 2020"
-                              className={FIELD}
-                            />
-                          </div>
-                          <div>
-                            <label className={LABEL}>GPA (optional)</label>
-                            <input
-                              type="text"
-                              value={entry.gpa ?? ""}
-                              onChange={(e) =>
-                                updateEducation(entry.id, { gpa: e.target.value })
-                              }
-                              placeholder="e.g. 9.4/10"
-                              className={FIELD}
-                            />
-                          </div>
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          <MonthYearPicker
+                            label="Start date"
+                            value={entry.startDate}
+                            onChange={(nextDate) =>
+                              updateEducation(entry.id, { startDate: nextDate })
+                            }
+                          />
+                          <MonthYearPicker
+                            label="End date"
+                            value={entry.endDate}
+                            onChange={(nextDate) =>
+                              updateEducation(entry.id, { endDate: nextDate })
+                            }
+                            statusMode="expected"
+                          />
+                        </div>
+                        <div>
+                          <label className={LABEL}>GPA (optional)</label>
+                          <input
+                            type="text"
+                            value={entry.gpa ?? ""}
+                            onChange={(e) =>
+                              updateEducation(entry.id, { gpa: e.target.value })
+                            }
+                            placeholder="e.g. 9.4/10"
+                            className={FIELD}
+                          />
                         </div>
                       </div>
                     </div>
@@ -1084,43 +1151,34 @@ export function ResumeStepForm({
                         </div>
                       </div>
 
-                      <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
-                        <div>
-                          <label className={LABEL}>Start date</label>
-                          <input
-                            type="text"
-                            value={entry.startDate ?? ""}
-                            onChange={(e) =>
-                              updateProject(entry.id, { startDate: e.target.value })
-                            }
-                            placeholder="e.g. 2023"
-                            className={FIELD}
-                          />
-                        </div>
-                        <div>
-                          <label className={LABEL}>End date</label>
-                          <input
-                            type="text"
-                            value={entry.endDate ?? ""}
-                            onChange={(e) =>
-                              updateProject(entry.id, { endDate: e.target.value })
-                            }
-                            placeholder="e.g. 2024"
-                            className={FIELD}
-                          />
-                        </div>
-                        <div>
-                          <label className={LABEL}>URL (optional)</label>
-                          <input
-                            type="text"
-                            value={entry.url ?? ""}
-                            onChange={(e) =>
-                              updateProject(entry.id, { url: e.target.value })
-                            }
-                            placeholder="https://github.com/..."
-                            className={FIELD}
-                          />
-                        </div>
+                      <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <MonthYearPicker
+                          label="Start date"
+                          value={entry.startDate ?? ""}
+                          onChange={(nextDate) =>
+                            updateProject(entry.id, { startDate: nextDate })
+                          }
+                        />
+                        <MonthYearPicker
+                          label="End date"
+                          value={entry.endDate ?? ""}
+                          onChange={(nextDate) =>
+                            updateProject(entry.id, { endDate: nextDate })
+                          }
+                          statusMode="present"
+                        />
+                      </div>
+                      <div className="mt-3">
+                        <label className={LABEL}>URL (optional)</label>
+                        <input
+                          type="text"
+                          value={entry.url ?? ""}
+                          onChange={(e) =>
+                            updateProject(entry.id, { url: e.target.value })
+                          }
+                          placeholder="https://github.com/..."
+                          className={FIELD}
+                        />
                       </div>
 
                       <div className="mt-4 space-y-2">
@@ -1173,6 +1231,155 @@ export function ResumeStepForm({
                   ))}
                 </div>
               )}
+            </section>
+
+            {/* 6. Certifications Cards */}
+            <section className="rounded-2xl border border-line bg-surface-raised/35 p-5">
+              <div className="mb-4 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <h2 className="text-sm font-semibold text-ink">Certifications</h2>
+                  <span className="rounded-full bg-sky-soft px-2 py-0.5 text-[11px] font-semibold text-sky-deep">
+                    {certifications.length}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={addCertification}
+                  className="inline-flex items-center gap-1 rounded-full border border-sky-deep/25 bg-white px-3 py-1.5 text-xs font-semibold text-sky-deep shadow-2xs transition-colors hover:bg-sky-soft/60"
+                >
+                  <svg viewBox="0 0 14 14" fill="none" className="h-3.5 w-3.5" aria-hidden="true">
+                    <path
+                      d="M7 2.5v9M2.5 7h9"
+                      stroke="currentColor"
+                      strokeWidth="1.6"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                  <span>Add certification</span>
+                </button>
+              </div>
+
+              {certifications.length === 0 ? (
+                <p className="rounded-xl border border-dashed border-line bg-white/80 px-4 py-4 text-center text-xs text-slate">
+                  Optional — add licenses or certifications (AWS, Power BI, dbt, Scrum) to boost your Match Score.
+                </p>
+              ) : (
+                <div className="space-y-4">
+                  {certifications.map((entry, idx) => (
+                    <div
+                      key={entry.id}
+                      className="rounded-2xl border border-line bg-white p-4 shadow-2xs"
+                    >
+                      <div className="mb-3 flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold uppercase tracking-wide text-slate">
+                          Certification #{idx + 1}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => removeCertification(entry.id)}
+                          className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-rose-600 transition-colors hover:bg-rose-50"
+                        >
+                          <svg viewBox="0 0 14 14" fill="none" className="h-3.5 w-3.5" aria-hidden="true">
+                            <path
+                              d="M2.5 4h9M5.5 4V2.8c0-.44.36-.8.8-.8h1.4c.44 0 .8.36.8.8V4m1.5 0-.5 7.2a1 1 0 0 1-1 .8h-3a1 1 0 0 1-1-.8L4 4"
+                              stroke="currentColor"
+                              strokeWidth="1.3"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                          <span>Remove</span>
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div>
+                          <label className={LABEL}>Certification name</label>
+                          <input
+                            type="text"
+                            value={entry.name}
+                            onChange={(e) =>
+                              updateCertification(entry.id, { name: e.target.value })
+                            }
+                            placeholder="e.g. Microsoft Certified: Power BI Data Analyst"
+                            className={FIELD}
+                          />
+                        </div>
+                        <div>
+                          <label className={LABEL}>Issuing organization</label>
+                          <input
+                            type="text"
+                            value={entry.issuer}
+                            onChange={(e) =>
+                              updateCertification(entry.id, { issuer: e.target.value })
+                            }
+                            placeholder="e.g. Microsoft, AWS, Google"
+                            className={FIELD}
+                          />
+                        </div>
+                        <MonthYearPicker
+                          label="Issue date"
+                          value={entry.issueDate ?? ""}
+                          onChange={(nextDate) =>
+                            updateCertification(entry.id, { issueDate: nextDate })
+                          }
+                        />
+                        <MonthYearPicker
+                          label="Expiration / Expected"
+                          value={entry.expirationDate ?? ""}
+                          onChange={(nextDate) =>
+                            updateCertification(entry.id, { expirationDate: nextDate })
+                          }
+                          statusMode="expected"
+                        />
+                        <div>
+                          <label className={LABEL}>Credential ID (optional)</label>
+                          <input
+                            type="text"
+                            value={entry.credentialId ?? ""}
+                            onChange={(e) =>
+                              updateCertification(entry.id, { credentialId: e.target.value })
+                            }
+                            placeholder="e.g. PL300-7712"
+                            className={FIELD}
+                          />
+                        </div>
+                        <div>
+                          <label className={LABEL}>Credential URL (optional)</label>
+                          <input
+                            type="text"
+                            value={entry.url ?? ""}
+                            onChange={(e) =>
+                              updateCertification(entry.id, { url: e.target.value })
+                            }
+                            placeholder="https://..."
+                            className={FIELD}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* 7. Language Proficiency (4-Dimension CEFR) */}
+            <section className="rounded-2xl border border-line bg-surface-raised/35 p-5">
+              <div className="mb-3">
+                <div className="flex items-center gap-2">
+                  <h2 className="text-sm font-semibold text-ink">Language Proficiency (CEFR)</h2>
+                  <span className="rounded-full bg-sky-soft px-2 py-0.5 text-[11px] font-semibold text-sky-deep">
+                    {languageProficiencies.length}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-xs text-slate">
+                  Selecting a General level auto-fills Reading, Speaking, and Writing; adjust any individual skill below if needed.
+                </p>
+              </div>
+              <LanguageProficiencyEditor
+                value={languageProficiencies}
+                onChange={handleLanguageProficienciesChange}
+              />
             </section>
           </div>
         )}

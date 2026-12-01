@@ -6,10 +6,16 @@ import {
   buildDiffHighlightSet,
   isResumeLineHighlighted,
 } from "@/lib/cv-diff-highlight";
+import {
+  formatResumeLanguagesSummary,
+  type ResumeLanguageEntry,
+} from "@/lib/structured-resume";
+import { shouldShowProjectedLanguagesFooter } from "@/lib/structured-inputs";
 
 interface PaperResumeCanvasProps {
   content: string;
   diffEntries?: CvDiffEntry[];
+  projectedLanguages?: readonly ResumeLanguageEntry[];
   onChange: (content: string) => void;
 }
 
@@ -18,11 +24,20 @@ const EMPTY_DIFF_ENTRIES: CvDiffEntry[] = [];
 export const PaperResumeCanvas = memo(function PaperResumeCanvas({
   content,
   diffEntries = EMPTY_DIFF_ENTRIES,
+  projectedLanguages,
   onChange,
 }: PaperResumeCanvasProps) {
   const lines = useMemo(() => content.split("\n"), [content]);
 
   const changed = useMemo(() => buildDiffHighlightSet(diffEntries), [diffEntries]);
+  const showProjectedLanguages = useMemo(
+    () => shouldShowProjectedLanguagesFooter(content, projectedLanguages),
+    [content, projectedLanguages]
+  );
+  const projectedLanguagesSummary = useMemo(
+    () => (projectedLanguages ? formatResumeLanguagesSummary(projectedLanguages) : ""),
+    [projectedLanguages]
+  );
 
   const handleLineChange = useCallback(
     (index: number, newText: string, prefix = "") => {
@@ -183,6 +198,17 @@ export const PaperResumeCanvas = memo(function PaperResumeCanvas({
             </div>
           );
         })}
+
+        {showProjectedLanguages && projectedLanguagesSummary && (
+          <div className="mt-4 px-1">
+            <h2 className="mb-2 border-b border-sky-deep/30 pb-0.5 font-display text-sm font-bold uppercase tracking-wider text-sky-deep sm:text-base">
+              Languages
+            </h2>
+            <p className="py-0.5 text-xs leading-relaxed text-slate sm:text-sm">
+              {projectedLanguagesSummary}
+            </p>
+          </div>
+        )}
       </article>
     </div>
   );

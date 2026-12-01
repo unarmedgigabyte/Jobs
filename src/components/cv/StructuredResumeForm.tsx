@@ -1,19 +1,28 @@
 "use client";
 
 import { memo, useState, type KeyboardEvent } from "react";
+import Link from "next/link";
 import {
+  createEmptyCertificationEntry,
   createEmptyEducationEntry,
   createEmptyExperienceEntry,
   createEmptyProjectEntry,
 } from "@/lib/cv-workspace";
 import { parseSkillsInput } from "@/lib/onboarding";
-import type {
-  StructuredEducationEntry,
-  StructuredExperienceEntry,
-  StructuredProjectEntry,
-  StructuredResumeContact,
-  StructuredResumeContent,
+import {
+  formatResumeLanguageLine,
+  projectLanguagesForResume,
+  type LanguageProficiencyEntry,
+  type StructuredCertificationEntry,
+  type StructuredEducationEntry,
+  type StructuredExperienceEntry,
+  type StructuredProjectEntry,
+  type StructuredResumeContact,
+  type StructuredResumeContent,
 } from "@/lib/structured-resume";
+import { DEGREE_OPTIONS, FIELD_OF_STUDY_OPTIONS } from "@/lib/structured-inputs";
+import { LocationSearchInput } from "@/components/geo";
+import { BilingualCombobox, MonthYearPicker } from "@/components/forms";
 
 export type StructuredResumeSectionKey =
   | "contact"
@@ -21,13 +30,15 @@ export type StructuredResumeSectionKey =
   | "skills"
   | "experience"
   | "education"
-  | "projects";
+  | "projects"
+  | "certifications";
 
 export interface StructuredResumeFormProps {
   value: StructuredResumeContent;
   onChange: (next: StructuredResumeContent) => void;
   visibleSections?: StructuredResumeSectionKey[];
   compact?: boolean;
+  candidateLanguages?: readonly LanguageProficiencyEntry[];
 }
 
 const ALL_SECTIONS: StructuredResumeSectionKey[] = [
@@ -37,6 +48,7 @@ const ALL_SECTIONS: StructuredResumeSectionKey[] = [
   "experience",
   "education",
   "projects",
+  "certifications",
 ];
 
 const INPUT_CLASS =
@@ -48,6 +60,7 @@ export const StructuredResumeForm = memo(function StructuredResumeForm({
   onChange,
   visibleSections = ALL_SECTIONS,
   compact = false,
+  candidateLanguages,
 }: StructuredResumeFormProps) {
   const [skillDraft, setSkillDraft] = useState("");
   const [collapsedSections, setCollapsedSections] = useState<
@@ -222,6 +235,41 @@ export const StructuredResumeForm = memo(function StructuredResumeForm({
     updateProject(projIdx, { bullets: nextBullets.length > 0 ? nextBullets : [""] });
   };
 
+  // Certification helpers
+  const certifications = value.certifications ?? [];
+
+  const updateCertification = (
+    index: number,
+    patch: Partial<StructuredCertificationEntry>
+  ) => {
+    const next = certifications.map((entry, idx) =>
+      idx === index ? { ...entry, ...patch } : entry
+    );
+    onChange({ ...value, certifications: next });
+  };
+
+  const addCertification = () => {
+    onChange({
+      ...value,
+      certifications: [
+        ...certifications,
+        createEmptyCertificationEntry(certifications.length + 1),
+      ],
+    });
+  };
+
+  const removeCertification = (index: number) => {
+    onChange({
+      ...value,
+      certifications: certifications.filter((_, idx) => idx !== index),
+    });
+  };
+
+  const projectedLanguages =
+    candidateLanguages && candidateLanguages.length > 0
+      ? projectLanguagesForResume(candidateLanguages)
+      : projectLanguagesForResume(value.languages ?? []);
+
   const cardPadding = compact ? "p-4" : "p-5";
 
   return (
@@ -275,12 +323,14 @@ export const StructuredResumeForm = memo(function StructuredResumeForm({
               </div>
               <div>
                 <label className={LABEL_CLASS}>Location</label>
-                <input
-                  type="text"
+                <LocationSearchInput
                   value={value.contact.location}
-                  onChange={(e) => updateContact({ location: e.target.value })}
+                  onChange={(nextLoc) => updateContact({ location: nextLoc })}
+                  onSelect={(opt) => updateContact({ location: opt.label })}
+                  includeWorldwide={false}
+                  includeRemote={false}
+                  variant="compact"
                   placeholder="Mexico City, Mexico"
-                  className={INPUT_CLASS}
                 />
               </div>
               <div>
@@ -478,61 +528,50 @@ export const StructuredResumeForm = memo(function StructuredResumeForm({
                           className={INPUT_CLASS}
                         />
                       </div>
-                      <div>
+                      <div className="sm:col-span-2">
                         <label className={LABEL_CLASS}>Location</label>
-                        <input
-                          type="text"
+                        <LocationSearchInput
                           value={entry.location}
-                          onChange={(e) =>
-                            updateExperience(expIdx, { location: e.target.value })
+                          onChange={(nextLoc) =>
+                            updateExperience(expIdx, { location: nextLoc })
                           }
-                          placeholder="Mexico City, Mexico"
-                          className={INPUT_CLASS}
+                          onSelect={(opt) =>
+                            updateExperience(expIdx, { location: opt.label })
+                          }
+                          includeWorldwide={false}
+                          includeRemote={true}
+                          variant="compact"
+                          placeholder="Mexico City, Mexico or Remote"
                         />
                       </div>
-                      <div className="grid grid-cols-2 gap-2">
-                        <div>
-                          <label className={LABEL_CLASS}>Start date</label>
-                          <input
-                            type="text"
-                            value={entry.startDate}
-                            onChange={(e) =>
-                              updateExperience(expIdx, { startDate: e.target.value })
-                            }
-                            placeholder="Jan 2022"
-                            className={INPUT_CLASS}
-                          />
-                        </div>
-                        <div>
-                          <label className={LABEL_CLASS}>End date</label>
-                          <input
-                            type="text"
-                            value={entry.current ? "Present" : entry.endDate}
-                            disabled={entry.current}
-                            onChange={(e) =>
-                              updateExperience(expIdx, { endDate: e.target.value })
-                            }
-                            placeholder="Dec 2024"
-                            className={`${INPUT_CLASS} disabled:bg-surface-raised disabled:text-slate`}
-                          />
-                        </div>
-                      </div>
-                    </div>
-
-                    <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate">
-                      <input
-                        type="checkbox"
-                        checked={entry.current}
-                        onChange={(e) =>
+                      <MonthYearPicker
+                        label="Start date"
+                        value={entry.startDate}
+                        onChange={(nextDate) =>
+                          updateExperience(expIdx, { startDate: nextDate })
+                        }
+                        compact
+                      />
+                      <MonthYearPicker
+                        label="End date"
+                        value={entry.current ? "Present" : entry.endDate}
+                        onChange={(nextDate) =>
                           updateExperience(expIdx, {
-                            current: e.target.checked,
-                            endDate: e.target.checked ? "Present" : "",
+                            endDate: nextDate,
+                            current: nextDate.toLowerCase() === "present",
                           })
                         }
-                        className="rounded accent-sky-deep"
+                        statusMode="present"
+                        isStatusActive={entry.current}
+                        onStatusToggle={(active) =>
+                          updateExperience(expIdx, {
+                            current: active,
+                            endDate: active ? "Present" : "",
+                          })
+                        }
+                        compact
                       />
-                      <span>I currently work here</span>
-                    </label>
+                    </div>
 
                     <div className="space-y-2 pt-1">
                       <div className="flex items-center justify-between">
@@ -643,57 +682,44 @@ export const StructuredResumeForm = memo(function StructuredResumeForm({
                           className={INPUT_CLASS}
                         />
                       </div>
-                      <div>
-                        <label className={LABEL_CLASS}>Degree</label>
-                        <input
-                          type="text"
-                          value={entry.degree}
-                          onChange={(e) =>
-                            updateEducation(eduIdx, { degree: e.target.value })
-                          }
-                          placeholder="B.S. / Licenciatura"
-                          className={INPUT_CLASS}
-                        />
-                      </div>
-                      <div>
-                        <label className={LABEL_CLASS}>Field of study</label>
-                        <input
-                          type="text"
-                          value={entry.field}
-                          onChange={(e) =>
-                            updateEducation(eduIdx, { field: e.target.value })
-                          }
-                          placeholder="Data Science & Mathematics"
-                          className={INPUT_CLASS}
-                        />
-                      </div>
-                      <div className="grid grid-cols-2 gap-2">
-                        <div>
-                          <label className={LABEL_CLASS}>Start date</label>
-                          <input
-                            type="text"
-                            value={entry.startDate}
-                            onChange={(e) =>
-                              updateEducation(eduIdx, { startDate: e.target.value })
-                            }
-                            placeholder="2016"
-                            className={INPUT_CLASS}
-                          />
-                        </div>
-                        <div>
-                          <label className={LABEL_CLASS}>End date</label>
-                          <input
-                            type="text"
-                            value={entry.endDate}
-                            onChange={(e) =>
-                              updateEducation(eduIdx, { endDate: e.target.value })
-                            }
-                            placeholder="2020"
-                            className={INPUT_CLASS}
-                          />
-                        </div>
-                      </div>
-                      <div>
+                      <BilingualCombobox
+                        label="Degree"
+                        value={entry.degree}
+                        onChange={(nextDegree) =>
+                          updateEducation(eduIdx, { degree: nextDegree })
+                        }
+                        options={DEGREE_OPTIONS}
+                        placeholder="Search B.S., Licenciatura, Ingeniería, M.S...."
+                        compact
+                      />
+                      <BilingualCombobox
+                        label="Field of study"
+                        value={entry.field}
+                        onChange={(nextField) =>
+                          updateEducation(eduIdx, { field: nextField })
+                        }
+                        options={FIELD_OF_STUDY_OPTIONS}
+                        placeholder="Search Computer Science, Ciencia de Datos..."
+                        compact
+                      />
+                      <MonthYearPicker
+                        label="Start date"
+                        value={entry.startDate}
+                        onChange={(nextDate) =>
+                          updateEducation(eduIdx, { startDate: nextDate })
+                        }
+                        compact
+                      />
+                      <MonthYearPicker
+                        label="End date"
+                        value={entry.endDate}
+                        onChange={(nextDate) =>
+                          updateEducation(eduIdx, { endDate: nextDate })
+                        }
+                        statusMode="expected"
+                        compact
+                      />
+                      <div className="sm:col-span-2">
                         <label className={LABEL_CLASS}>GPA (optional)</label>
                         <input
                           type="text"
@@ -791,33 +817,24 @@ export const StructuredResumeForm = memo(function StructuredResumeForm({
                           className={INPUT_CLASS}
                         />
                       </div>
-                      <div className="grid grid-cols-2 gap-2">
-                        <div>
-                          <label className={LABEL_CLASS}>Start date</label>
-                          <input
-                            type="text"
-                            value={entry.startDate ?? ""}
-                            onChange={(e) =>
-                              updateProject(projIdx, { startDate: e.target.value })
-                            }
-                            placeholder="2024"
-                            className={INPUT_CLASS}
-                          />
-                        </div>
-                        <div>
-                          <label className={LABEL_CLASS}>End date</label>
-                          <input
-                            type="text"
-                            value={entry.endDate ?? ""}
-                            onChange={(e) =>
-                              updateProject(projIdx, { endDate: e.target.value })
-                            }
-                            placeholder="2025"
-                            className={INPUT_CLASS}
-                          />
-                        </div>
-                      </div>
-                      <div>
+                      <MonthYearPicker
+                        label="Start date"
+                        value={entry.startDate ?? ""}
+                        onChange={(nextDate) =>
+                          updateProject(projIdx, { startDate: nextDate })
+                        }
+                        compact
+                      />
+                      <MonthYearPicker
+                        label="End date"
+                        value={entry.endDate ?? ""}
+                        onChange={(nextDate) =>
+                          updateProject(projIdx, { endDate: nextDate })
+                        }
+                        statusMode="present"
+                        compact
+                      />
+                      <div className="sm:col-span-2">
                         <label className={LABEL_CLASS}>URL (optional)</label>
                         <input
                           type="text"
@@ -874,6 +891,170 @@ export const StructuredResumeForm = memo(function StructuredResumeForm({
           )}
         </section>
       )}
+
+      {/* 7. Certifications */}
+      {show("certifications") && (
+        <section className={`rounded-2xl border border-line bg-white shadow-sm ${cardPadding}`}>
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => toggleSection("certifications")}
+              className="flex flex-1 items-center justify-between text-left"
+            >
+              <div className="flex items-center gap-2">
+                <h3 className="text-sm font-semibold text-ink">Certifications</h3>
+                <span className="rounded-full bg-surface-raised px-2 py-0.5 text-[11px] font-semibold text-slate">
+                  {certifications.length}
+                </span>
+              </div>
+              <ChevronIcon rotated={!collapsedSections.certifications} />
+            </button>
+            <button
+              type="button"
+              onClick={addCertification}
+              className="rounded-full border border-sky-deep/30 bg-sky-soft/60 px-3 py-1 text-xs font-semibold text-sky-deep transition-colors hover:bg-sky-deep hover:text-white"
+            >
+              + Add Certification
+            </button>
+          </div>
+
+          {!collapsedSections.certifications && (
+            <div className="mt-4 space-y-4">
+              {certifications.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-line bg-surface-raised/40 p-4 text-center text-xs text-slate">
+                  No certifications added yet. Click <strong>+ Add Certification</strong> to highlight credentials that boost your Match Score.
+                </div>
+              ) : (
+                certifications.map((entry, certIdx) => (
+                  <div
+                    key={entry.id || `cert-${certIdx}`}
+                    className="space-y-3 rounded-xl border border-line bg-surface-raised/35 p-4"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-ink">
+                        Certification #{certIdx + 1}
+                        {entry.name ? ` · ${entry.name}` : ""}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => removeCertification(certIdx)}
+                        className="rounded-lg px-2 py-1 text-[11px] font-medium text-rose-600 transition-colors hover:bg-rose-50"
+                      >
+                        Remove
+                      </button>
+                    </div>
+
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className={LABEL_CLASS}>Certification name</label>
+                        <input
+                          type="text"
+                          value={entry.name}
+                          onChange={(e) =>
+                            updateCertification(certIdx, { name: e.target.value })
+                          }
+                          placeholder="AWS Certified Data Engineer – Associate"
+                          className={INPUT_CLASS}
+                        />
+                      </div>
+                      <div>
+                        <label className={LABEL_CLASS}>Issuing organization</label>
+                        <input
+                          type="text"
+                          value={entry.issuer}
+                          onChange={(e) =>
+                            updateCertification(certIdx, { issuer: e.target.value })
+                          }
+                          placeholder="Amazon Web Services"
+                          className={INPUT_CLASS}
+                        />
+                      </div>
+                      <MonthYearPicker
+                        label="Issue date"
+                        value={entry.issueDate ?? ""}
+                        onChange={(nextDate) =>
+                          updateCertification(certIdx, { issueDate: nextDate })
+                        }
+                        compact
+                      />
+                      <MonthYearPicker
+                        label="Expiration / Expected"
+                        value={entry.expirationDate ?? ""}
+                        onChange={(nextDate) =>
+                          updateCertification(certIdx, { expirationDate: nextDate })
+                        }
+                        statusMode="expected"
+                        compact
+                      />
+                      <div>
+                        <label className={LABEL_CLASS}>Credential ID (optional)</label>
+                        <input
+                          type="text"
+                          value={entry.credentialId ?? ""}
+                          onChange={(e) =>
+                            updateCertification(certIdx, { credentialId: e.target.value })
+                          }
+                          placeholder="PL300-7712"
+                          className={INPUT_CLASS}
+                        />
+                      </div>
+                      <div>
+                        <label className={LABEL_CLASS}>Credential URL (optional)</label>
+                        <input
+                          type="text"
+                          value={entry.url ?? ""}
+                          onChange={(e) =>
+                            updateCertification(certIdx, { url: e.target.value })
+                          }
+                          placeholder="https://learn.microsoft.com/..."
+                          className={INPUT_CLASS}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* 8. Concise Projected Languages Summary (4-dimension CEFR edited in Candidate Profile) */}
+      <section className={`rounded-2xl border border-line bg-white shadow-sm ${cardPadding}`}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-semibold text-ink">Languages (General Summary)</h3>
+            <p className="text-xs text-slate">
+              Projected as Language (General) on this Resume Profile and ATS Vector PDF.
+            </p>
+          </div>
+          <Link
+            href="/profile#language-proficiency"
+            className="rounded-full border border-sky-deep/30 bg-sky-soft/60 px-3 py-1 text-xs font-semibold text-sky-deep transition-colors hover:bg-sky-deep hover:text-white"
+          >
+            Edit CEFR levels in Profile →
+          </Link>
+        </div>
+
+        <div className="mt-3">
+          {projectedLanguages.length > 0 ? (
+            <div className="flex flex-wrap gap-1.5">
+              {projectedLanguages.map((lang) => (
+                <span
+                  key={lang.language}
+                  className="inline-flex items-center rounded-full border border-sky-deep/20 bg-sky-soft/60 px-2.5 py-1 text-xs font-medium text-ink"
+                >
+                  {formatResumeLanguageLine(lang)}
+                </span>
+              ))}
+            </div>
+          ) : (
+            <p className="text-xs text-slate">
+              No languages configured yet. Add languages with CEFR Reading, Speaking, Writing, and General levels in your Candidate Profile.
+            </p>
+          )}
+        </div>
+      </section>
     </div>
   );
 });

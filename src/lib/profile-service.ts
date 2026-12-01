@@ -76,6 +76,27 @@ function encryptOrNull(value: string): Json | null {
   return encryptField(trimmed) as unknown as Json;
 }
 
+export async function loadCandidateLanguages(
+  deps: ProfileServiceDeps = {}
+): Promise<LanguageProficiencyEntry[]> {
+  const supabase = await resolveSupabase(deps);
+  const {
+    data: { user },
+    error: authError,
+  } = await getRequestAuthUser(supabase);
+
+  if (authError || !user) return [];
+
+  const { data, error } = await supabase
+    .from("profiles")
+    .select("languages_json")
+    .eq("user_id", user.id)
+    .maybeSingle();
+
+  if (error || !data) return [];
+  return normalizeLanguageProficiencies(data.languages_json);
+}
+
 export async function loadCandidateProfileAndEeo(
   deps: ProfileServiceDeps = {}
 ): Promise<CandidateProfileAndEeoView | null> {

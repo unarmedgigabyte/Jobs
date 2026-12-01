@@ -235,7 +235,8 @@ const MONTH_NAMES_ALT = [
 const PRESENT_ALT = "present|presente|current|now|actual|actualidad|hoy|ongoing";
 
 const DATE_TOKEN = `(?:(?:${MONTH_NAMES_ALT})\\.?\\s+(?:19|20)\\d{2}|(?:0?[1-9]|1[0-2])\\/(?:19|20)\\d{2}|(?:19|20)\\d{2}-(?:0?[1-9]|1[0-2])|(?:19|20)\\d{2})`;
-const END_DATE_TOKEN = `(?:${DATE_TOKEN}|${PRESENT_ALT})`;
+const EXPECTED_DATE_TOKEN = `(?:(?:expected|esperad[oa])(?:\\s+${DATE_TOKEN})?)`;
+const END_DATE_TOKEN = `(?:${EXPECTED_DATE_TOKEN}|${DATE_TOKEN}|${PRESENT_ALT})`;
 
 const DATE_RANGE_RE = new RegExp(
   `(?<![a-z0-9:])(${DATE_TOKEN})\\s*(?:[-–—]|\\b(?:to|a|al|hasta)\\b)\\s*(${END_DATE_TOKEN})(?![a-z0-9])`,
@@ -243,7 +244,7 @@ const DATE_RANGE_RE = new RegExp(
 );
 
 const SINGLE_DATE_RE = new RegExp(
-  `(?<![a-z0-9:])((?:${MONTH_NAMES_ALT})\\.?\\s+(?:19|20)\\d{2}|(?:0?[1-9]|1[0-2])\\/(?:19|20)\\d{2}|(?:19|20)\\d{2})(?![a-z0-9])`,
+  `(?<![a-z0-9:])(${EXPECTED_DATE_TOKEN}|(?:${MONTH_NAMES_ALT})\\.?\\s+(?:19|20)\\d{2}|(?:0?[1-9]|1[0-2])\\/(?:19|20)\\d{2}|(?:19|20)\\d{2})(?![a-z0-9])`,
   "i"
 );
 
