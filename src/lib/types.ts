@@ -68,6 +68,8 @@ export type JobPosting = {
   freshnessVerdict?: "fresh" | "stale" | "restamped" | "ghost";
   /** Required years of experience extracted from JD. */
   experienceYears?: number;
+  /** True when neither title seniority nor JD experience years state a tier. */
+  experienceUnlisted?: boolean;
   /** Dynamic 4-axis Score Breakdown computed against Active Resume. */
   multidimensionalScore?: MultidimensionalScoreBreakdown;
 };

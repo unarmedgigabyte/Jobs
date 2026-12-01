@@ -557,6 +557,45 @@ export class InMemoryQueryBuilder<
     return this;
   }
 
+  not(column: string, operator: string, value: unknown): this {
+    const op = operator.trim().toLowerCase();
+    switch (op) {
+      case "ilike":
+        this.filters.push((row) => !matchIlike(row[column], String(value)));
+        break;
+      case "eq":
+        this.filters.push((row) => row[column] !== value);
+        break;
+      case "neq":
+        this.filters.push((row) => row[column] === value);
+        break;
+      case "is":
+        this.filters.push((row) => row[column] !== value);
+        break;
+      case "in": {
+        const items = Array.isArray(value)
+          ? value
+          : String(value)
+              .trim()
+              .replace(/^\(/, "")
+              .replace(/\)$/, "")
+              .split(",")
+              .map((item) => coerceOrLiteral(item));
+        this.filters.push((row) => !items.includes(row[column]));
+        break;
+      }
+      case "lt":
+      case "lte":
+      case "gt":
+      case "gte":
+        this.filters.push((row) => !matchComparison(row[column], op, value));
+        break;
+      default:
+        break;
+    }
+    return this;
+  }
+
   or(filters: string): this {
     this.filters.push(buildOrPredicate(filters));
     return this;

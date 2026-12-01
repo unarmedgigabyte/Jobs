@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { cache } from "react";
 import { createServerClient } from "@supabase/ssr";
+import { createClient as createSupabaseJsClient } from "@supabase/supabase-js";
 import { cookies } from "next/headers";
 import type { Database } from "@/lib/db-types";
 import { getSupabaseEnv } from "@/lib/supabase/env";
@@ -65,6 +66,20 @@ const createRequestServerClient = cache(async () => {
 
 export async function createClient() {
   return createRequestServerClient();
+}
+
+/**
+ * Stateless, cookie-free anonymous Supabase client suitable for reading public
+ * non-personalized `job_postings` rows inside Next.js `unstable_cache()`.
+ */
+export function createPublicAnonClient() {
+  const { url, anonKey } = getSupabaseEnv();
+  return createSupabaseJsClient<Database>(url, anonKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+    },
+  });
 }
 
 const getCachedAuthResultForClient = cache(

@@ -12,7 +12,8 @@ import {
   type ScoringOptions,
 } from "@/lib/scoring";
 import {
-  matchesExperienceTier,
+  classifyJobExperience,
+  evaluateExperienceTierMatch,
   matchesLocationQuery,
   normalizeExperienceTier,
 } from "@/lib/landing-search";
@@ -59,6 +60,8 @@ export interface DashboardFilterOptions {
   company?: string;
   workplaceType?: WorkplaceTypeFilter;
   experienceLevel?: string;
+  /** When true (default), includes Experience-unlisted roles ranked strictly below explicit tier matches. */
+  includeUnlistedExperience?: boolean;
   employmentType?: EmploymentTypeFilter;
   filterItarOnly?: boolean;
   filterActiveOnly?: boolean;
@@ -203,12 +206,12 @@ const DATE_POSTED_WINDOW_MS: Record<Exclude<DatePostedFilter, "any">, number> = 
 };
 
 export function matchesDatePosted(
-  job: Pick<JobPosting, "postedAt">,
+  job: Pick<JobPosting, "postedAt" | "firstSeenAt">,
   datePosted: DatePostedFilter = "any",
   referenceDate: Date = new Date()
 ): boolean {
   if (!datePosted || datePosted === "any") return true;
-  const parsed = Date.parse(job.postedAt ?? "");
+  const parsed = Date.parse(job.postedAt ?? job.firstSeenAt ?? "");
   if (!Number.isFinite(parsed)) return false;
   const ageMs = referenceDate.getTime() - parsed;
   const maxAgeMs = DATE_POSTED_WINDOW_MS[datePosted];
@@ -331,6 +334,7 @@ export function filterAndScoreDashboardJobs(
   );
   const workplaceType = options.workplaceType ?? "all";
   const experienceTier = normalizeExperienceTier(options.experienceLevel);
+  const includeUnlistedExperience = options.includeUnlistedExperience ?? true;
   const employmentType = options.employmentType ?? "all";
   const filterItarOnly = Boolean(options.filterItarOnly);
   const filterActiveOnly = Boolean(options.filterActiveOnly);
@@ -352,9 +356,14 @@ export function filterAndScoreDashboardJobs(
     referenceDate: options.referenceDate,
   };
 
-  const results: JobPosting[] = [];
+  const rankedResults: Array<{
+    job: JobPosting;
+    experienceRank: number;
+    originalIndex: number;
+  }> = [];
 
-  for (const job of jobs) {
+  for (let originalIndex = 0; originalIndex < jobs.length; originalIndex++) {
+    const job = jobs[originalIndex];
     const canonicalHub = resolveJobHubId(job);
     const canonicalSector = normalizeSectorId(job.sector);
 
@@ -448,9 +457,22 @@ export function filterAndScoreDashboardJobs(
       }
     }
 
-    // 13. Experience tier filter (aligned with landing 5 tiers)
-    if (experienceTier && !matchesExperienceTier(job, experienceTier)) {
-      continue;
+    // 13. Bilingual Experience tier filter:
+    //     Strictly hides mismatched tiers, ranks explicit tier matches first (0),
+    //     and places "Experience unlisted" roles below explicit matches (1) when toggle is ON.
+    const experienceClassification = classifyJobExperience(job);
+    let experienceRank = 0;
+    if (experienceTier) {
+      const matchKind = evaluateExperienceTierMatch(job, experienceTier);
+      if (matchKind === "mismatch") {
+        continue;
+      }
+      if (matchKind === "unlisted") {
+        if (!includeUnlistedExperience) {
+          continue;
+        }
+        experienceRank = 1;
+      }
     }
 
     // 14. Compute dynamic 4-axis Match Score purely from Active Resume + Job Posting + Citizenship
@@ -460,31 +482,47 @@ export function filterAndScoreDashboardJobs(
         job,
         scoringOptions
       );
-      results.push({
-        ...job,
-        sector: canonicalSector ?? job.sector,
-        hub: canonicalHub,
-        cluster: canonicalHub,
-        matchScore: breakdown.overall,
-        keySkillsMatched: breakdown.technicalSkills.matched,
-        keySkillsMissing: breakdown.technicalSkills.missing,
-        multidimensionalScore: breakdown,
+      rankedResults.push({
+        experienceRank,
+        originalIndex,
+        job: {
+          ...job,
+          sector: canonicalSector ?? job.sector,
+          hub: canonicalHub,
+          cluster: canonicalHub,
+          experienceUnlisted: experienceClassification.isUnlisted,
+          matchScore: breakdown.overall,
+          keySkillsMatched: breakdown.technicalSkills.matched,
+          keySkillsMissing: breakdown.technicalSkills.missing,
+          multidimensionalScore: breakdown,
+        },
       });
     } else {
-      results.push({
-        ...job,
-        sector: canonicalSector ?? job.sector,
-        hub: canonicalHub,
-        cluster: canonicalHub,
-        matchScore: 0,
-        multidimensionalScore: undefined,
+      rankedResults.push({
+        experienceRank,
+        originalIndex,
+        job: {
+          ...job,
+          sector: canonicalSector ?? job.sector,
+          hub: canonicalHub,
+          cluster: canonicalHub,
+          experienceUnlisted: experienceClassification.isUnlisted,
+          matchScore: 0,
+          multidimensionalScore: undefined,
+        },
       });
     }
   }
 
-  if (sortByMatch) {
-    results.sort((a, b) => b.matchScore - a.matchScore);
-  }
+  rankedResults.sort((a, b) => {
+    if (a.experienceRank !== b.experienceRank) {
+      return a.experienceRank - b.experienceRank;
+    }
+    if (sortByMatch && b.job.matchScore !== a.job.matchScore) {
+      return b.job.matchScore - a.job.matchScore;
+    }
+    return a.originalIndex - b.originalIndex;
+  });
 
-  return results;
+  return rankedResults.map((entry) => entry.job);
 }

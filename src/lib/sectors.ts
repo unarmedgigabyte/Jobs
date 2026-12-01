@@ -221,9 +221,32 @@ const DATA_TITLE_SIGNALS = [
   "bi engineer",
   "analista de datos",
   "ingeniero de datos",
+  "ingeniera de datos",
   "cientifico de datos",
   "científico de datos",
+  "cientifica de datos",
   "analista bi",
+  "analista de inteligencia de negocios",
+  "inteligencia de negocios",
+  "analista de negocios",
+  "analista de negocio",
+  "analista de producto",
+  "analista de marketing",
+  "analista cuantitativo",
+  "analista financiero de datos",
+  "analista de reportes",
+  "analista de informacion",
+  "analista sql",
+  "especialista de datos",
+  "especialista en datos",
+  "especialista bi",
+  "arquitecto de datos",
+  "desarrollador bi",
+  "ingeniero de analitica",
+  "ingeniero de machine learning",
+  "ingeniero de inteligencia artificial",
+  "ciencia de datos",
+  "analitica de datos",
   "reporting analyst",
   "sql analyst",
   "data visualization",
@@ -260,6 +283,19 @@ const DATA_KEYWORD_SIGNALS = [
   "numpy",
   "data warehouse",
   "data modeling",
+  "almacen de datos",
+  "modelado de datos",
+  "visualizacion de datos",
+  "ciencia de datos",
+  "inteligencia de negocios",
+  "analitica",
+  "estadistica",
+  "aprendizaje automatico",
+  "mineria de datos",
+  "base de datos",
+  "bases de datos",
+  "tableros",
+  "kpis",
   "excel",
   "metabase",
   "qlik",
@@ -293,7 +329,31 @@ const TECH_TITLE_SIGNALS = [
   "sdet",
   "web developer",
   "desarrollador",
+  "desarrolladora",
+  "programador",
+  "programadora",
   "ingeniero de software",
+  "ingeniera de software",
+  "ingeniero de sistemas",
+  "ingeniero de nube",
+  "ingeniero devops",
+  "ingeniero backend",
+  "ingeniero frontend",
+  "ingeniero fullstack",
+  "ingeniero full stack",
+  "ingeniero movil",
+  "ingeniero mobile",
+  "ingeniero qa",
+  "ingeniero de calidad de software",
+  "ingeniero de seguridad",
+  "especialista en ciberseguridad",
+  "arquitecto de software",
+  "arquitecto de soluciones",
+  "arquitecto cloud",
+  "arquitecto de nube",
+  "lider tecnico",
+  "tech lead",
+  "analista programador",
   "solutions architect",
   "security engineer",
   "systems engineer",
@@ -322,7 +382,16 @@ const TECH_KEYWORD_SIGNALS = [
   "swift",
   "graphql",
   "rest api",
+  "api rest",
   "microservices",
+  "microservicios",
+  "desarrollo de software",
+  "desarrollo web",
+  "desarrollo movil",
+  "pruebas automatizadas",
+  "computacion en la nube",
+  "arquitectura de software",
+  "ciberseguridad",
   "docker",
   "kubernetes",
   "terraform",
@@ -475,19 +544,78 @@ export function detectItarRestrictions(text: string): boolean {
   return itarPatterns.some((pattern) => pattern.test(lower));
 }
 
+const ZERO_EXPERIENCE_SIGNAL_RE =
+  /\b(?:sin\s+experiencia(?:\s+previa)?|no\s+(?:prior\s+)?experience\s+(?:required|needed)|0\s*(?:to|a|-|–|—)?\s*0?\s*(?:years?|yrs?|anos?)\s+(?:of\s+|de\s+)?(?:experience|experiencia)|recien\s+egresad[oa]s?|recien\s+graduad[oa]s?|primer\s+empleo|becari[oa]s?|practicantes?|pasantes?|practicas\s+profesionales|estadias\s+profesionales|new\s+grad(?:uate)?s?)\b/i;
+
+const YEARS_CANDIDATE_RE =
+  /\b(\d{1,2})\+?\s*(?:(?:to|a|-|–|—)\s*(\d{1,2})\+?\s*)?(?:years?|yrs?|anos?)\b/gi;
+
+const COMPANY_AGE_PREFIX_RE =
+  /\b(?:founded|established|celebrating|for\s+over|for\s+more\s+than|for\s+nearly|over\s+the\s+past|in\s+the\s+last|company\s+with|firm\s+with|organization\s+with|empresa(?:\s+[a-z]+){0,2}\s+(?:con|tiene)|compania(?:\s+[a-z]+){0,2}\s+(?:con|tiene)|grupo(?:\s+[a-z]+){0,2}\s+con|lider\s+con|durante\s+mas\s+de|desde\s+hace|hace\s+mas\s+de|mayor\s+de|edad(?:\s+de)?|minimo\s+de\s+edad)\s*(?:over\s+|more\s+than\s+|nearly\s+|mas\s+de\s+|casi\s+)?$/i;
+
+const COMPANY_AGE_SUFFIX_RE =
+  /^\s*(?:ago|old|of\s+(?:history|heritage|excellence|innovation|leadership|growth|success|service|market|operations|legacy|serving|helping|building|delivering)|in\s+(?:business|operation|the\s+market|the\s+industry|mexico|latam)|serving|de\s+(?:historia|trayectoria|liderazgo|presencia|existencia|mercado|operaciones|innovacion|excelencia|antiguedad|servicio|edad)|en\s+el\s+mercado|en\s+la\s+industria|en\s+mexico|en\s+latinoamerica|transformando|impulsando|creando|construyendo|ayudando|ofreciendo|brindando)\b/i;
+
+const EXPERIENCE_ANCHOR_PREFIX_RE =
+  /\b(?:experience|experiencia|minimum|minimo|min\.?|al\s+menos|at\s+least|requisitos|requirements|requiere|requires|required|con|with|de|from|over|more\s+than|mas\s+de)\s*(?:of\s+|de\s+|minima\s+de\s+|laboral\s+de\s+|comprobable\s+de\s+|al\s+menos\s+|at\s+least\s+|mas\s+de\s+|more\s+than\s+|over\s+|:)?\s*$/i;
+
+const EXPERIENCE_ANCHOR_SUFFIX_RE =
+  /^\s*(?:of\s+|de\s+|en\s+)?(?:(?:relevant|work|professional|hands[\s-]on|proven|demonstrated|practical|commercial|industry|laboral|profesional|comprobable|previa)\s+){0,2}(?:experience|exp\.?|experiencia)\b/i;
+
 /**
- * Extracts required years of experience from job text (bounded 0–25 years).
+ * Extracts required years of experience from English or Spanish job text (bounded 0–25 years),
+ * recognizing zero-experience signals (`sin experiencia`, `recién egresado`, `becario`,
+ * `practicante`) and ignoring company age (`25 años en el mercado`, `Founded 15 years ago`,
+ * `18 años de trayectoria`) or candidate age (`mayor de 18 años`).
  */
 export function extractYearsOfExperience(text: string): number | null {
   if (!text) return null;
-  const match =
-    text.match(/\b(\d{1,2})\+?\s*(?:to|-|–|—)\s*(\d{1,2})\+?\s*(?:years?|yrs?|años?)\b/i) ||
-    text.match(/\b(\d{1,2})\+?\s*(?:years?|yrs?|años?)\b/i);
-  if (match) {
-    const parsed = parseInt(match[1], 10);
-    if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 25) {
-      return parsed;
+  const folded = stripDiacritics(text).toLowerCase();
+
+  let bestAnchored: number | null = null;
+  let bestUnanchored: number | null = null;
+
+  YEARS_CANDIDATE_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = YEARS_CANDIDATE_RE.exec(folded)) !== null) {
+    const parsed = Number.parseInt(match[1], 10);
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 25) {
+      continue;
+    }
+
+    const start = match.index;
+    const end = start + match[0].length;
+    const before = folded.slice(Math.max(0, start - 65), start);
+    const after = folded.slice(end, Math.min(folded.length, end + 55));
+
+    // Reject company-age or candidate-age statements (e.g. "25 años en el mercado", "Founded 15 years ago", "mayor de 18 años")
+    if (COMPANY_AGE_SUFFIX_RE.test(after) || COMPANY_AGE_PREFIX_RE.test(before)) {
+      continue;
+    }
+
+    const hasExperienceAnchor =
+      EXPERIENCE_ANCHOR_SUFFIX_RE.test(after) ||
+      EXPERIENCE_ANCHOR_PREFIX_RE.test(before);
+
+    if (hasExperienceAnchor) {
+      if (bestAnchored === null) {
+        bestAnchored = parsed;
+      }
+    } else if (bestUnanchored === null) {
+      bestUnanchored = parsed;
     }
   }
+
+  if (bestAnchored !== null) {
+    return bestAnchored;
+  }
+  if (bestUnanchored !== null) {
+    return bestUnanchored;
+  }
+
+  if (ZERO_EXPERIENCE_SIGNAL_RE.test(folded)) {
+    return 0;
+  }
+
   return null;
 }

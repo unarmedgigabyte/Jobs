@@ -3,7 +3,7 @@ import { getAuthenticatedUser, type SessionAuthSupabaseClient } from "@/lib/api-
 import type { TableInsert, TableRow } from "@/lib/db-types";
 import { normalizeToDbJobPosting } from "@/lib/discovery/normalize";
 import { canonicalizeSourceUrl } from "@/lib/discovery/url";
-import { mapJobPostingRow } from "@/lib/public-jobs";
+import { mapJobPostingRow, revalidatePublicJobsFeed } from "@/lib/public-jobs";
 import { createClient } from "@/lib/supabase/server";
 import { runWithMissingUserRowFallback } from "@/lib/supabase/user-row-fallback";
 
@@ -161,5 +161,6 @@ export async function handlePostManualJobEntry(
     return json({ success: false, error: "Could not save job posting" }, 409);
   }
 
+  revalidatePublicJobsFeed();
   return json({ success: true, job: mapJobPostingRow(saved) }, existing ? 200 : 201);
 }

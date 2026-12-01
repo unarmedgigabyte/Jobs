@@ -123,6 +123,76 @@ export function formatRelativePostedDate(
   return `${diffYears}y ago`;
 }
 
+const UTC_FULL_DATE_FORMATTER = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+  timeZone: "UTC",
+});
+
+const UTC_SHORT_DATE_FORMATTER = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  day: "numeric",
+  timeZone: "UTC",
+});
+
+export interface FormattedJobDateInfo {
+  detailLabel: string;
+  compactLabel: string;
+  isEmployerDateListed: boolean;
+  calendarDate: string | null;
+  relativeAge: string | null;
+}
+
+/**
+ * Formats a Job Posting's employer posted date honestly:
+ * - When `postedAt` is present: `Posted <Month Day, Year> · <relative>`
+ * - When `postedAt` is null and `firstSeenAt` exists: `First seen <Month Day, Year> (employer date unlisted)`
+ * - When neither date is available: `Employer date unlisted`
+ */
+export function formatJobPostedDate(
+  input: { postedAt?: string | null; firstSeenAt?: string | null },
+  referenceDate: Date = new Date()
+): FormattedJobDateInfo {
+  const postedRaw = (input.postedAt ?? "").trim();
+  const postedMs = postedRaw ? Date.parse(postedRaw) : Number.NaN;
+  if (Number.isFinite(postedMs)) {
+    const calendarDate = UTC_FULL_DATE_FORMATTER.format(new Date(postedMs));
+    const relativeAge = formatRelativePostedDate(postedRaw, referenceDate);
+    return {
+      detailLabel: `Posted ${calendarDate} · ${relativeAge}`,
+      compactLabel: relativeAge,
+      isEmployerDateListed: true,
+      calendarDate,
+      relativeAge,
+    };
+  }
+
+  const firstSeenRaw = (input.firstSeenAt ?? "").trim();
+  const firstSeenMs = firstSeenRaw ? Date.parse(firstSeenRaw) : Number.NaN;
+  if (Number.isFinite(firstSeenMs)) {
+    const seenDate = new Date(firstSeenMs);
+    const calendarDate = UTC_FULL_DATE_FORMATTER.format(seenDate);
+    const shortDate = UTC_SHORT_DATE_FORMATTER.format(seenDate);
+    const relativeAge = formatRelativePostedDate(firstSeenRaw, referenceDate);
+    return {
+      detailLabel: `First seen ${calendarDate} (employer date unlisted)`,
+      compactLabel: `First seen ${shortDate}`,
+      isEmployerDateListed: false,
+      calendarDate,
+      relativeAge,
+    };
+  }
+
+  return {
+    detailLabel: "Employer date unlisted",
+    compactLabel: "Date unlisted",
+    isEmployerDateListed: false,
+    calendarDate: null,
+    relativeAge: null,
+  };
+}
+
 export function normalizeEmploymentType(
   raw?: string | null
 ): CanonicalEmploymentType | null {

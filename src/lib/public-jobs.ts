@@ -1,13 +1,54 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidateTag } from "next/cache";
 import type { TableRow } from "@/lib/db-types";
 import { createClient } from "@/lib/supabase/server";
 import { sanitizeJobDescription } from "@/lib/job-description";
-import { isGlobalMiddlemanRemoteJob } from "@/lib/discovery/source-classification";
+import {
+  GLOBAL_MIDDLEMAN_BOARD_IDS,
+  GLOBAL_MIDDLEMAN_REMOTE_PREFIX,
+  isGlobalMiddlemanRemoteJob,
+} from "@/lib/discovery/source-classification";
 import { classifyJobHub, normalizeHubId, normalizeSectorId } from "@/lib/sectors";
 import type { JobPosting } from "@/lib/types";
 
 export const DEFAULT_PUBLIC_JOBS_LIMIT = 50;
 export const MAX_PUBLIC_JOBS_LIMIT = 200;
+export const PUBLIC_JOBS_CACHE_TAG = "public-job-postings";
+
+const LEGACY_GLOBAL_MIDDLEMAN_IN_LIST = `(${GLOBAL_MIDDLEMAN_BOARD_IDS.join(",")})`;
+
+/**
+ * Invalidates the Next.js Data Cache tag for public Job Posting feed reads
+ * after an Ingest Pipeline sync or Manual Job Entry write.
+ */
+export function revalidatePublicJobsFeed(
+  invalidateFn?: (tag: string) => void
+): void {
+  if (invalidateFn) {
+    invalidateFn(PUBLIC_JOBS_CACHE_TAG);
+    return;
+  }
+  try {
+    revalidateTag(PUBLIC_JOBS_CACHE_TAG);
+  } catch {
+    // Outside a Next.js request/cache context (e.g. CLI scripts or unit tests)
+  }
+}
+
+/**
+ * Pushes exclusion of global middleman remote boards (Himalayas, RemoteOK,
+ * Remotive, Jobicy, We Work Remotely — both `global-remote:*` tagged and legacy
+ * untagged source IDs) directly into the Supabase/PostgREST query before paging.
+ */
+export function applyExcludeGlobalMiddlemanBoards<
+  T extends {
+    not(column: JobPostingColumn, operator: string, value: unknown): T;
+  },
+>(query: T): T {
+  return query
+    .not("source", "ilike", `${GLOBAL_MIDDLEMAN_REMOTE_PREFIX}%`)
+    .not("source", "in", LEGACY_GLOBAL_MIDDLEMAN_IN_LIST);
+}
 
 export type PublicExperienceLevel = "entry" | "mid" | "senior";
 
@@ -36,6 +77,11 @@ type JobPostingColumn = keyof TableRow<"job_postings">;
 export interface JobPostingsSelectQuery {
   eq(column: JobPostingColumn, value: unknown): JobPostingsSelectQuery;
   ilike(column: JobPostingColumn, pattern: string): JobPostingsSelectQuery;
+  not(
+    column: JobPostingColumn,
+    operator: string,
+    value: unknown
+  ): JobPostingsSelectQuery;
   or(filters: string): JobPostingsSelectQuery;
   order(
     column: JobPostingColumn,
@@ -210,6 +256,10 @@ export async function queryPublicJobs(
     }
   }
 
+  if (!isWorldwide && typeof query.not === "function") {
+    query = applyExcludeGlobalMiddlemanBoards(query);
+  }
+
   if (locationRaw && !isWorldwide) {
     const safeLocation = sanitizeFilterToken(locationRaw);
     if (safeLocation) {
@@ -224,7 +274,9 @@ export async function queryPublicJobs(
     }
   }
 
-  query = query.order("posted_at", { ascending: false, nullsFirst: false });
+  query = query
+    .order("posted_at", { ascending: false, nullsFirst: false })
+    .order("first_seen_at", { ascending: false });
 
   if (!level && isWorldwide) {
     query = query.range(offset, offset + limit - 1);

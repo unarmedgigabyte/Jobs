@@ -40,6 +40,7 @@ import {
 } from "@/lib/job-feed-format";
 import { normalizeGeoText } from "@/lib/countries";
 import { getGuestGatedHref } from "@/lib/redirect-next";
+import { buildAtsBrowserSearchLinks } from "@/lib/ats-browser-links";
 
 export interface JobBoardProps {
   jobs: JobPosting[];
@@ -133,9 +134,13 @@ export function JobBoard({
   const [experienceLevel, setExperienceLevel] = useState<string>(
     normalizeExperienceTier(initialExperienceLevel)
   );
+  const [includeUnlistedExperience, setIncludeUnlistedExperience] =
+    useState<boolean>(true);
   const [employmentType, setEmploymentType] = useState<EmploymentTypeFilter>("all");
   const [activeSector, setActiveSector] = useState<string>("all");
   const [sortByMatch, setSortByMatch] = useState<boolean>(false);
+  const [worldwideExtraJobs, setWorldwideExtraJobs] = useState<JobPosting[]>([]);
+  const worldwideFetchedRef = useRef(false);
 
   const [localProfiles, setLocalProfiles] = useState<CloudResumeProfile[]>(
     propProfiles ?? []
@@ -148,7 +153,6 @@ export function JobBoard({
   const listScrollRef = useRef<HTMLDivElement>(null);
 
   const enabledSectors = useMemo(() => getEnabledSectors(), []);
-  const availableCompanies = useMemo(() => extractAvailableCompanies(jobs), [jobs]);
 
   const activeSectorLabel =
     activeSector === "all"
@@ -196,10 +200,50 @@ export function JobBoard({
     locationOption
   );
 
+  // Hydrate global remote boards on demand when user expands from default Mexico feed to Worldwide
+  useEffect(() => {
+    if (!includeGlobalRemoteBoards || worldwideFetchedRef.current) return;
+    worldwideFetchedRef.current = true;
+    const controller = new AbortController();
+    fetch("/api/jobs?location=Worldwide&limit=200", {
+      signal: controller.signal,
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload: { jobs?: JobPosting[] } | null) => {
+        if (payload && Array.isArray(payload.jobs) && payload.jobs.length > 0) {
+          setWorldwideExtraJobs(payload.jobs);
+        }
+      })
+      .catch(() => {
+        // Non-fatal; keep existing jobs
+      });
+    return () => {
+      controller.abort();
+    };
+  }, [includeGlobalRemoteBoards]);
+
+  const allLoadedJobs = useMemo(() => {
+    if (worldwideExtraJobs.length === 0) return jobs;
+    const seen = new Set(jobs.map((j) => j.id));
+    const merged = [...jobs];
+    for (const extra of worldwideExtraJobs) {
+      if (!seen.has(extra.id)) {
+        seen.add(extra.id);
+        merged.push(extra);
+      }
+    }
+    return merged;
+  }, [jobs, worldwideExtraJobs]);
+
+  const availableCompanies = useMemo(
+    () => extractAvailableCompanies(allLoadedJobs),
+    [allLoadedJobs]
+  );
+
   // Live 4-axis Match Score + unified Location + full LinkedIn filter bar
   const filteredJobs = useMemo(
     () =>
-      filterAndScoreDashboardJobs(jobs, {
+      filterAndScoreDashboardJobs(allLoadedJobs, {
         activeSector,
         searchQuery,
         locationQuery,
@@ -208,6 +252,7 @@ export function JobBoard({
         company: selectedCompany,
         workplaceType,
         experienceLevel,
+        includeUnlistedExperience,
         employmentType,
         includeGlobalRemoteBoards,
         sortByMatch: isGuest ? false : sortByMatch,
@@ -215,7 +260,7 @@ export function JobBoard({
         candidate,
       }),
     [
-      jobs,
+      allLoadedJobs,
       activeSector,
       searchQuery,
       locationQuery,
@@ -224,6 +269,7 @@ export function JobBoard({
       selectedCompany,
       workplaceType,
       experienceLevel,
+      includeUnlistedExperience,
       employmentType,
       includeGlobalRemoteBoards,
       sortByMatch,
@@ -233,12 +279,22 @@ export function JobBoard({
     ]
   );
 
+  const atsBrowserLinks = useMemo(
+    () =>
+      buildAtsBrowserSearchLinks({
+        role: searchQuery,
+        location: locationQuery,
+        sector: activeSector,
+      }),
+    [searchQuery, locationQuery, activeSector]
+  );
+
   // Keep selected Job Posting dynamically scored against the current Active Resume
   const selected = useMemo(() => {
     if (!selectedId) return null;
     const inFiltered = filteredJobs.find((job) => job.id === selectedId);
     if (inFiltered) return inFiltered;
-    const raw = jobs.find((job) => job.id === selectedId);
+    const raw = allLoadedJobs.find((job) => job.id === selectedId);
     if (!raw) return null;
     const rescored = filterAndScoreDashboardJobs([raw], {
       activeSector: "all",
@@ -249,7 +305,7 @@ export function JobBoard({
         : null,
     });
     return rescored[0] ?? raw;
-  }, [selectedId, filteredJobs, jobs, isGuest, activeProfile, candidate]);
+  }, [selectedId, filteredJobs, allLoadedJobs, isGuest, activeProfile, candidate]);
 
   const selectJob = (id: string | null) => {
     setSelectedId(id);
@@ -321,6 +377,7 @@ export function JobBoard({
     selectedCompany !== "all" ||
     workplaceType !== "all" ||
     experienceLevel !== "" ||
+    !includeUnlistedExperience ||
     employmentType !== "all" ||
     activeSector !== "all";
 
@@ -332,6 +389,7 @@ export function JobBoard({
     setSelectedCompany("all");
     setWorkplaceType("all");
     setExperienceLevel("");
+    setIncludeUnlistedExperience(true);
     setEmploymentType("all");
     setActiveSector("all");
   };
@@ -531,6 +589,25 @@ export function JobBoard({
             onChange={(v) => setExperienceLevel(v)}
           />
 
+          {experienceLevel && (
+            <label
+              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                includeUnlistedExperience
+                  ? "border-sky-deep/35 bg-sky-soft/60 text-sky-deep"
+                  : "border-line bg-white text-slate hover:border-sky-deep/30 hover:text-ink"
+              }`}
+              title="Ranks explicit experience matches first and shows Experience unlisted roles below them"
+            >
+              <input
+                type="checkbox"
+                checked={includeUnlistedExperience}
+                onChange={(e) => setIncludeUnlistedExperience(e.target.checked)}
+                className="h-3.5 w-3.5 accent-sky-deep"
+              />
+              <span>Include unlisted experience</span>
+            </label>
+          )}
+
           <FilterDropdownPill
             label="Employment"
             value={employmentType}
@@ -556,6 +633,26 @@ export function JobBoard({
               Reset
             </button>
           )}
+        </div>
+
+        {/* 1-Click Browser Google site: ATS Launch Links (zero server-side scraping) */}
+        <div className="flex flex-wrap items-center gap-1.5 border-t border-line/60 pt-2.5 text-[11px]">
+          <span className="font-semibold text-slate">Search ATS in Google:</span>
+          {atsBrowserLinks.map((link) => (
+            <a
+              key={link.id}
+              href={link.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={`Open Google search in your browser: ${link.query}`}
+              className="inline-flex items-center gap-1 rounded-full border border-line bg-surface-raised/60 px-2.5 py-0.5 font-medium text-ink/85 transition-colors hover:border-sky-deep/40 hover:bg-sky-soft/50 hover:text-sky-deep"
+            >
+              <span>{link.label}</span>
+              <span aria-hidden="true" className="text-[10px] opacity-75">
+                ↗
+              </span>
+            </a>
+          ))}
         </div>
       </section>
 
@@ -659,7 +756,7 @@ export function JobBoard({
           <div className="min-h-0 min-w-0 lg:h-full">
             <JobBoardDetail
               job={selected}
-              allJobs={jobs}
+              allJobs={allLoadedJobs}
               onBack={() => selectJob(null)}
               onSelectJob={(nextJobId) => selectJob(nextJobId)}
               onCustomizeResume={onCustomizeResume}
