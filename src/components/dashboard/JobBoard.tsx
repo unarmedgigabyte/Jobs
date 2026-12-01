@@ -52,9 +52,13 @@ export interface JobBoardProps {
   initialLocationQuery?: string;
   initialExperienceLevel?: string;
   initialSelectedJobId?: string | null;
+  /** Optional external job selection trigger (e.g. newly added Manual Job Entry). */
+  externalSelectedJobId?: string | null;
   onSelectActiveProfile?: (profileId: string) => void | Promise<void>;
   onProfilesUpdated?: (payload: ResumeProfilesPayload) => void;
   onSelectionChange?: (hasSelectedJob: boolean) => void;
+  /** Opens the instant Manual Job Entry modal on /dashboard instead of navigating away. */
+  onAddJobClick?: () => void;
   /**
    * Hook point for downstream #46 (Slide-over AI Tailoring Session Drawer).
    */
@@ -109,8 +113,10 @@ export function JobBoard({
   initialLocationQuery = "",
   initialExperienceLevel = "",
   initialSelectedJobId = null,
+  externalSelectedJobId = null,
   onProfilesUpdated,
   onSelectionChange,
+  onAddJobClick,
   onCustomizeResume,
 }: JobBoardProps) {
   const initialLocation = useMemo(
@@ -123,6 +129,12 @@ export function JobBoard({
       ? initialSelectedJobId
       : null
   );
+
+  useEffect(() => {
+    if (!externalSelectedJobId) return;
+    setSelectedId(externalSelectedJobId);
+    onSelectionChange?.(true);
+  }, [externalSelectedJobId, onSelectionChange]);
   const [searchQuery, setSearchQuery] = useState<string>(initialSearchQuery);
   const [locationQuery, setLocationQuery] = useState<string>(initialLocation.query);
   const [locationOption, setLocationOption] = useState<LocationOption | null>(
@@ -437,12 +449,22 @@ export function JobBoard({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <Link
-            href={getGuestGatedHref("/dashboard/add-job", isGuest, "signup")}
-            className="rounded-full border border-line bg-white px-3.5 py-1.5 text-xs font-semibold text-sky-deep transition-colors hover:border-sky-deep/40 hover:bg-sky-soft/45"
-          >
-            + Add job
-          </Link>
+          {!isGuest && onAddJobClick ? (
+            <button
+              type="button"
+              onClick={onAddJobClick}
+              className="rounded-full border border-line bg-white px-3.5 py-1.5 text-xs font-semibold text-sky-deep transition-colors hover:border-sky-deep/40 hover:bg-sky-soft/45"
+            >
+              + Add job
+            </button>
+          ) : (
+            <Link
+              href={getGuestGatedHref("/dashboard/add-job", isGuest, "signup")}
+              className="rounded-full border border-line bg-white px-3.5 py-1.5 text-xs font-semibold text-sky-deep transition-colors hover:border-sky-deep/40 hover:bg-sky-soft/45"
+            >
+              + Add job
+            </Link>
+          )}
 
           <div className="flex items-center gap-1 rounded-full border border-line bg-white p-1 shadow-2xs">
             <button

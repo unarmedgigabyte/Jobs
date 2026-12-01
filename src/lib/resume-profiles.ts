@@ -245,6 +245,7 @@ export function buildDefaultStructuredResume(
       },
     ],
     projects: [],
+    certifications: [],
   };
 }
 

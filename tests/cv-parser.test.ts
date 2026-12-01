@@ -335,3 +335,322 @@ test("extractTextFromFile + parseCvTextWithHeuristics parses multi-job PDF clean
     `Page footer marker leaked into education: ${JSON.stringify(parsed.educationEntries)}`
   );
 });
+
+test("parseCvTextWithHeuristics merges wrapped multi-line bullets, recognizes Unicode PDF glyphs, and prevents phantom entries", () => {
+  const wrappedPdfText = `
+Diego Armando Reyes
+diego.reyes@example.com | +52 55 4444 7777 | Mexico City, Mexico
+
+Work Experience
+Senior Data Engineer | Nubank
+Mexico City, Mexico | Jan 2022 - Present
+\uF0B7 Built incremental dbt Core pipelines processing 12M accounts
+at scale across Mexico and Brazil using Airflow and
+Snowflake - cutting warehouse compute spend by 38%.
+● Partnered with Risk | Finance teams en Ciudad de México
+to automate monthly regulatory reporting with zero SLA misses.
+▸Led migration of legacy SQL scripts into Python microservices
+delivering 4x throughput during peak billing windows.
+
+Analytics Engineer | Konfío
+CDMX | Mar 2019 - Dec 2021
+▪ Designed dimensional data models for credit underwriting
+serving 80 analysts at headquarters and remote hubs.
+➤ Automated executive Power BI dashboards across Latin America
+reducing manual reconciliation effort by 14 hours per week.
+
+Projects
+MX Real-Time Payments Monitor | Lead Developer | 2023 - 2024
+◆ Built streaming anomaly detection in Python and Kafka to flag
+unusual SPEI transfer bursts - achieving 99.2% precision at
+sub-second latency across Finance | Ops dashboards.
+○ Published reusable validation rules for Mexican banking schemas.
+  `;
+
+  const parsed = parseCvTextWithHeuristics(wrappedPdfText);
+
+  // Exactly 2 real Experience entries (zero phantom entries from "at", "en", "-", "|")
+  assert.equal(parsed.experienceEntries.length, 2, `Got unexpected experience entries: ${JSON.stringify(parsed.experienceEntries)}`);
+
+  assert.equal(parsed.experienceEntries[0].title, "Senior Data Engineer");
+  assert.equal(parsed.experienceEntries[0].company, "Nubank");
+  assert.equal(parsed.experienceEntries[0].bullets.length, 3, `Expected 3 merged bullets, got: ${JSON.stringify(parsed.experienceEntries[0].bullets)}`);
+  assert.equal(
+    parsed.experienceEntries[0].bullets[0],
+    "Built incremental dbt Core pipelines processing 12M accounts at scale across Mexico and Brazil using Airflow and Snowflake - cutting warehouse compute spend by 38%."
+  );
+  assert.equal(
+    parsed.experienceEntries[0].bullets[1],
+    "Partnered with Risk | Finance teams en Ciudad de México to automate monthly regulatory reporting with zero SLA misses."
+  );
+  assert.equal(
+    parsed.experienceEntries[0].bullets[2],
+    "Led migration of legacy SQL scripts into Python microservices delivering 4x throughput during peak billing windows."
+  );
+
+  assert.equal(parsed.experienceEntries[1].title, "Analytics Engineer");
+  assert.equal(parsed.experienceEntries[1].company, "Konfío");
+  assert.equal(parsed.experienceEntries[1].bullets.length, 2, `Expected 2 merged bullets, got: ${JSON.stringify(parsed.experienceEntries[1].bullets)}`);
+  assert.equal(
+    parsed.experienceEntries[1].bullets[0],
+    "Designed dimensional data models for credit underwriting serving 80 analysts at headquarters and remote hubs."
+  );
+  assert.equal(
+    parsed.experienceEntries[1].bullets[1],
+    "Automated executive Power BI dashboards across Latin America reducing manual reconciliation effort by 14 hours per week."
+  );
+
+  // Exactly 1 real Project entry with 2 merged bullets (zero phantom project splits)
+  assert.equal(parsed.projectEntries.length, 1, `Got unexpected project entries: ${JSON.stringify(parsed.projectEntries)}`);
+  assert.equal(parsed.projectEntries[0].name, "MX Real-Time Payments Monitor");
+  assert.equal(parsed.projectEntries[0].bullets.length, 2, `Expected 2 merged project bullets, got: ${JSON.stringify(parsed.projectEntries[0].bullets)}`);
+  assert.equal(
+    parsed.projectEntries[0].bullets[0],
+    "Built streaming anomaly detection in Python and Kafka to flag unusual SPEI transfer bursts - achieving 99.2% precision at sub-second latency across Finance | Ops dashboards."
+  );
+  assert.equal(
+    parsed.projectEntries[0].bullets[1],
+    "Published reusable validation rules for Mexican banking schemas."
+  );
+});
+
+test("parseCvTextWithHeuristics detects English and Spanish plain-text Projects headers without bleeding into Work Experience", () => {
+  const projectHeaders = [
+    "Academic Projects",
+    "Technical Projects",
+    "Engineering Projects",
+    "Research Projects",
+    "Relevant Projects",
+    "Project Experience",
+    "Proyectos Académicos",
+    "Proyectos Técnicos",
+  ];
+
+  for (const header of projectHeaders) {
+    const resumeText = `
+Sofía Mendoza Ruiz
+sofia.mendoza@example.com | Mexico City, Mexico
+
+Work Experience
+Data Analyst | Clip
+Mexico City, Mexico | Jan 2022 - Present
+- Built SQL reporting marts for merchant retention.
+
+${header}
+Autonomous Demand Forecaster | Lead | 2023 - 2024
+- Built time-series forecasting pipeline in Python and BigQuery.
+    `;
+
+    const parsed = parseCvTextWithHeuristics(resumeText);
+    assert.equal(
+      parsed.experienceEntries.length,
+      1,
+      `Header "${header}" bled into Work Experience: ${JSON.stringify(parsed.experienceEntries)}`
+    );
+    assert.equal(parsed.experienceEntries[0].company, "Clip");
+    assert.equal(
+      parsed.projectEntries.length,
+      1,
+      `Header "${header}" did not produce a Project entry: ${JSON.stringify(parsed.projectEntries)}`
+    );
+    assert.equal(parsed.projectEntries[0].name, "Autonomous Demand Forecaster");
+    assert.equal(parsed.projectEntries[0].bullets.length, 1);
+  }
+});
+
+test("parseCvTextWithHeuristics separates bilingual EN/ES Degree vs. Field of Study across multi-word, pipe, and newline formats", () => {
+  const resumeText = `
+Alejandro Morales Castro
+alejandro@example.com | Mexico City, Mexico
+
+Education
+Bachelor of Science in Computer Science | Tecnológico de Monterrey | 2018 - 2022
+Master of Engineering in Aerospace Engineering — MIT (2022 - 2024)
+B.Sc. (Hons) in Applied Mathematics | University of Toronto | 2016 - 2020
+Ingeniero en Sistemas Computacionales | IPN | 2015 - 2019
+Licenciado en Economía — ITAM (2014 - 2018)
+Maestro en Ciencia de Datos | UNAM | 2020 - 2022
+Ingeniera Industrial | UANL | 2016 - 2020
+Bachelor of Science | Computer Science | UNAM | 2016 - 2020
+  `;
+
+  const parsed = parseCvTextWithHeuristics(resumeText);
+  assert.equal(parsed.educationEntries.length, 8, `Unexpected entries: ${JSON.stringify(parsed.educationEntries)}`);
+
+  assert.equal(parsed.educationEntries[0].degree, "Bachelor of Science");
+  assert.equal(parsed.educationEntries[0].field, "Computer Science");
+  assert.equal(parsed.educationEntries[0].school, "Tecnológico de Monterrey");
+
+  assert.equal(parsed.educationEntries[1].degree, "Master of Engineering");
+  assert.equal(parsed.educationEntries[1].field, "Aerospace Engineering");
+  assert.equal(parsed.educationEntries[1].school, "MIT");
+
+  assert.equal(parsed.educationEntries[2].degree, "B.Sc. (Hons)");
+  assert.equal(parsed.educationEntries[2].field, "Applied Mathematics");
+  assert.equal(parsed.educationEntries[2].school, "University of Toronto");
+
+  assert.equal(parsed.educationEntries[3].degree, "Ingeniero");
+  assert.equal(parsed.educationEntries[3].field, "Sistemas Computacionales");
+  assert.equal(parsed.educationEntries[3].school, "IPN");
+
+  assert.equal(parsed.educationEntries[4].degree, "Licenciado");
+  assert.equal(parsed.educationEntries[4].field, "Economía");
+  assert.equal(parsed.educationEntries[4].school, "ITAM");
+
+  assert.equal(parsed.educationEntries[5].degree, "Maestro");
+  assert.equal(parsed.educationEntries[5].field, "Ciencia de Datos");
+  assert.equal(parsed.educationEntries[5].school, "UNAM");
+
+  assert.equal(parsed.educationEntries[6].degree, "Ingeniera");
+  assert.equal(parsed.educationEntries[6].field, "Industrial");
+  assert.equal(parsed.educationEntries[6].school, "UANL");
+
+  assert.equal(parsed.educationEntries[7].degree, "Bachelor of Science");
+  assert.equal(parsed.educationEntries[7].field, "Computer Science");
+  assert.equal(parsed.educationEntries[7].school, "UNAM");
+
+  // Multi-line formats: School + Location, 3-line School/Degree/Field, and Field-only never defaulting into Degree
+  const multilineEduResume = `
+Camila Herrera
+camila@example.com | Monterrey, Mexico
+
+Education
+Tecnológico de Monterrey | Monterrey, Mexico
+Bachelor of Science in Data Science | Aug 2018 - Jun 2022
+
+Universidad Nacional Autónoma de México
+Bachelor of Arts
+Economics
+2015 - 2019
+
+ITAM
+Applied Mathematics | 2016 - 2020
+  `;
+
+  const multiParsed = parseCvTextWithHeuristics(multilineEduResume);
+  assert.equal(multiParsed.educationEntries.length, 3, `Unexpected multi-line entries: ${JSON.stringify(multiParsed.educationEntries)}`);
+
+  assert.equal(multiParsed.educationEntries[0].school, "Tecnológico de Monterrey");
+  assert.equal(multiParsed.educationEntries[0].degree, "Bachelor of Science");
+  assert.equal(multiParsed.educationEntries[0].field, "Data Science");
+  assert.equal(multiParsed.educationEntries[0].startDate, "Aug 2018");
+  assert.equal(multiParsed.educationEntries[0].endDate, "Jun 2022");
+
+  assert.equal(multiParsed.educationEntries[1].school, "Universidad Nacional Autónoma de México");
+  assert.equal(multiParsed.educationEntries[1].degree, "Bachelor of Arts");
+  assert.equal(multiParsed.educationEntries[1].field, "Economics");
+  assert.equal(multiParsed.educationEntries[1].startDate, "2015");
+  assert.equal(multiParsed.educationEntries[1].endDate, "2019");
+
+  assert.equal(multiParsed.educationEntries[2].school, "ITAM");
+  assert.equal(multiParsed.educationEntries[2].degree, "");
+  assert.equal(multiParsed.educationEntries[2].field, "Applied Mathematics");
+});
+
+test("parseCvTextWithHeuristics extracts Certifications in English and Spanish instead of discarding them", () => {
+  const bilingualCertsResume = `
+Fernanda Ortiz Vega
+fernanda.ortiz@example.com | Mexico City, Mexico
+
+Work Experience
+Data Engineer | Clara
+Mexico City, Mexico | Jan 2022 - Present
+- Built Snowflake and dbt pipelines.
+
+Licenses & Certifications
+• AWS Certified Solutions Architect | Amazon Web Services | Jan 2024 - Jan 2027 | Credential ID: AWS-99812 | https://aws.amazon.com/verify/99812
+• Microsoft Certified: Power BI Data Analyst (PL-300) — Microsoft (Mar 2023)
+  `;
+
+  const parsed = parseCvTextWithHeuristics(bilingualCertsResume);
+  assert.equal(parsed.certificationEntries.length, 2, `Got certs: ${JSON.stringify(parsed.certificationEntries)}`);
+  assert.equal(parsed.certificationEntries[0].name, "AWS Certified Solutions Architect");
+  assert.equal(parsed.certificationEntries[0].issuer, "Amazon Web Services");
+  assert.equal(parsed.certificationEntries[0].issueDate, "Jan 2024");
+  assert.equal(parsed.certificationEntries[0].expirationDate, "Jan 2027");
+  assert.equal(parsed.certificationEntries[0].credentialId, "AWS-99812");
+  assert.equal(parsed.certificationEntries[0].url, "https://aws.amazon.com/verify/99812");
+
+  assert.equal(parsed.certificationEntries[1].name, "Microsoft Certified: Power BI Data Analyst (PL-300)");
+  assert.equal(parsed.certificationEntries[1].issuer, "Microsoft");
+  assert.equal(parsed.certificationEntries[1].issueDate, "Mar 2023");
+  assert.deepEqual(parsed.structuredContent.certifications, parsed.certificationEntries);
+
+  const spanishCertsResume = `
+Luis Ángel Navarro
+luis.navarro@example.com | Monterrey, Mexico
+
+Certificaciones
+- SnowPro Core Certification — Snowflake (2024)
+- Certificación en Ciencia de Datos | Tecnológico de Monterrey | 2023
+  `;
+  const parsedEs = parseCvTextWithHeuristics(spanishCertsResume);
+  assert.equal(parsedEs.certificationEntries.length, 2);
+  assert.equal(parsedEs.certificationEntries[0].name, "SnowPro Core Certification");
+  assert.equal(parsedEs.certificationEntries[0].issuer, "Snowflake");
+  assert.equal(parsedEs.certificationEntries[1].name, "Certificación en Ciencia de Datos");
+  assert.equal(parsedEs.certificationEntries[1].issuer, "Tecnológico de Monterrey");
+});
+
+test("parseCvTextWithHeuristics extracts Languages/Idiomas and seeds 4-dimension CEFR Language Proficiency without matching programming languages", () => {
+  const resumeWithLanguages = `
+Mateo Salgado
+mateo.salgado@example.com | Mexico City, Mexico
+
+Technical Skills
+Languages: Python, SQL, TypeScript, C++
+Tools: dbt, Snowflake, Power BI
+
+Languages
+• Spanish: Native
+• English — C1 (Advanced)
+• French (Intermediate)
+  `;
+
+  const parsed = parseCvTextWithHeuristics(resumeWithLanguages);
+  assert.equal(parsed.languageProficiencies.length, 3, `Got languages: ${JSON.stringify(parsed.languageProficiencies)}`);
+  assert.deepEqual(
+    parsed.languageProficiencies.map((l) => ({
+      language: l.language,
+      general: l.general,
+      reading: l.reading,
+      speaking: l.speaking,
+      writing: l.writing,
+    })),
+    [
+      { language: "Spanish", general: "Native", reading: "Native", speaking: "Native", writing: "Native" },
+      { language: "English", general: "C1", reading: "C1", speaking: "C1", writing: "C1" },
+      { language: "French", general: "B1", reading: "B1", speaking: "B1", writing: "B1" },
+    ]
+  );
+
+  // Resume Profile stores concise Language (General) projection
+  assert.deepEqual(parsed.structuredContent.languages, [
+    { language: "Spanish", general: "Native" },
+    { language: "English", general: "C1" },
+    { language: "French", general: "B1" },
+  ]);
+
+  // Programming languages under Technical Skills stay in skills, NOT spoken languages
+  assert.ok(parsed.skills.includes("Python"));
+  assert.ok(parsed.skills.includes("TypeScript"));
+  assert.ok(!parsed.languageProficiencies.some((l) => /python|sql|typescript/i.test(l.language)));
+
+  // Spanish Idiomas inline format
+  const spanishResume = `
+Valeria Pineda
+valeria.pineda@example.com | Monterrey, Mexico
+
+Idiomas
+Español (Nativo) | Inglés (B2 - Intermedio Alto) | Alemán: Básico
+  `;
+  const parsedEs = parseCvTextWithHeuristics(spanishResume);
+  assert.deepEqual(
+    parsedEs.languageProficiencies.map((l) => ({ language: l.language, general: l.general })),
+    [
+      { language: "Español", general: "Native" },
+      { language: "Inglés", general: "B2" },
+      { language: "Alemán", general: "A1" },
+    ]
+  );
+});

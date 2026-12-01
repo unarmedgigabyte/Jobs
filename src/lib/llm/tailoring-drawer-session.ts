@@ -202,6 +202,12 @@ function cloneStructuredResume(
       ...entry,
       bullets: [...entry.bullets],
     })),
+    ...(structured.certifications
+      ? { certifications: structured.certifications.map((entry) => ({ ...entry })) }
+      : {}),
+    ...(structured.languages
+      ? { languages: structured.languages.map((entry) => ({ ...entry })) }
+      : {}),
   };
 }
 

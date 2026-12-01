@@ -8,7 +8,10 @@ import {
   normalizeNullableIsoCode,
 } from "@/lib/onboarding";
 import {
+  normalizeLanguageProficiencies,
   normalizeSyncedCareerSnapshot,
+  serializeLanguageProficiencies,
+  type LanguageProficiencyEntry,
   type SyncedCareerSnapshot,
 } from "@/lib/structured-resume";
 
@@ -45,6 +48,7 @@ export interface DecryptedCandidateProfile {
   applyCountries: string[];
   hideRestrictedCitizenshipJobs: boolean;
   employmentTypes: string[];
+  languageProficiencies: LanguageProficiencyEntry[];
   syncedResumeId?: string | null;
   syncedCareer?: SyncedCareerSnapshot | null;
 }
@@ -123,6 +127,7 @@ export async function loadCandidateProfileAndEeo(
           : ["MX"],
       hideRestrictedCitizenshipJobs: Boolean(profileRow?.hide_restricted_citizenship_jobs),
       employmentTypes: profileRow?.employment_types ?? [],
+      languageProficiencies: normalizeLanguageProficiencies(profileRow?.languages_json),
       syncedResumeId: profileRow?.synced_resume_id ?? null,
       syncedCareer: normalizeSyncedCareerSnapshot(profileRow?.synced_career_json),
     },
@@ -180,6 +185,26 @@ export async function updateCandidateProfile(
     .map((v) => String(v).trim())
     .filter(Boolean);
 
+  let languagesJsonPatch: { languages_json: Json } | Record<string, never> = {};
+  if (formData.has("languageProficiencies")) {
+    const rawLangs = String(formData.get("languageProficiencies") ?? "").trim();
+    if (rawLangs) {
+      let parsedLangs: unknown;
+      try {
+        parsedLangs = JSON.parse(rawLangs);
+      } catch {
+        throw new ProfilePersistenceError("Invalid Language Proficiency payload submitted.");
+      }
+      languagesJsonPatch = {
+        languages_json: serializeLanguageProficiencies(
+          normalizeLanguageProficiencies(parsedLangs)
+        ),
+      };
+    } else {
+      languagesJsonPatch = { languages_json: [] };
+    }
+  }
+
   // Upsert Candidate Profile and isolated EEO Response in parallel;
   // only falls back to upserting public.users if Postgres reports a 23503 missing-user FK conflict.
   const {
@@ -207,6 +232,7 @@ export async function updateCandidateProfile(
           employment_types: employmentTypes,
           phone_encrypted: phoneEncrypted,
           address_encrypted: addressEncrypted,
+          ...languagesJsonPatch,
         },
         { onConflict: "user_id" }
       ),

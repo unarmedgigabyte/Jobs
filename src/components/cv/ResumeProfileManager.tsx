@@ -397,19 +397,33 @@ export function ResumeProfileManager({
     if (!file) return;
 
     await flushPendingSave();
-    setIsUploading(true);
     setErrorBanner(null);
     setStatusBanner(null);
+
+    if (file.size === 0) {
+      setErrorBanner("Uploaded resume file is empty. Please upload a valid .pdf or .docx file.");
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      return;
+    }
+
+    const lowerName = file.name.trim().toLowerCase();
+    if (!lowerName.endsWith(".pdf") && !lowerName.endsWith(".docx")) {
+      setErrorBanner("Unsupported file format. Please upload a .pdf or .docx resume.");
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      return;
+    }
+
+    setIsUploading(true);
     try {
       const formData = new FormData();
       formData.append("resume", file);
       const res = await fetch("/api/cv/parse", { method: "POST", body: formData });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data || typeof data !== "object" || typeof data.error === "string") {
         throw new Error(
-          typeof data?.error === "string"
+          typeof data?.error === "string" && data.error.trim()
             ? data.error
-            : "Failed to parse uploaded resume."
+            : `Failed to parse uploaded resume (HTTP ${res.status}).`
         );
       }
 

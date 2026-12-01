@@ -20,7 +20,10 @@ import {
   type PersistedOnboardingDraft,
 } from "@/lib/onboarding";
 import {
+  createLanguageProficiencyFromGeneral,
   extractSyncedCareerSnapshot,
+  normalizeLanguageProficiencies,
+  serializeLanguageProficiencies,
   serializeSyncedCareerSnapshot,
   normalizeStructuredResume,
 } from "@/lib/structured-resume";
@@ -317,7 +320,31 @@ export async function saveResumeStepDraft(
         if (normalized.contact.linkedin) {
           draft.linkedin = normalized.contact.linkedin;
         }
+        if (
+          (!draft.languageProficiencies || draft.languageProficiencies.length === 0) &&
+          normalized.languages &&
+          normalized.languages.length > 0
+        ) {
+          draft.languageProficiencies = normalized.languages.map((entry, idx) =>
+            createLanguageProficiencyFromGeneral(entry.language, entry.general, `lang-${idx + 1}`)
+          );
+        }
       }
+    }
+  }
+
+  if (formData.has("languageProficiencies")) {
+    const rawLangs = String(formData.get("languageProficiencies") ?? "").trim();
+    if (rawLangs) {
+      let parsedLangs: unknown;
+      try {
+        parsedLangs = JSON.parse(rawLangs);
+      } catch {
+        throw new OnboardingPersistenceError("Invalid language proficiency data submitted.");
+      }
+      draft.languageProficiencies = normalizeLanguageProficiencies(parsedLangs);
+    } else {
+      draft.languageProficiencies = [];
     }
   }
 
@@ -418,6 +445,21 @@ export async function saveCareerStepDraft(
     ["MX"]
   );
 
+  if (formData.has("languageProficiencies")) {
+    const rawLangs = String(formData.get("languageProficiencies") ?? "").trim();
+    if (rawLangs) {
+      let parsedLangs: unknown;
+      try {
+        parsedLangs = JSON.parse(rawLangs);
+      } catch {
+        throw new OnboardingPersistenceError("Invalid language proficiency data submitted.");
+      }
+      draft.languageProficiencies = normalizeLanguageProficiencies(parsedLangs);
+    } else {
+      draft.languageProficiencies = [];
+    }
+  }
+
   return writeOnboardingDraft(draft, authedDeps);
 }
 
@@ -461,6 +503,12 @@ export async function completeOnboarding(
     structuredContent.experience[0]?.title?.trim() ||
     "Data & Tech Specialist";
   const syncedCareer = extractSyncedCareerSnapshot(structuredContent, targetRole);
+  const effectiveLanguages =
+    draft.languageProficiencies && draft.languageProficiencies.length > 0
+      ? normalizeLanguageProficiencies(draft.languageProficiencies)
+      : (structuredContent.languages ?? []).map((entry, idx) =>
+          createLanguageProficiencyFromGeneral(entry.language, entry.general, `lang-${idx + 1}`)
+        );
 
   const {
     first: { error: profileError },
@@ -488,6 +536,7 @@ export async function completeOnboarding(
           phone_encrypted: phoneEncrypted,
           address_encrypted: addressEncrypted,
           synced_career_json: serializeSyncedCareerSnapshot(syncedCareer),
+          languages_json: serializeLanguageProficiencies(effectiveLanguages),
         },
         { onConflict: "user_id" }
       ),

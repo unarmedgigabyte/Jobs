@@ -1,6 +1,9 @@
 import {
+  createLanguageProficiencyFromGeneral,
   extractContactAndLocationFromText,
   parseResumeTextToStructured,
+  type LanguageProficiencyEntry,
+  type StructuredCertificationEntry,
   type StructuredEducationEntry,
   type StructuredExperienceEntry,
   type StructuredProjectEntry,
@@ -41,6 +44,8 @@ export interface ParsedCvResult {
   experienceEntries: StructuredExperienceEntry[];
   educationEntries: StructuredEducationEntry[];
   projectEntries: StructuredProjectEntry[];
+  certificationEntries: StructuredCertificationEntry[];
+  languageProficiencies: LanguageProficiencyEntry[];
   structuredContent: StructuredResumeContent;
   rawText: string;
 }
@@ -60,9 +65,13 @@ export async function extractTextFromFile(buffer: Buffer, fileName: string): Pro
   const ext = getResumeExtension(fileName);
 
   if (ext === "pdf") {
-    const { PDFParse } = await import("pdf-parse");
-    const parser = new PDFParse({ data: new Uint8Array(buffer) });
+    let parser: {
+      getText: () => Promise<{ text?: string }>;
+      destroy: () => Promise<void>;
+    } | null = null;
     try {
+      const { PDFParse } = await import("pdf-parse");
+      parser = new PDFParse({ data: new Uint8Array(buffer) });
       const data = await parser.getText();
       const text = (data.text ?? "").trim();
       if (!text) {
@@ -73,12 +82,22 @@ export async function extractTextFromFile(buffer: Buffer, fileName: string): Pro
       return text;
     } catch (error) {
       if (error instanceof ResumeExtractionError) throw error;
+      const errName = error instanceof Error ? error.name : "";
+      const errMessage = error instanceof Error ? error.message : String(error ?? "");
+      if (/password|encrypt/i.test(`${errName} ${errMessage}`)) {
+        throw new ResumeExtractionError(
+          "This PDF is password-protected or encrypted. Please unlock it or upload an unencrypted .pdf or .docx file.",
+          { cause: error }
+        );
+      }
       throw new ResumeExtractionError(
         "Unable to read PDF file. It may be corrupted, encrypted, or not a valid PDF.",
         { cause: error }
       );
     } finally {
-      await parser.destroy().catch(() => {});
+      if (parser) {
+        await parser.destroy().catch(() => {});
+      }
     }
   }
 
@@ -141,6 +160,9 @@ export function parseCvTextWithHeuristics(text: string): ParsedCvResult {
 
   const workHistory = structured.experience.flatMap(flattenExperienceEntry);
   const education = structured.education.map(flattenEducationEntry).filter(Boolean);
+  const languageProficiencies = (structured.languages ?? []).map((entry, idx) =>
+    createLanguageProficiencyFromGeneral(entry.language, entry.general, `lang-${idx + 1}`)
+  );
 
   return {
     fullName: structured.contact.fullName || "Applicant",
@@ -159,6 +181,8 @@ export function parseCvTextWithHeuristics(text: string): ParsedCvResult {
     experienceEntries: structured.experience,
     educationEntries: structured.education,
     projectEntries: structured.projects,
+    certificationEntries: structured.certifications ?? [],
+    languageProficiencies,
     structuredContent: structured,
     rawText: text,
   };

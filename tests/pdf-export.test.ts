@@ -509,3 +509,87 @@ test("generateStructuredAtsVectorPdf paginates long structured resumes cleanly w
   assert.ok(minY >= 39, `Structured PDF text overflowed bottom margin: minY=${minY}`);
   assert.ok(maxY <= 792 - 40 + 1, `Structured PDF text overflowed top margin: maxY=${maxY}`);
 });
+
+test("generateStructuredAtsVectorPdf renders Certifications section cleanly", async () => {
+  const structured: StructuredResumeContent = {
+    contact: {
+      fullName: "Elena Morales",
+      email: "elena@example.com",
+      phone: "+52 55 1234 5678",
+      location: "Mexico City, Mexico",
+    },
+    summary: "Senior Data Analyst.",
+    skills: ["SQL", "Power BI"],
+    experience: [],
+    education: [],
+    projects: [],
+    certifications: [
+      {
+        id: "cert-1",
+        name: "AWS Certified Data Engineer",
+        issuer: "Amazon Web Services",
+        issueDate: "Jan 2024",
+        expirationDate: "Jan 2027",
+        credentialId: "AWS-DE-442",
+      },
+    ],
+  };
+
+  const doc = generateStructuredAtsVectorPdf(structured);
+  const { text } = await extractPdfTextAndPages(doc);
+  assert.ok(text.includes("CERTIFICATIONS"), `Missing CERTIFICATIONS heading in PDF:\n${text}`);
+  assert.ok(text.includes("AWS Certified Data Engineer"));
+  assert.ok(text.includes("Amazon Web Services"));
+  assert.ok(text.includes("AWS-DE-442"));
+  assert.ok(!text.includes("**"));
+});
+
+test("generateStructuredAtsVectorPdf projects 4-dimension Language Proficiency cleanly as Language (General)", async () => {
+  const structured: StructuredResumeContent = {
+    contact: {
+      fullName: "Mateo Salgado",
+      email: "mateo@example.com",
+      phone: "+52 55 1234 5678",
+      location: "Mexico City, Mexico",
+    },
+    summary: "Analytics Engineer.",
+    skills: ["SQL", "Python"],
+    experience: [],
+    education: [],
+    projects: [],
+    certifications: [],
+  };
+
+  const doc = generateStructuredAtsVectorPdf(structured, {
+    candidateLanguages: [
+      {
+        id: "lang-1",
+        language: "Spanish",
+        general: "Native",
+        reading: "Native",
+        speaking: "Native",
+        writing: "Native",
+      },
+      {
+        id: "lang-2",
+        language: "English",
+        general: "C1",
+        reading: "C2",
+        speaking: "B2",
+        writing: "C1",
+      },
+    ],
+  });
+
+  const { text } = await extractPdfTextAndPages(doc);
+  assert.ok(text.includes("LANGUAGES"), `Missing LANGUAGES heading in PDF:\n${text}`);
+  assert.ok(
+    text.includes("Spanish (Native), English (C1)"),
+    `Expected concise 'Spanish (Native), English (C1)' in PDF:\n${text}`
+  );
+  // Must NOT clutter ATS Vector PDF with 4 sub-level dimensions
+  assert.ok(!text.includes("Reading"), `Unexpected 'Reading' sub-level in PDF:\n${text}`);
+  assert.ok(!text.includes("Speaking"), `Unexpected 'Speaking' sub-level in PDF:\n${text}`);
+  assert.ok(!text.includes("Writing"), `Unexpected 'Writing' sub-level in PDF:\n${text}`);
+  assert.ok(!text.includes("C2"), `Per-skill override C2 must not leak into concise PDF projection:\n${text}`);
+});
