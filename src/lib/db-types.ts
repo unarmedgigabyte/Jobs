@@ -58,6 +58,7 @@ export interface Database {
           address_encrypted: Json | null;
           synced_resume_id: string | null;
           synced_career_json: Json | null;
+          languages_json: Json;
           created_at: string;
           updated_at: string;
         };
@@ -80,6 +81,7 @@ export interface Database {
           address_encrypted?: Json | null;
           synced_resume_id?: string | null;
           synced_career_json?: Json | null;
+          languages_json?: Json;
           created_at?: string;
           updated_at?: string;
         };
@@ -102,6 +104,7 @@ export interface Database {
           address_encrypted?: Json | null;
           synced_resume_id?: string | null;
           synced_career_json?: Json | null;
+          languages_json?: Json;
           created_at?: string;
           updated_at?: string;
         };
@@ -257,7 +260,7 @@ export interface Database {
           experience_years: number | null;
           raw_text: string;
           status: JobPostingStatus;
-          posted_at: string;
+          posted_at: string | null;
           first_seen_at: string;
           last_seen_at: string;
           freshness_verdict: FreshnessVerdict;
@@ -283,7 +286,7 @@ export interface Database {
           experience_years?: number | null;
           raw_text: string;
           status?: JobPostingStatus;
-          posted_at?: string;
+          posted_at?: string | null;
           first_seen_at?: string;
           last_seen_at?: string;
           freshness_verdict?: FreshnessVerdict;
@@ -309,7 +312,7 @@ export interface Database {
           experience_years?: number | null;
           raw_text?: string;
           status?: JobPostingStatus;
-          posted_at?: string;
+          posted_at?: string | null;
           first_seen_at?: string;
           last_seen_at?: string;
           freshness_verdict?: FreshnessVerdict;

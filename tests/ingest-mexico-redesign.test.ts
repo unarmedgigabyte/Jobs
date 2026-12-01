@@ -151,26 +151,27 @@ test("isGlobalMiddlemanRemoteJob flags global remote boards by prefixed source, 
   );
 });
 
-test("expanded Company Watchlist has 40-60 active Mexico/CDMX employers across Workday, Greenhouse, Lever, and Ashby", () => {
+test("expanded Company Watchlist has 55+ active Mexico/CDMX employers across Workday, Greenhouse, Lever, Ashby, Workable, and SmartRecruiters", () => {
   const active = COMPANY_WATCHLIST.filter((e) => !e.dormant);
   assert.ok(
-    active.length >= 40 && active.length <= 60,
-    `expected 40-60 active Watchlist entries, got ${active.length}`
+    active.length >= 55,
+    `expected >= 55 active Watchlist entries, got ${active.length}`
   );
 
   // Unique company names and adapter slugs
   const uniqueNames = new Set(active.map((e) => e.company.toLowerCase()));
   assert.equal(uniqueNames.size, active.length);
 
-  // All four direct ATS adapters represented
+  // All six direct ATS adapters represented
   const adaptersPresent = new Set(active.map((e) => e.adapter));
-  for (const ats of ["workday", "greenhouse", "lever", "ashby"] as const) {
+  for (const ats of ["workday", "greenhouse", "lever", "ashby", "workable", "smartrecruiters"] as const) {
     assert.ok(adaptersPresent.has(ats), `expected active Watchlist coverage for ${ats}`);
   }
 
-  // Every active entry targets Mexico, active Sectors (data/tech), and valid ATS params
+  // Every active entry targets Mexico, active Sectors (data/tech), verified domain, and valid ATS params
   for (const entry of active) {
     assert.equal(entry.country, "Mexico");
+    assert.ok(entry.domain?.trim());
     assert.ok(
       entry.sector === "data" || entry.sector === "tech",
       `unexpected active sector "${entry.sector}" on ${entry.company}`
@@ -178,6 +179,8 @@ test("expanded Company Watchlist has 40-60 active Mexico/CDMX employers across W
     if (entry.adapter === "greenhouse") assert.ok(entry.params.slug?.trim());
     if (entry.adapter === "lever") assert.ok(entry.params.site?.trim());
     if (entry.adapter === "ashby") assert.ok(entry.params.board?.trim());
+    if (entry.adapter === "workable") assert.ok(entry.params.account?.trim());
+    if (entry.adapter === "smartrecruiters") assert.ok(entry.params.companyId?.trim());
     if (entry.adapter === "workday") {
       assert.ok(entry.params.tenant?.trim());
       assert.ok(entry.params.site?.trim());
@@ -795,7 +798,8 @@ test("POST /api/jobs/sync forwards cadence and maxQueries under CRON_SECRET auth
   assert.match(directWf, /cadence.*direct|--cadence direct/);
 
   const quotaWf = readFileSync(quotaWfPath, "utf8");
-  assert.match(quotaWf, /cron:\s*["']\d+\s+\d+\s+\*\s+\*\s+\*["']/);
+  assert.match(quotaWf, /workflow_dispatch:/);
+  assert.ok(!/^\s*-\s*cron:/m.test(quotaWf));
   assert.match(quotaWf, /cadence.*quota|--cadence quota/);
   assert.match(quotaWf, /max-queries|maxQueries/);
 

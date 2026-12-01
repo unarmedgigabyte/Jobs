@@ -767,6 +767,7 @@ test("POST /api/resumes supports atomic 5-CV slot override with activation and C
       address_encrypted: addrEnc as never,
       synced_resume_id: null,
       synced_career_json: null,
+      languages_json: [],
       created_at: "2026-01-01T00:00:00.000Z",
       updated_at: "2026-01-01T00:00:00.000Z",
     });
@@ -953,6 +954,7 @@ test("POST /api/resumes/[id]/sync-profile syncs only career fields and enforces 
       address_encrypted: encryptField("Calle Real 100") as never,
       synced_resume_id: null,
       synced_career_json: null,
+      languages_json: [],
       created_at: "2026-01-01T00:00:00.000Z",
       updated_at: "2026-01-01T00:00:00.000Z",
     });
@@ -1003,6 +1005,172 @@ test("POST /api/resumes/[id]/sync-profile syncs only career fields and enforces 
     assert.equal(prof.synced_resume_id, resumeId);
     // No EEO row created or mutated
     assert.equal(store.tables.eeo_responses.length, 0);
+  } finally {
+    if (previousKey === undefined) delete process.env.ENCRYPTION_MASTER_KEY;
+    else process.env.ENCRYPTION_MASTER_KEY = previousKey;
+  }
+});
+
+test("editing Certifications on the Active Resume auto-syncs profiles.synced_career_json while inactive edits do not overwrite it", async () => {
+  const previousKey = process.env.ENCRYPTION_MASTER_KEY;
+  process.env.ENCRYPTION_MASTER_KEY = randomBytes(32).toString("base64");
+
+  try {
+    const store = createInMemorySupabaseStore();
+    const user = seedAuthUser(store, {
+      email: "autosync-cert@example.com",
+      createPublicUser: true,
+    });
+    const client = store.asUser(user.id);
+
+    store.tables.profiles.push({
+      id: "prof-autosync-1",
+      user_id: user.id,
+      full_name: "Protected Full Name",
+      headline: "Initial Headline",
+      linkedin: "https://linkedin.com/in/protected",
+      city: "Mexico City",
+      region: "CDMX",
+      country: "Mexico",
+      primary_citizenship: "MX",
+      secondary_citizenship: null,
+      apply_scope: "specific",
+      apply_countries: ["MX"],
+      hide_restricted_citizenship_jobs: false,
+      employment_types: ["Full-time"],
+      phone_encrypted: encryptField("+52 55 1111 2222") as never,
+      address_encrypted: encryptField("Av. Reforma 123") as never,
+      synced_resume_id: null,
+      synced_career_json: null,
+      languages_json: [],
+      created_at: "2026-01-01T00:00:00.000Z",
+      updated_at: "2026-01-01T00:00:00.000Z",
+    });
+
+    // Create Active Resume #1 and Inactive Resume #2
+    const activeCreate = await handleCreateResumeProfile(
+      new Request("http://localhost:3000/api/resumes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: "Active Data CV",
+          targetRole: "Senior Data Engineer",
+          isActive: true,
+        }),
+      }),
+      { supabase: client }
+    );
+    assert.equal(activeCreate.status, 201);
+    const activeProfile = (
+      (await activeCreate.json()) as {
+        profile: { id: string; structuredContent: Record<string, unknown> };
+      }
+    ).profile;
+
+    const inactiveCreate = await handleCreateResumeProfile(
+      new Request("http://localhost:3000/api/resumes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: "Inactive Backup CV",
+          targetRole: "Product Analyst",
+          isActive: false,
+        }),
+      }),
+      { supabase: client }
+    );
+    assert.equal(inactiveCreate.status, 201);
+    const inactiveProfile = (
+      (await inactiveCreate.json()) as {
+        profile: { id: string; structuredContent: Record<string, unknown> };
+      }
+    ).profile;
+
+    // Edit Certifications on the Active Resume -> must auto-sync to profiles.synced_career_json
+    const activePatchRes = await handleUpdateResumeProfile(
+      new Request(`http://localhost:3000/api/resumes/${activeProfile.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          structuredContent: {
+            ...activeProfile.structuredContent,
+            contact: {
+              fullName: "CV Contact Name Should Not Overwrite Profile",
+              email: "cv@example.com",
+              phone: "+52 55 9999 0000",
+              location: "Guadalajara",
+            },
+            certifications: [
+              {
+                id: "cert-aws-1",
+                name: "AWS Certified Data Engineer – Associate",
+                issuer: "Amazon Web Services",
+                issueDate: "Mar 2025",
+                expirationDate: "Expected Mar 2028",
+                credentialId: "AWS-DE-777",
+              },
+            ],
+          },
+        }),
+      }),
+      activeProfile.id,
+      { supabase: client }
+    );
+    assert.equal(activePatchRes.status, 200);
+
+    const profAfterActive = store.tables.profiles[0];
+    assert.equal(profAfterActive.synced_resume_id, activeProfile.id);
+    const syncedAfterActive = profAfterActive.synced_career_json as {
+      certifications?: Array<{ name: string; issuer: string; expirationDate?: string }>;
+    } | null;
+    assert.ok(syncedAfterActive, "Expected profiles.synced_career_json to be populated");
+    assert.equal(syncedAfterActive.certifications?.length, 1);
+    assert.equal(
+      syncedAfterActive.certifications?.[0]?.name,
+      "AWS Certified Data Engineer – Associate"
+    );
+    assert.equal(syncedAfterActive.certifications?.[0]?.expirationDate, "Expected Mar 2028");
+    // Contact PII must NEVER be overwritten
+    assert.equal(profAfterActive.full_name, "Protected Full Name");
+    assert.ok(isEncryptedField(profAfterActive.phone_encrypted));
+    assert.ok(isEncryptedField(profAfterActive.address_encrypted));
+    assert.equal(decryptField(profAfterActive.phone_encrypted), "+52 55 1111 2222");
+    assert.equal(decryptField(profAfterActive.address_encrypted), "Av. Reforma 123");
+
+    // Edit Certifications on the INACTIVE Resume -> must NOT overwrite profiles.synced_career_json
+    const inactivePatchRes = await handleUpdateResumeProfile(
+      new Request(`http://localhost:3000/api/resumes/${inactiveProfile.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          structuredContent: {
+            ...inactiveProfile.structuredContent,
+            certifications: [
+              {
+                id: "cert-inactive-1",
+                name: "Inactive Only Certification",
+                issuer: "Other Issuer",
+                issueDate: "Jan 2024",
+              },
+            ],
+          },
+        }),
+      }),
+      inactiveProfile.id,
+      { supabase: client }
+    );
+    assert.equal(inactivePatchRes.status, 200);
+
+    const profAfterInactive = store.tables.profiles[0];
+    assert.equal(profAfterInactive.synced_resume_id, activeProfile.id);
+    const syncedAfterInactive = profAfterInactive.synced_career_json as {
+      certifications?: Array<{ name: string }>;
+    };
+    assert.equal(syncedAfterInactive.certifications?.length, 1);
+    assert.equal(
+      syncedAfterInactive.certifications?.[0]?.name,
+      "AWS Certified Data Engineer – Associate"
+    );
   } finally {
     if (previousKey === undefined) delete process.env.ENCRYPTION_MASTER_KEY;
     else process.env.ENCRYPTION_MASTER_KEY = previousKey;

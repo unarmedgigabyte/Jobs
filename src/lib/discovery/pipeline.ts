@@ -1,5 +1,10 @@
 import { defaultRegistry, AdapterRegistry } from "./registry";
-import { normalizeToDbJobPosting, normalizeToJobPosting } from "./normalize";
+import {
+  deterministicJobPostingId,
+  normalizeToDbJobPosting,
+  normalizeToJobPosting,
+  parsePostedDateToIso,
+} from "./normalize";
 import { runDiscoveryFilter } from "./filters";
 import { canonicalizeSourceUrl } from "./url";
 import { MS_PER_DAY, STALE_CLOSE_AFTER_DAYS } from "./freshness";
@@ -108,22 +113,11 @@ export interface SyncResult {
   staleClosed?: number;
 }
 
-export function parseJobDate(dateStr: string | null | undefined): number {
-  if (!dateStr || dateStr === "date unknown") return 0;
-  const parsed = Date.parse(dateStr);
-  if (!isNaN(parsed)) return parsed;
-
-  // Handle Workday relative format like "Posted 3 Days Ago", "Posted Today", "Posted Yesterday"
-  const lower = dateStr.toLowerCase();
-  const now = Date.now();
-  if (lower.includes("today") || lower.includes("just posted")) return now;
-  if (lower.includes("yesterday")) return now - MS_PER_DAY;
-  const daysMatch = lower.match(/posted\s+(\d+)\+?\s+days?\s+ago/);
-  if (daysMatch) {
-    const days = parseInt(daysMatch[1], 10);
-    return now - days * MS_PER_DAY;
-  }
-  return 0;
+export function parseJobDate(dateStr: string | null | undefined, now: Date = new Date()): number {
+  const iso = parsePostedDateToIso(dateStr, now);
+  if (!iso) return 0;
+  const parsed = Date.parse(iso);
+  return Number.isFinite(parsed) ? parsed : 0;
 }
 
 export function deduplicateRawJobs(jobs: RawJob[]): RawJob[] {
@@ -201,11 +195,15 @@ export async function upsertNormalizedJobPostings(
     return { rows: [], upserted: 0 };
   }
 
-  // Load existing rows so we preserve id & first_seen_at and detect re-stamping
-  const existingByUrl = new Map<
-    string,
-    Pick<TableRow<"job_postings">, "id" | "source_url" | "first_seen_at" | "posted_at" | "status">
-  >();
+  // Load existing rows by both source_url and candidate primary keys so we preserve
+  // id & first_seen_at, detect re-stamping, and reconcile rotating upstream URLs
+  // without hitting job_postings_pkey violations.
+  type ExistingPostingSnapshot = Pick<
+    TableRow<"job_postings">,
+    "id" | "source_url" | "first_seen_at" | "posted_at" | "status"
+  >;
+  const existingByUrl = new Map<string, ExistingPostingSnapshot>();
+  const existingById = new Map<string, ExistingPostingSnapshot>();
 
   for (const urlChunk of chunkArray(canonicalUrls, DB_CHUNK_SIZE)) {
     const { data, error } = await supabase
@@ -218,12 +216,46 @@ export async function upsertNormalizedJobPostings(
     }
     for (const row of data ?? []) {
       existingByUrl.set(row.source_url, row);
+      existingById.set(row.id, row);
     }
   }
 
-  const inserts: TableInsert<"job_postings">[] = [];
+  const candidateIds = new Set<string>();
+  for (const [canonicalUrl, { raw }] of byCanonicalUrl.entries()) {
+    const extKey = raw.externalKey?.trim();
+    if (extKey) candidateIds.add(extKey);
+    candidateIds.add(deterministicJobPostingId(canonicalUrl));
+  }
+  const missingIdsToQuery = Array.from(candidateIds).filter((id) => !existingById.has(id));
+  for (const idChunk of chunkArray(missingIdsToQuery, DB_CHUNK_SIZE)) {
+    const { data, error } = await supabase
+      .from("job_postings")
+      .select("id, source_url, first_seen_at, posted_at, status")
+      .in("id", idChunk);
+
+    if (error) {
+      throw new Error(`Failed reading existing job_postings by id: ${error.message}`);
+    }
+    for (const row of data ?? []) {
+      existingById.set(row.id, row);
+      existingByUrl.set(row.source_url, row);
+    }
+  }
+
+  const upsertByIdRows: TableInsert<"job_postings">[] = [];
+  const upsertByUrlRows: TableInsert<"job_postings">[] = [];
+  const seenRowIds = new Set<string>();
+  const seenSourceUrls = new Set<string>();
+
   for (const [canonicalUrl, { raw, adapterId }] of byCanonicalUrl.entries()) {
-    const existing = existingByUrl.get(canonicalUrl);
+    const existingUrlRow = existingByUrl.get(canonicalUrl);
+    const extKey = raw.externalKey?.trim();
+    const deterministicId = deterministicJobPostingId(canonicalUrl);
+    const existingIdRow =
+      (extKey ? existingById.get(extKey) : undefined) ??
+      existingById.get(deterministicId);
+    const existing = existingUrlRow ?? existingIdRow;
+
     const normalized = normalizeToDbJobPosting(raw, {
       source: raw.source ?? adapterId,
       now: options.now,
@@ -232,17 +264,41 @@ export async function upsertNormalizedJobPostings(
       existingPostedAt: existing?.posted_at ?? null,
       existingId: existing?.id ?? null,
     });
-    if (normalized) {
-      inserts.push(normalized);
+    if (!normalized || !normalized.id) continue;
+
+    // Guarantee each batch never contains duplicate primary keys or canonical URLs
+    if (seenRowIds.has(normalized.id) || seenSourceUrls.has(normalized.source_url)) {
+      continue;
+    }
+    seenRowIds.add(normalized.id);
+    seenSourceUrls.add(normalized.source_url);
+
+    // When an existing row matched by external key / id now arrives under a rotated URL,
+    // conflict on `id` so Postgres updates `source_url` cleanly instead of failing pkey.
+    if (!existingUrlRow && existingIdRow && existingIdRow.source_url !== normalized.source_url) {
+      upsertByIdRows.push(normalized);
+    } else {
+      upsertByUrlRows.push(normalized);
     }
   }
 
-  if (inserts.length === 0) {
+  if (upsertByIdRows.length === 0 && upsertByUrlRows.length === 0) {
     return { rows: [], upserted: 0 };
   }
 
   const persistedRows: TableRow<"job_postings">[] = [];
-  for (const chunk of chunkArray(inserts, DB_CHUNK_SIZE)) {
+  for (const chunk of chunkArray(upsertByIdRows, DB_CHUNK_SIZE)) {
+    const { data, error } = await supabase
+      .from("job_postings")
+      .upsert(chunk, { onConflict: "id" })
+      .select("*");
+
+    if (error) {
+      throw new Error(`Failed upserting job_postings: ${error.message}`);
+    }
+    persistedRows.push(...(data ?? []));
+  }
+  for (const chunk of chunkArray(upsertByUrlRows, DB_CHUNK_SIZE)) {
     const { data, error } = await supabase
       .from("job_postings")
       .upsert(chunk, { onConflict: "source_url" })

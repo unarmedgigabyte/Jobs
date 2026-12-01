@@ -1,4 +1,8 @@
-import { createClient } from "@/lib/supabase/server";
+import { createClient, getRequestAuthUser } from "@/lib/supabase/server";
+import {
+  runPairWithMissingUserRowFallback,
+  runWithMissingUserRowFallback,
+} from "@/lib/supabase/user-row-fallback";
 import type { SupabaseLikeClient } from "@/lib/supabase/client-like";
 import type { Json } from "@/lib/db-types";
 import { decryptFieldOrEmpty, encryptField } from "@/lib/encryption";
@@ -6,8 +10,12 @@ import {
   normalizeCountryCodeList,
   normalizeNullableIsoCode,
 } from "@/lib/onboarding";
+import { mergeParsedLanguageProficiencies } from "@/lib/structured-inputs";
 import {
+  normalizeLanguageProficiencies,
   normalizeSyncedCareerSnapshot,
+  serializeLanguageProficiencies,
+  type LanguageProficiencyEntry,
   type SyncedCareerSnapshot,
 } from "@/lib/structured-resume";
 
@@ -44,6 +52,7 @@ export interface DecryptedCandidateProfile {
   applyCountries: string[];
   hideRestrictedCitizenshipJobs: boolean;
   employmentTypes: string[];
+  languageProficiencies: LanguageProficiencyEntry[];
   syncedResumeId?: string | null;
   syncedCareer?: SyncedCareerSnapshot | null;
 }
@@ -71,6 +80,112 @@ function encryptOrNull(value: string): Json | null {
   return encryptField(trimmed) as unknown as Json;
 }
 
+export async function loadCandidateLanguages(
+  deps: ProfileServiceDeps = {}
+): Promise<LanguageProficiencyEntry[]> {
+  const supabase = await resolveSupabase(deps);
+  const {
+    data: { user },
+    error: authError,
+  } = await getRequestAuthUser(supabase);
+
+  if (authError || !user) return [];
+
+  const { data, error } = await supabase
+    .from("profiles")
+    .select("languages_json")
+    .eq("user_id", user.id)
+    .maybeSingle();
+
+  if (error || !data) return [];
+  return normalizeLanguageProficiencies(data.languages_json);
+}
+
+/**
+ * Merges newly parsed Language Proficiency entries into the authenticated user's
+ * Candidate Profile without touching PII, Citizenship, Apply Scope, or EEO Responses.
+ */
+export async function mergeCandidateProfileLanguages(
+  parsedLanguages: unknown,
+  deps: ProfileServiceDeps = {}
+): Promise<LanguageProficiencyEntry[]> {
+  const supabase = await resolveSupabase(deps);
+  const {
+    data: { user },
+    error: authError,
+  } = await getRequestAuthUser(supabase);
+
+  if (authError || !user) {
+    throw new ProfileAuthError();
+  }
+
+  const { data: existingProfile, error: lookupError } = await supabase
+    .from("profiles")
+    .select("id, languages_json")
+    .eq("user_id", user.id)
+    .maybeSingle();
+
+  if (lookupError) {
+    throw new ProfilePersistenceError(
+      `Failed to read Candidate Profile languages: ${lookupError.message}`,
+      { cause: lookupError }
+    );
+  }
+
+  const existing = normalizeLanguageProficiencies(existingProfile?.languages_json);
+  const merged = mergeParsedLanguageProficiencies(existing, parsedLanguages);
+
+  if (existingProfile) {
+    if (merged.length === existing.length) {
+      return merged;
+    }
+
+    const { error: updateError } = await supabase
+      .from("profiles")
+      .update({ languages_json: serializeLanguageProficiencies(merged) })
+      .eq("user_id", user.id);
+
+    if (updateError) {
+      throw new ProfilePersistenceError(
+        `Failed to update Candidate Profile languages: ${updateError.message}`,
+        { cause: updateError }
+      );
+    }
+
+    return merged;
+  }
+
+  if (merged.length === 0) {
+    return merged;
+  }
+
+  const {
+    result: { error: insertError },
+    userUpsertError,
+  } = await runWithMissingUserRowFallback(supabase, user, () =>
+    supabase.from("profiles").insert({
+      user_id: user.id,
+      languages_json: serializeLanguageProficiencies(merged),
+    })
+  );
+
+  if (userUpsertError) {
+    throw new ProfilePersistenceError(
+      `Failed to synchronize user account: ${userUpsertError.message}`,
+      { cause: userUpsertError }
+    );
+  }
+
+  if (insertError) {
+    throw new ProfilePersistenceError(
+      `Failed to save Candidate Profile languages: ${insertError.message}`,
+      { cause: insertError }
+    );
+  }
+
+  return merged;
+}
+
 export async function loadCandidateProfileAndEeo(
   deps: ProfileServiceDeps = {}
 ): Promise<CandidateProfileAndEeoView | null> {
@@ -78,7 +193,7 @@ export async function loadCandidateProfileAndEeo(
   const {
     data: { user },
     error: authError,
-  } = await supabase.auth.getUser();
+  } = await getRequestAuthUser(supabase);
 
   if (authError || !user) return null;
 
@@ -122,6 +237,7 @@ export async function loadCandidateProfileAndEeo(
           : ["MX"],
       hideRestrictedCitizenshipJobs: Boolean(profileRow?.hide_restricted_citizenship_jobs),
       employmentTypes: profileRow?.employment_types ?? [],
+      languageProficiencies: normalizeLanguageProficiencies(profileRow?.languages_json),
       syncedResumeId: profileRow?.synced_resume_id ?? null,
       syncedCareer: normalizeSyncedCareerSnapshot(profileRow?.synced_career_json),
     },
@@ -142,7 +258,7 @@ export async function updateCandidateProfile(
   const {
     data: { user },
     error: authError,
-  } = await supabase.auth.getUser();
+  } = await getRequestAuthUser(supabase);
 
   if (authError || !user) {
     throw new ProfileAuthError();
@@ -164,21 +280,6 @@ export async function updateCandidateProfile(
   const veteranStatusEncrypted = encryptOrNull(veteranStatus);
   const disabilityStatusEncrypted = encryptOrNull(disabilityStatus);
 
-  // 1. Ensure public.users row exists
-  const { error: userError } = await supabase.from("users").upsert(
-    {
-      id: user.id,
-      email: user.email ?? "",
-    },
-    { onConflict: "id" }
-  );
-  if (userError) {
-    throw new ProfilePersistenceError(
-      `Failed to synchronize user account: ${userError.message}`,
-      { cause: userError }
-    );
-  }
-
   // Support both new `primaryCitizenship` and legacy `citizenshipStatus` field names
   const rawPrimaryCitizenship = formData.has("primaryCitizenship")
     ? String(formData.get("primaryCitizenship") ?? "")
@@ -194,27 +295,76 @@ export async function updateCandidateProfile(
     .map((v) => String(v).trim())
     .filter(Boolean);
 
-  // 2. Upsert Candidate Profile
-  const { error: profileError } = await supabase.from("profiles").upsert(
-    {
-      user_id: user.id,
-      full_name: String(formData.get("fullName") ?? "").trim() || null,
-      city: String(formData.get("city") ?? "").trim() || null,
-      region: String(formData.get("region") ?? "").trim() || null,
-      country: String(formData.get("country") ?? "").trim() || null,
-      headline: String(formData.get("headline") ?? "").trim() || null,
-      linkedin: String(formData.get("linkedin") ?? "").trim() || null,
-      primary_citizenship: normalizeNullableIsoCode(rawPrimaryCitizenship),
-      secondary_citizenship: normalizeNullableIsoCode(rawSecondaryCitizenship),
-      apply_scope: rawApplyScope === "worldwide" ? "worldwide" : "specific",
-      apply_countries: applyCountries,
-      hide_restricted_citizenship_jobs: formData.get("hideRestrictedCitizenshipJobs") === "on",
-      employment_types: employmentTypes,
-      phone_encrypted: phoneEncrypted,
-      address_encrypted: addressEncrypted,
-    },
-    { onConflict: "user_id" }
+  let languagesJsonPatch: { languages_json: Json } | Record<string, never> = {};
+  if (formData.has("languageProficiencies")) {
+    const rawLangs = String(formData.get("languageProficiencies") ?? "").trim();
+    if (rawLangs) {
+      let parsedLangs: unknown;
+      try {
+        parsedLangs = JSON.parse(rawLangs);
+      } catch {
+        throw new ProfilePersistenceError("Invalid Language Proficiency payload submitted.");
+      }
+      languagesJsonPatch = {
+        languages_json: serializeLanguageProficiencies(
+          normalizeLanguageProficiencies(parsedLangs)
+        ),
+      };
+    } else {
+      languagesJsonPatch = { languages_json: [] };
+    }
+  }
+
+  // Upsert Candidate Profile and isolated EEO Response in parallel;
+  // only falls back to upserting public.users if Postgres reports a 23503 missing-user FK conflict.
+  const {
+    first: { error: profileError },
+    second: { error: eeoError },
+    userUpsertError,
+  } = await runPairWithMissingUserRowFallback(
+    supabase,
+    user,
+    () =>
+      supabase.from("profiles").upsert(
+        {
+          user_id: user.id,
+          full_name: String(formData.get("fullName") ?? "").trim() || null,
+          city: String(formData.get("city") ?? "").trim() || null,
+          region: String(formData.get("region") ?? "").trim() || null,
+          country: String(formData.get("country") ?? "").trim() || null,
+          headline: String(formData.get("headline") ?? "").trim() || null,
+          linkedin: String(formData.get("linkedin") ?? "").trim() || null,
+          primary_citizenship: normalizeNullableIsoCode(rawPrimaryCitizenship),
+          secondary_citizenship: normalizeNullableIsoCode(rawSecondaryCitizenship),
+          apply_scope: rawApplyScope === "worldwide" ? "worldwide" : "specific",
+          apply_countries: applyCountries,
+          hide_restricted_citizenship_jobs: formData.get("hideRestrictedCitizenshipJobs") === "on",
+          employment_types: employmentTypes,
+          phone_encrypted: phoneEncrypted,
+          address_encrypted: addressEncrypted,
+          ...languagesJsonPatch,
+        },
+        { onConflict: "user_id" }
+      ),
+    () =>
+      supabase.from("eeo_responses").upsert(
+        {
+          user_id: user.id,
+          gender_encrypted: genderEncrypted,
+          race_ethnicity_encrypted: raceEthnicityEncrypted,
+          veteran_status_encrypted: veteranStatusEncrypted,
+          disability_status_encrypted: disabilityStatusEncrypted,
+        },
+        { onConflict: "user_id" }
+      )
   );
+
+  if (userUpsertError) {
+    throw new ProfilePersistenceError(
+      `Failed to synchronize user account: ${userUpsertError.message}`,
+      { cause: userUpsertError }
+    );
+  }
 
   if (profileError) {
     throw new ProfilePersistenceError(
@@ -222,18 +372,6 @@ export async function updateCandidateProfile(
       { cause: profileError }
     );
   }
-
-  // 3. Upsert isolated EEO Response
-  const { error: eeoError } = await supabase.from("eeo_responses").upsert(
-    {
-      user_id: user.id,
-      gender_encrypted: genderEncrypted,
-      race_ethnicity_encrypted: raceEthnicityEncrypted,
-      veteran_status_encrypted: veteranStatusEncrypted,
-      disability_status_encrypted: disabilityStatusEncrypted,
-    },
-    { onConflict: "user_id" }
-  );
 
   if (eeoError) {
     throw new ProfilePersistenceError(

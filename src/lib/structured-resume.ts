@@ -41,6 +41,50 @@ export interface StructuredProjectEntry {
   bullets: string[];
 }
 
+export interface StructuredCertificationEntry {
+  id: string;
+  name: string;
+  issuer: string;
+  issueDate?: string;
+  expirationDate?: string;
+  credentialId?: string;
+  url?: string;
+}
+
+export const CEFR_PROFICIENCY_LEVELS = [
+  "A1",
+  "A2",
+  "B1",
+  "B2",
+  "C1",
+  "C2",
+  "Native",
+] as const;
+
+export type LanguageProficiencyLevel = (typeof CEFR_PROFICIENCY_LEVELS)[number];
+
+/**
+ * Full 4-dimension CEFR Language Proficiency stored on Candidate Profile (`profiles.languages_json`)
+ * and Onboarding Draft for application autofill (ADR-0005).
+ */
+export interface LanguageProficiencyEntry {
+  id: string;
+  language: string;
+  general: LanguageProficiencyLevel;
+  reading: LanguageProficiencyLevel;
+  speaking: LanguageProficiencyLevel;
+  writing: LanguageProficiencyLevel;
+}
+
+/**
+ * Concise projected language summary stored on Resume Profiles and rendered on
+ * Markdown / ATS Vector PDFs as `Language (General)` (ADR-0005).
+ */
+export interface ResumeLanguageEntry {
+  language: string;
+  general: LanguageProficiencyLevel;
+}
+
 export interface StructuredResumeContent {
   contact: StructuredResumeContact;
   summary: string;
@@ -48,12 +92,14 @@ export interface StructuredResumeContent {
   experience: StructuredExperienceEntry[];
   education: StructuredEducationEntry[];
   projects: StructuredProjectEntry[];
+  certifications?: StructuredCertificationEntry[];
+  languages?: ResumeLanguageEntry[];
 }
 
 /**
  * Career-only snapshot persisted in `profiles.synced_career_json` for future
  * browser-extension autofill. Explicitly excludes contact PII (phone/address/email),
- * Citizenship, Apply Scope, and EEO Responses (ADR-0005).
+ * Citizenship, Apply Scope, Language Proficiency, and EEO Responses (ADR-0005).
  */
 export interface SyncedCareerSnapshot {
   headline: string;
@@ -62,6 +108,7 @@ export interface SyncedCareerSnapshot {
   experience: StructuredExperienceEntry[];
   education: StructuredEducationEntry[];
   projects: StructuredProjectEntry[];
+  certifications?: StructuredCertificationEntry[];
   syncedAt?: string;
 }
 
@@ -78,6 +125,9 @@ export function serializeSyncedCareerSnapshot(snapshot: SyncedCareerSnapshot): J
     experience: snapshot.experience.map((entry) => ({ ...entry, bullets: [...entry.bullets] })),
     education: snapshot.education.map((entry) => ({ ...entry })),
     projects: snapshot.projects.map((entry) => ({ ...entry, bullets: [...entry.bullets] })),
+    ...(snapshot.certifications !== undefined
+      ? { certifications: snapshot.certifications.map((entry) => ({ ...entry })) }
+      : {}),
     ...(snapshot.syncedAt ? { syncedAt: snapshot.syncedAt } : {}),
   };
 }
@@ -112,8 +162,51 @@ function buildSkillRegex(skill: string): RegExp {
   return new RegExp(`${leading}${escaped}${trailing}`, "iu");
 }
 
+const UNICODE_BULLET_GLYPHS =
+  "[•‣⁃◦∙·▪▫■□◾◽◆◇❖♦●○◉⦿▸▹►▻➤➢➣➔→»✓✔\\uF0B7\\uF0A7\\uF076\\uF0D8\\uF0FC\\uF02D]";
+const BULLET_LINE_RE = new RegExp(
+  `^\\s*(?:(?:[-*+–—]|\\d+[.)])\\s+|${UNICODE_BULLET_GLYPHS}\\s*)`,
+  "u"
+);
+const LONE_BULLET_GLYPH_RE = new RegExp(
+  `^\\s*(?:[-*+–—]|${UNICODE_BULLET_GLYPHS})\\s*$`,
+  "u"
+);
+
 function stripBulletPrefix(line: string): string {
-  return line.replace(/^\s*(?:[-*+•▪◦‣–—]|\d+[.)])\s+/, "").trim();
+  return line.replace(BULLET_LINE_RE, "").trim();
+}
+
+function mergeLoneBulletLines(lines: string[]): string[] {
+  const merged: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (LONE_BULLET_GLYPH_RE.test(trimmed) && i + 1 < lines.length) {
+      const nextTrimmed = lines[i + 1].trim();
+      if (nextTrimmed && !LONE_BULLET_GLYPH_RE.test(nextTrimmed)) {
+        merged.push(`- ${nextTrimmed}`);
+        i += 1;
+        continue;
+      }
+    }
+    merged.push(lines[i]);
+  }
+  return merged;
+}
+
+function appendBulletContinuation(bullets: string[], continuation: string): void {
+  const clean = continuation.trim();
+  if (!clean) return;
+  if (bullets.length === 0) {
+    bullets.push(clean);
+    return;
+  }
+  const prev = bullets[bullets.length - 1];
+  if (/\p{L}-$/u.test(prev) && /^\p{Ll}/u.test(clean)) {
+    bullets[bullets.length - 1] = `${prev}${clean}`;
+  } else {
+    bullets[bullets.length - 1] = `${prev} ${clean}`;
+  }
 }
 
 function stripMarkdownDecorators(line: string): string {
@@ -142,7 +235,8 @@ const MONTH_NAMES_ALT = [
 const PRESENT_ALT = "present|presente|current|now|actual|actualidad|hoy|ongoing";
 
 const DATE_TOKEN = `(?:(?:${MONTH_NAMES_ALT})\\.?\\s+(?:19|20)\\d{2}|(?:0?[1-9]|1[0-2])\\/(?:19|20)\\d{2}|(?:19|20)\\d{2}-(?:0?[1-9]|1[0-2])|(?:19|20)\\d{2})`;
-const END_DATE_TOKEN = `(?:${DATE_TOKEN}|${PRESENT_ALT})`;
+const EXPECTED_DATE_TOKEN = `(?:(?:expected|esperad[oa])(?:\\s+${DATE_TOKEN})?)`;
+const END_DATE_TOKEN = `(?:${EXPECTED_DATE_TOKEN}|${DATE_TOKEN}|${PRESENT_ALT})`;
 
 const DATE_RANGE_RE = new RegExp(
   `(?<![a-z0-9:])(${DATE_TOKEN})\\s*(?:[-–—]|\\b(?:to|a|al|hasta)\\b)\\s*(${END_DATE_TOKEN})(?![a-z0-9])`,
@@ -150,16 +244,24 @@ const DATE_RANGE_RE = new RegExp(
 );
 
 const SINGLE_DATE_RE = new RegExp(
-  `(?<![a-z0-9:])((?:${MONTH_NAMES_ALT})\\.?\\s+(?:19|20)\\d{2}|(?:0?[1-9]|1[0-2])\\/(?:19|20)\\d{2}|(?:19|20)\\d{2})(?![a-z0-9])`,
+  `(?<![a-z0-9:])(${EXPECTED_DATE_TOKEN}|(?:${MONTH_NAMES_ALT})\\.?\\s+(?:19|20)\\d{2}|(?:0?[1-9]|1[0-2])\\/(?:19|20)\\d{2}|(?:19|20)\\d{2})(?![a-z0-9])`,
   "i"
 );
 
 const PAGE_MARKER_RE = /^(?:--\s*\d+\s+of\s+\d+\s*--|page\s+\d+(?:\s+of\s+\d+)?|p[aá]gina\s+\d+(?:\s+de\s+\d+)?)$/i;
 const HORIZONTAL_RULE_RE = /^(?:[-*_]\s*){3,}$/;
-const BULLET_LINE_RE = /^\s*(?:[-*+•▪◦‣]|\d+[.)])\s+/;
 
 const DEGREE_KEYWORDS_RE =
-  /\b(b\.?s\.?c?\.?|b\.?a\.?|b\.?eng\.?|bachelor'?s?|m\.?s\.?c?\.?|m\.?a\.?|mba|master'?s?|ph\.?d\.?|doctorate|doctorado|maestr[ií]a|licenciatura|ingenier[ií]a|ing\.|lic\.|diplomado|associate'?s?|t[eé]cnico|especialidad|postgrado|posgrado|bootcamp)\b/i;
+  /\b(b\.?s\.?c?\.?|b\.?a\.?|b\.?eng\.?|b\.?tech\.?|b\.?b\.?a\.?|b\.?f\.?a\.?|b\.?com\.?|bachelor(?:'?s)?|m\.?s\.?c?\.?|m\.?a\.?|m\.?eng\.?|m\.?tech\.?|m\.?f\.?a\.?|m\.?p\.?a\.?|m\.?p\.?p\.?|mba|master(?:'?s)?|ph\.?d\.?|d\.?sc\.?|j\.?d\.?|m\.?d\.?|ll\.?[bm]\.?|doctor(?:ate|ado|a)?|maestr[ií]a|maestr[oa]|licenciatura|licenciad[oa]|ingenier[ií]a|ingenier[oa]|ing\.|lic\.|diplomado|associate(?:'?s)?|t[eé]cnico(?:\s+superior\s+universitario)?|tsu|especialidad|especializaci[oó]n|postgrado|posgrado|grado|bootcamp)\b/i;
+
+const MULTI_WORD_DEGREE_PREFIX_RE =
+  /^((?:bachelor|master|associate)\s+of\s+(?:applied\s+science|science|arts|engineering|technology|business\s+administration|fine\s+arts|laws|architecture|commerce|education|mathematics|public\s+administration|public\s+policy|finance)|doctor\s+of\s+(?:philosophy|science|engineering|medicine|education)|juris\s+doctor|t[eé]cnico\s+superior\s+universitario|ingenier[oa]\s+t[eé]cnic[oa])(?:\s*\((?:hons?\.?|honors?|b\.?s\.?c?\.?|b\.?a\.?|m\.?s\.?c?\.?|m\.?a\.?|m\.?eng\.?|ph\.?d\.?)\))?(?:(?:\s*,\s*|\s+(?:in|en|of|de)\s+|\s+)(.+))?$/i;
+
+const SINGLE_TOKEN_DEGREE_PREFIX_RE =
+  /^((?:b\.?s\.?c?\.?|b\.?a\.?|b\.?eng\.?|b\.?tech\.?|b\.?b\.?a\.?|b\.?f\.?a\.?|b\.?com\.?|m\.?s\.?c?\.?|m\.?a\.?|m\.?eng\.?|m\.?tech\.?|mba|ph\.?d\.?|j\.?d\.?|m\.?d\.?|ll\.?[bm]\.?|bachelor(?:'?s)?|master(?:'?s)?|associate(?:'?s)?|doctor(?:ate|ado|a)?|licenciatura|licenciad[oa]|ingenier[ií]a|ingenier[oa]|maestr[ií]a|maestr[oa]|ing\.|lic\.|diplomado|especialidad|especializaci[oó]n|posgrado|postgrado|grado|tsu)(?:\s*\((?:hons?\.?|honors?)\))?)(?:\s+(?:in|en|de)\s+|\s*,\s*|\s+)(.+)$/i;
+
+const EDU_DETAIL_NOISE_RE =
+  /^(?:relevant\s+coursework|coursework|materias(?:\s+relevantes)?|honors?|awards?|distinctions?|thesis|tesis|activities|actividades|societies|clubs)\s*:/i;
 
 const SCHOOL_KEYWORDS_RE =
   /\b(university|universidad|institute|instituto|tecnol[oó]gico|college|school|escuela|facultad|polytechnic|polit[eé]cnico|unam|ipn|itam|itesm|uam|udlap|udeg|uanl|an[aá]huac|ibero|iberoamericana|mit|stanford|harvard|berkeley|oxford|cambridge|coursera|udemy|platzi)\b/i;
@@ -184,6 +286,196 @@ function dedupeSkills(skills: string[]): string[] {
   return result;
 }
 
+const CEFR_LEVEL_SET = new Set<string>(CEFR_PROFICIENCY_LEVELS);
+
+export function normalizeLanguageProficiencyLevel(
+  raw: unknown,
+  fallback: LanguageProficiencyLevel = "B2"
+): LanguageProficiencyLevel {
+  if (typeof raw !== "string") return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+
+  // 1. Exact canonical match
+  if (CEFR_LEVEL_SET.has(trimmed)) {
+    return trimmed as LanguageProficiencyLevel;
+  }
+
+  const folded = stripDiacritics(trimmed).toLowerCase();
+
+  // 2. Explicit CEFR code token anywhere in string (e.g. "C1 - Advanced", "B2 (Intermedio Alto)")
+  const cefrMatch = folded.match(/(?<![a-z0-9])(a1|a2|b1|b2|c1|c2)(?![a-z0-9])/i);
+  if (cefrMatch) {
+    return cefrMatch[1].toUpperCase() as LanguageProficiencyLevel;
+  }
+
+  // 3. Native / Bilingual markers (English & Spanish)
+  if (
+    /\b(native|nativ[oa]|matern[oa]|lengua\s+materna|mother\s+tongue|first\s+language|bilingual|bilingue)\b/i.test(
+      folded
+    )
+  ) {
+    return "Native";
+  }
+
+  // 4. Qualitative bilingual mappings
+  if (/\b(mastery|proficient|dominio|maestria|near[\s-]native)\b/i.test(folded)) {
+    return "C2";
+  }
+  if (
+    /\b(advanced|avanzad[oa]|fluent|fluid[oa]|full\s+professional|profesional\s+completo|business(?:\s+fluent)?|experto|superior)\b/i.test(
+      folded
+    )
+  ) {
+    return "C1";
+  }
+  if (
+    /\b(upper[\s-]intermediate|intermedio[\s-]alto|professional(?:\s+working)?|profesional|working|conversational|conversacional|high[\s-]intermediate)\b/i.test(
+      folded
+    )
+  ) {
+    return "B2";
+  }
+  if (/\b(intermediate|intermedi[oa]|limited\s+working|medio)\b/i.test(folded)) {
+    return "B1";
+  }
+  if (/\b(elementary|pre[\s-]intermediate|pre[\s-]intermedio|basico\s+alto|elemental)\b/i.test(folded)) {
+    return "A2";
+  }
+  if (/\b(beginner|basic|basico|basica|principiante|novice|inicial|introductory)\b/i.test(folded)) {
+    return "A1";
+  }
+
+  return fallback;
+}
+
+export function createLanguageProficiencyFromGeneral(
+  language: string,
+  general: LanguageProficiencyLevel = "B2",
+  id?: string
+): LanguageProficiencyEntry {
+  const level = normalizeLanguageProficiencyLevel(general);
+  return {
+    id: id?.trim() || `lang-${stripDiacritics(language).toLowerCase().replace(/[^a-z0-9]+/g, "-") || "1"}`,
+    language: language.trim(),
+    general: level,
+    reading: level,
+    speaking: level,
+    writing: level,
+  };
+}
+
+/**
+ * Updates the General CEFR level on a Language Proficiency entry and defaults
+ * Reading, Speaking, and Writing to match (allowing subsequent per-skill overrides).
+ */
+export function updateLanguageProficiencyGeneral(
+  entry: LanguageProficiencyEntry,
+  nextGeneral: LanguageProficiencyLevel
+): LanguageProficiencyEntry {
+  const level = normalizeLanguageProficiencyLevel(nextGeneral, entry.general);
+  return {
+    ...entry,
+    general: level,
+    reading: level,
+    speaking: level,
+    writing: level,
+  };
+}
+
+export function normalizeLanguageProficiencies(input: unknown): LanguageProficiencyEntry[] {
+  if (!Array.isArray(input)) return [];
+  const seen = new Set<string>();
+  const out: LanguageProficiencyEntry[] = [];
+
+  for (let idx = 0; idx < input.length; idx++) {
+    const raw = input[idx];
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const item = raw as Record<string, unknown>;
+    const language = typeof item.language === "string" ? item.language.trim() : "";
+    if (!language || language.length > 50) continue;
+    const key = stripDiacritics(language).toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const general = normalizeLanguageProficiencyLevel(item.general, "B2");
+    const reading = normalizeLanguageProficiencyLevel(item.reading, general);
+    const speaking = normalizeLanguageProficiencyLevel(item.speaking, general);
+    const writing = normalizeLanguageProficiencyLevel(item.writing, general);
+    const id =
+      typeof item.id === "string" && item.id.trim() ? item.id.trim() : `lang-${out.length + 1}`;
+
+    out.push({
+      id,
+      language,
+      general,
+      reading,
+      speaking,
+      writing,
+    });
+  }
+
+  return out;
+}
+
+export function serializeLanguageProficiencies(
+  entries: readonly LanguageProficiencyEntry[]
+): Json {
+  return normalizeLanguageProficiencies(entries).map((entry) => ({
+    id: entry.id,
+    language: entry.language,
+    general: entry.general,
+    reading: entry.reading,
+    speaking: entry.speaking,
+    writing: entry.writing,
+  }));
+}
+
+export function normalizeResumeLanguages(input: unknown): ResumeLanguageEntry[] {
+  if (!Array.isArray(input)) return [];
+  const seen = new Set<string>();
+  const out: ResumeLanguageEntry[] = [];
+
+  for (const raw of input) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const item = raw as Record<string, unknown>;
+    const language = typeof item.language === "string" ? item.language.trim() : "";
+    if (!language || language.length > 50) continue;
+    const key = stripDiacritics(language).toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    out.push({
+      language,
+      general: normalizeLanguageProficiencyLevel(item.general, "B2"),
+    });
+  }
+
+  return out;
+}
+
+/**
+ * Projects 4-dimension Candidate Profile Language Proficiency entries into concise
+ * Resume Profile entries (`{ language, general }`), discarding Reading/Speaking/Writing sub-levels.
+ */
+export function projectLanguagesForResume(
+  entries: readonly (LanguageProficiencyEntry | ResumeLanguageEntry)[]
+): ResumeLanguageEntry[] {
+  return normalizeResumeLanguages(entries);
+}
+
+export function formatResumeLanguageLine(
+  entry: Pick<ResumeLanguageEntry, "language" | "general">
+): string {
+  return `${entry.language.trim()} (${normalizeLanguageProficiencyLevel(entry.general)})`;
+}
+
+export function formatResumeLanguagesSummary(
+  entries: readonly (LanguageProficiencyEntry | ResumeLanguageEntry)[]
+): string {
+  return projectLanguagesForResume(entries).map(formatResumeLanguageLine).join(", ");
+}
+
 export function createEmptyStructuredResume(
   overrides: Partial<StructuredResumeContent> = {}
 ): StructuredResumeContent {
@@ -200,6 +492,8 @@ export function createEmptyStructuredResume(
     experience: overrides.experience ?? [],
     education: overrides.education ?? [],
     projects: overrides.projects ?? [],
+    certifications: overrides.certifications ?? [],
+    ...(overrides.languages ? { languages: normalizeResumeLanguages(overrides.languages) } : {}),
   };
 }
 
@@ -236,7 +530,9 @@ export function normalizeStructuredResume(
     "skills" in obj ||
     "experience" in obj ||
     "education" in obj ||
-    "projects" in obj;
+    "projects" in obj ||
+    "certifications" in obj ||
+    "languages" in obj;
   if (!hasAnyKnownKey) return null;
 
   const rawContact =
@@ -325,6 +621,30 @@ export function normalizeStructuredResume(
         .filter((entry) => Boolean(entry.name || entry.bullets.length > 0))
     : [];
 
+  const certifications: StructuredCertificationEntry[] = Array.isArray(obj.certifications)
+    ? obj.certifications
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object" && !Array.isArray(item)))
+        .map((item, idx) => {
+          const entry: StructuredCertificationEntry = {
+            id: asTrimmedString(item.id) || `cert-${idx + 1}`,
+            name: asTrimmedString(item.name),
+            issuer: asTrimmedString(item.issuer),
+          };
+          const issueDate = asOptionalTrimmedString(item.issueDate);
+          if (issueDate) entry.issueDate = issueDate;
+          const expirationDate = asOptionalTrimmedString(item.expirationDate);
+          if (expirationDate) entry.expirationDate = expirationDate;
+          const credentialId = asOptionalTrimmedString(item.credentialId);
+          if (credentialId) entry.credentialId = credentialId;
+          const url = asOptionalTrimmedString(item.url);
+          if (url) entry.url = url;
+          return entry;
+        })
+        .filter((entry) => Boolean(entry.name || entry.issuer))
+    : [];
+
+  const languages = normalizeResumeLanguages(obj.languages);
+
   return {
     contact,
     summary,
@@ -332,6 +652,8 @@ export function normalizeStructuredResume(
     experience,
     education,
     projects,
+    certifications,
+    ...(languages.length > 0 ? { languages } : {}),
   };
 }
 
@@ -349,6 +671,7 @@ export function normalizeSyncedCareerSnapshot(
     experience: obj.experience,
     education: obj.education,
     projects: obj.projects,
+    certifications: obj.certifications,
   });
   if (!normalized) return null;
 
@@ -359,6 +682,7 @@ export function normalizeSyncedCareerSnapshot(
     experience: normalized.experience,
     education: normalized.education,
     projects: normalized.projects,
+    certifications: normalized.certifications ?? [],
   };
   const syncedAt = asOptionalTrimmedString(obj.syncedAt);
   if (syncedAt) snapshot.syncedAt = syncedAt;
@@ -367,7 +691,8 @@ export function normalizeSyncedCareerSnapshot(
 
 /**
  * Extracts only career fields from a structured Resume Profile for syncing into
- * `profiles.synced_career_json` (never including contact PII, Citizenship, Apply Scope, or EEO).
+ * `profiles.synced_career_json` (never including contact PII, Citizenship, Apply Scope,
+ * Language Proficiency, or EEO).
  */
 export function extractSyncedCareerSnapshot(
   structured: StructuredResumeContent,
@@ -408,8 +733,21 @@ export function extractSyncedCareerSnapshot(
       ...(p.url ? { url: p.url } : {}),
       bullets: [...p.bullets],
     })),
+    certifications: (structured.certifications ?? []).map((c, idx) => ({
+      id: c.id || `cert-${idx + 1}`,
+      name: c.name,
+      issuer: c.issuer,
+      ...(c.issueDate ? { issueDate: c.issueDate } : {}),
+      ...(c.expirationDate ? { expirationDate: c.expirationDate } : {}),
+      ...(c.credentialId ? { credentialId: c.credentialId } : {}),
+      ...(c.url ? { url: c.url } : {}),
+    })),
     syncedAt: new Date().toISOString(),
   };
+}
+
+export interface SerializeResumeMarkdownOptions {
+  candidateLanguages?: readonly (LanguageProficiencyEntry | ResumeLanguageEntry)[];
 }
 
 /**
@@ -417,7 +755,8 @@ export function extractSyncedCareerSnapshot(
  * Output is compatible with Match Score extraction, PaperResumeCanvas, and round-trip parsing.
  */
 export function serializeStructuredResumeToMarkdown(
-  structured: StructuredResumeContent
+  structured: StructuredResumeContent,
+  options: SerializeResumeMarkdownOptions = {}
 ): string {
   const blocks: string[] = [];
 
@@ -540,6 +879,43 @@ export function serializeStructuredResumeToMarkdown(
     }
   }
 
+  const certifications = structured.certifications ?? [];
+  if (certifications.length > 0) {
+    const certBlocks: string[] = ["## Certifications"];
+    for (const entry of certifications) {
+      const heading = [entry.name.trim(), entry.issuer.trim()]
+        .filter(Boolean)
+        .join(" | ");
+      const dateRange =
+        entry.issueDate?.trim() && entry.expirationDate?.trim()
+          ? `${entry.issueDate.trim()} - ${entry.expirationDate.trim()}`
+          : entry.issueDate?.trim() || entry.expirationDate?.trim() || "";
+      const metaParts = [
+        dateRange,
+        entry.credentialId?.trim() ? `Credential ID: ${entry.credentialId.trim()}` : "",
+        entry.url?.trim() || "",
+      ].filter(Boolean);
+
+      const entryLines: string[] = [];
+      if (heading) entryLines.push(`### ${heading}`);
+      if (metaParts.length > 0) entryLines.push(`*${metaParts.join(" | ")}*`);
+      if (entryLines.length > 0) {
+        certBlocks.push(entryLines.join("\n"));
+      }
+    }
+    if (certBlocks.length > 1) {
+      blocks.push(certBlocks.join("\n\n"));
+    }
+  }
+
+  const projectedLanguages =
+    options.candidateLanguages && options.candidateLanguages.length > 0
+      ? projectLanguagesForResume(options.candidateLanguages)
+      : projectLanguagesForResume(structured.languages ?? []);
+  if (projectedLanguages.length > 0) {
+    blocks.push(`## Languages\n- ${formatResumeLanguagesSummary(projectedLanguages)}`);
+  }
+
   return blocks.join("\n\n") + (blocks.length > 0 ? "\n" : "");
 }
 
@@ -554,6 +930,8 @@ type SectionKind =
   | "experience"
   | "education"
   | "projects"
+  | "certifications"
+  | "languages"
   | "other";
 
 function detectSectionHeader(rawLine: string): SectionKind | null {
@@ -613,18 +991,36 @@ function detectSectionHeader(rawLine: string): SectionKind | null {
     return "skills";
   }
 
-  // Projects
+  // Projects (English & Spanish plain-text and markdown variants)
   if (
-    /^(?:projects|key\s+projects|selected\s+projects|personal\s+projects|notable\s+projects|proyectos(?:\s+destacados|\s+personales|\s+clave)?)$/.test(
+    /^(?:(?:key|selected|personal|notable|academic|technical|engineering|research|relevant|side|software|data|independent|capstone|portfolio|university|school|major|featured)\s+)?projects?(?:\s+(?:experience|portfolio|highlights|(?:&|and)\s*(?:research|portfolio|publications)))?$|^project\s+experience$|^academic\s*(?:&|and)\s*(?:technical|personal|research)\s+projects?$|^proyectos(?:\s+(?:destacados|personales|clave|academicos|tecnicos|relevantes|escolares|profesionales|universitarios|de\s+(?:ingenieria|investigacion|software|datos)))?$|^experiencia\s+en\s+proyectos$/.test(
       cleaned
     )
   ) {
     return "projects";
   }
 
+  // Certifications & Licenses (English & Spanish)
+  if (
+    /^(?:(?:professional|technical)\s+)?certifications?$|^(?:professional\s+)?certificates?$|^licenses?\s*(?:&|and)\s*certifications?$|^certifications?\s*(?:&|and)\s*(?:licenses?|training|courses|credentials|awards)$|^courses\s*(?:&|and)\s*certifications?$|^credentials(?:\s*(?:&|and)\s*certifications?)?$|^certificaciones(?:\s+(?:profesionales|tecnicas))?$|^certificacion$|^certificados$|^licencias(?:\s+y\s+certificaciones)?$|^certificaciones\s+y\s+(?:licencias|cursos|diplomados)$|^cursos\s+y\s+certificaciones$|^diplomados\s+y\s+certificaciones$|^credenciales$/.test(
+      cleaned
+    )
+  ) {
+    return "certifications";
+  }
+
+  // Languages (English & Spanish standalone section headers)
+  if (
+    /^(?:languages?|language\s+(?:proficiency|skills)|spoken\s+languages?|languages?\s*(?:&|and)\s*proficiency|idiomas(?:\s+y\s+niveles)?|lenguas|dominio\s+de\s+idiomas|competencia\s+linguistica)$/.test(
+      cleaned
+    )
+  ) {
+    return "languages";
+  }
+
   // Other trailing sections that end current section
   if (
-    /^(?:certifications?|licenses?(?:\s*(?:&|and)\s*certifications?)?|certificaciones|licencias|awards?|honors?|premios|reconocimientos|publications?|publicaciones|languages?|idiomas|volunteer(?:ing)?|voluntariado|references?|referencias|interests?|intereses|additional\s+information|informacion\s+adicional)$/.test(
+    /^(?:awards?|honors?|premios|reconocimientos|publications?|publicaciones|volunteer(?:ing)?|voluntariado|references?|referencias|interests?|intereses|additional\s+information|informacion\s+adicional)$/.test(
       cleaned
     )
   ) {
@@ -644,6 +1040,12 @@ function detectSectionHeader(rawLine: string): SectionKind | null {
     }
     if (cleaned.startsWith("projects") || cleaned.startsWith("proyectos")) {
       return "projects";
+    }
+    if (cleaned.startsWith("certif") || cleaned.startsWith("licens") || cleaned.startsWith("licenc")) {
+      return "certifications";
+    }
+    if (cleaned.startsWith("language") || cleaned.startsWith("idioma")) {
+      return "languages";
     }
     if (cleaned.startsWith("summary") || cleaned.startsWith("resumen") || cleaned.startsWith("perfil")) {
       return "summary";
@@ -804,9 +1206,49 @@ function isMetadataLine(rawLine: string): boolean {
   return false;
 }
 
-function parseExperienceSection(lines: string[]): StructuredExperienceEntry[] {
+const PROSE_CONTINUATION_START_RE =
+  /^(?:and|or|but|with|for|to|at|in|on|by|of|from|via|using|through|across|into|while|where|that|which|who|reducing|improving|achieving|delivering|enabling|saving|cutting|increasing|processing|serving|supporting|building|creating|leading|managing|working|automating|migrating|optimizing|y|o|pero|con|para|en|por|de|del|desde|mediante|usando|reduciendo|mejorando|logrando|ahorrando|procesando)\b/i;
+
+function looksLikeHeaderNounSegment(segment: string): boolean {
+  const trimmed = segment.trim();
+  if (!trimmed || trimmed.length > 55) return false;
+  if (/[.!?%$]/.test(trimmed)) return false;
+  if (/^\p{Ll}/u.test(trimmed)) return false;
+  if (PROSE_CONTINUATION_START_RE.test(trimmed)) return false;
+  const words = trimmed.split(/\s+/).filter(Boolean);
+  if (words.length === 0 || words.length > 7) return false;
+  return true;
+}
+
+function hasCleanDatelessRoleCompanyHeader(cleaned: string): boolean {
+  if (!cleaned || cleaned.length > 85) return false;
+  if (/^\p{Ll}/u.test(cleaned)) return false;
+  if (/[.!?%$,;]$/.test(cleaned)) return false;
+  if (PROSE_CONTINUATION_START_RE.test(cleaned)) return false;
+
+  if (cleaned.includes("|")) {
+    const parts = cleaned.split("|").map((p) => p.trim()).filter(Boolean);
+    return parts.length >= 2 && parts.length <= 3 && parts.every(looksLikeHeaderNounSegment);
+  }
+
+  const dashParts = cleaned.split(/\s+(?:—|–|-)\s+/).map((p) => p.trim()).filter(Boolean);
+  if (dashParts.length >= 2 && dashParts.length <= 3) {
+    return dashParts.every(looksLikeHeaderNounSegment);
+  }
+
+  const atMatch = cleaned.match(/^(.+?)\s+(?:at|@|en)\s+(.+)$/i);
+  if (atMatch) {
+    return looksLikeHeaderNounSegment(atMatch[1]) && looksLikeHeaderNounSegment(atMatch[2]);
+  }
+
+  return false;
+}
+
+function parseExperienceSection(rawLines: string[]): StructuredExperienceEntry[] {
+  const lines = mergeLoneBulletLines(rawLines);
   const entries: StructuredExperienceEntry[] = [];
   let current: StructuredExperienceEntry | null = null;
+  let lastLineWasBullet = false;
 
   const flush = () => {
     if (!current) return;
@@ -814,6 +1256,7 @@ function parseExperienceSection(lines: string[]): StructuredExperienceEntry[] {
       entries.push(current);
     }
     current = null;
+    lastLineWasBullet = false;
   };
 
   for (let i = 0; i < lines.length; i++) {
@@ -823,6 +1266,7 @@ function parseExperienceSection(lines: string[]): StructuredExperienceEntry[] {
     }
 
     const isH3 = /^#{3,6}\s+/.test(rawLine);
+    const isBoldLine = /^\*\*[^*]+\*\*$/.test(rawLine);
     const isBullet = BULLET_LINE_RE.test(rawLine);
     const cleaned = stripMarkdownDecorators(rawLine);
     const dateInfo = extractDateRangeFromText(cleaned);
@@ -840,6 +1284,7 @@ function parseExperienceSection(lines: string[]): StructuredExperienceEntry[] {
         current: dateInfo.current,
         bullets: [],
       };
+      lastLineWasBullet = false;
       continue;
     }
 
@@ -860,6 +1305,7 @@ function parseExperienceSection(lines: string[]): StructuredExperienceEntry[] {
       } else {
         current.bullets.push(bulletText);
       }
+      lastLineWasBullet = true;
       continue;
     }
 
@@ -914,19 +1360,38 @@ function parseExperienceSection(lines: string[]): StructuredExperienceEntry[] {
       continue;
     }
 
-    // Determine whether this non-bullet line starts a new Experience entry or is a description bullet
-    const hasRoleCompanySep =
-      cleaned.includes("|") ||
-      /\s+(?:—|–|-)\s+/.test(cleaned) ||
-      /\s+(?:at|@|en)\s+/i.test(cleaned);
+    // Determine whether this non-bullet line starts a new Experience entry or is a wrapped bullet continuation
     const nextRaw = lines[i + 1]?.trim() ?? "";
-    const nextHasDate = nextRaw ? extractDateRangeFromText(stripMarkdownDecorators(nextRaw)).foundRange : false;
+    const nextCleaned = nextRaw ? stripMarkdownDecorators(nextRaw) : "";
+    const nextHasDate = nextCleaned ? extractDateRangeFromText(nextCleaned).foundRange : false;
+    const nextIsBullet = nextRaw ? BULLET_LINE_RE.test(nextRaw) : false;
+    const startsLowercase = /^\p{Ll}/u.test(cleaned);
+    const endsSentence = /[.!?]$/.test(cleaned);
+    const cleanRoleCompanyHeader = hasCleanDatelessRoleCompanyHeader(cleaned);
+
+    const dateHeaderLooksValid =
+      dateInfo.foundRange &&
+      !startsLowercase &&
+      !endsSentence &&
+      cleaned.length <= 120 &&
+      !PROSE_CONTINUATION_START_RE.test(cleaned);
+
+    const nextDateHeaderLooksValid =
+      nextHasDate &&
+      !startsLowercase &&
+      !endsSentence &&
+      cleaned.length <= 95 &&
+      !PROSE_CONTINUATION_START_RE.test(cleaned);
+
+    const datelessHeaderLooksValid =
+      cleanRoleCompanyHeader &&
+      (isBoldLine || nextIsBullet || nextHasDate || Boolean(current && (current.company || current.startDate) && current.bullets.length === 0));
+
     const looksLikeNewHeader =
       !current ||
-      dateInfo.foundRange ||
-      (hasRoleCompanySep && current.bullets.length > 0) ||
-      (hasRoleCompanySep && Boolean(current.company || current.startDate)) ||
-      (current.bullets.length > 0 && cleaned.length <= 95 && !/[.!?]$/.test(cleaned) && (nextHasDate || hasRoleCompanySep));
+      dateHeaderLooksValid ||
+      nextDateHeaderLooksValid ||
+      datelessHeaderLooksValid;
 
     if (!current || looksLikeNewHeader) {
       flush();
@@ -941,8 +1406,17 @@ function parseExperienceSection(lines: string[]): StructuredExperienceEntry[] {
         current: dateInfo.current,
         bullets: [],
       };
+      lastLineWasBullet = false;
+    } else if (lastLineWasBullet && current.bullets.length > 0) {
+      // Merge wrapped visual line onto preceding bullet point
+      appendBulletContinuation(current.bullets, cleaned);
+    } else if (
+      current.bullets.length > 0 &&
+      (startsLowercase || !/[.!?]$/.test(current.bullets[current.bullets.length - 1]))
+    ) {
+      appendBulletContinuation(current.bullets, cleaned);
     } else {
-      // Plain-text description line without bullet prefix (common in PDF/DOCX extraction)
+      // Plain-text description line without bullet prefix
       current.bullets.push(cleaned);
     }
   }
@@ -955,8 +1429,26 @@ function splitDegreeAndField(rawDegreeChunk: string): { degree: string; field: s
   const trimmed = rawDegreeChunk.trim();
   if (!trimmed) return { degree: "", field: "" };
 
-  // "B.S., Computer Science" or "B.S., Data Science" (canonical serialized form)
-  const commaMatch = trimmed.match(/^([^,]{2,45}),\s*(.+)$/);
+  // 1. Multi-word English/Spanish degrees (e.g., "Bachelor of Science in Computer Science",
+  //    "Master of Engineering in Aerospace Engineering", "Técnico Superior Universitario en ...")
+  const multiWordMatch = trimmed.match(MULTI_WORD_DEGREE_PREFIX_RE);
+  if (multiWordMatch) {
+    const degreeEndIdx = multiWordMatch[2]
+      ? trimmed.lastIndexOf(multiWordMatch[2])
+      : trimmed.length;
+    const rawDegreePart = trimmed
+      .slice(0, degreeEndIdx)
+      .replace(/(?:\s*,\s*|\s+(?:in|en|of|de)\s*)$/i, "")
+      .trim();
+    const field = (multiWordMatch[2] ?? "").trim();
+    return {
+      degree: rawDegreePart || multiWordMatch[1].trim(),
+      field,
+    };
+  }
+
+  // 2. Canonical comma-separated form: "B.S., Computer Science" or "Bachelor of Science, Data Science"
+  const commaMatch = trimmed.match(/^([^,]{2,55}),\s*(.+)$/);
   if (commaMatch && DEGREE_KEYWORDS_RE.test(commaMatch[1])) {
     return {
       degree: commaMatch[1].trim(),
@@ -964,19 +1456,27 @@ function splitDegreeAndField(rawDegreeChunk: string): { degree: string; field: s
     };
   }
 
-  // "B.S. in Applied Mathematics" / "Licenciatura en Ciencia de Datos" / "Ingeniería en Sistemas"
-  const inMatch = trimmed.match(/^(.+?)\s+(?:in|en|of|de)\s+(.+)$/i);
-  if (inMatch && DEGREE_KEYWORDS_RE.test(inMatch[1])) {
+  // 3. Explicit "in" / "en" separator (prioritized over "of"/"de" so multi-word degrees stay intact)
+  const inEnMatch = trimmed.match(/^(.+?)\s+(?:in|en)\s+(.+)$/i);
+  if (inEnMatch && DEGREE_KEYWORDS_RE.test(inEnMatch[1])) {
     return {
-      degree: inMatch[1].trim(),
-      field: inMatch[2].trim(),
+      degree: inEnMatch[1].trim(),
+      field: inEnMatch[2].trim(),
     };
   }
 
-  // "B.S. Computer Science" / "M.S. Data Science"
-  const prefixMatch = trimmed.match(
-    /^(B\.?S\.?c?\.?|B\.?A\.?|B\.?Eng\.?|M\.?S\.?c?\.?|M\.?A\.?|MBA|Ph\.?D\.?|Bachelor'?s?|Master'?s?|Licenciatura|Ingenier[ií]a|Maestr[ií]a|Doctorado|Diplomado)\s+(.+)$/i
-  );
+  // 4. Explicit "of" / "de" separator (e.g., "Ingeniero de Software", "Bachelor of Computer Science")
+  const ofDeMatch = trimmed.match(/^(.+?)\s+(?:of|de)\s+(.+)$/i);
+  if (ofDeMatch && DEGREE_KEYWORDS_RE.test(ofDeMatch[1])) {
+    return {
+      degree: ofDeMatch[1].trim(),
+      field: ofDeMatch[2].trim(),
+    };
+  }
+
+  // 5. Abbreviated or single-word degree prefix (e.g., "B.Sc. (Hons) Computer Science",
+  //    "B.S. Computer Science", "Ingeniera Industrial", "Maestro Finanzas")
+  const prefixMatch = trimmed.match(SINGLE_TOKEN_DEGREE_PREFIX_RE);
   if (prefixMatch) {
     return {
       degree: prefixMatch[1].trim(),
@@ -984,7 +1484,13 @@ function splitDegreeAndField(rawDegreeChunk: string): { degree: string; field: s
     };
   }
 
-  return { degree: trimmed, field: "" };
+  // 6. Pure degree title with no field (e.g., "MBA", "B.S.", "Bachelor of Arts")
+  if (DEGREE_KEYWORDS_RE.test(trimmed)) {
+    return { degree: trimmed, field: "" };
+  }
+
+  // 7. No degree keyword detected -> Field of Study must NEVER default into Degree
+  return { degree: "", field: trimmed };
 }
 
 function parseEducationChunk(text: string): {
@@ -996,6 +1502,9 @@ function parseEducationChunk(text: string): {
   gpa?: string;
 } {
   let working = stripBulletPrefix(stripMarkdownDecorators(text));
+  if (!working || EDU_DETAIL_NOISE_RE.test(working)) {
+    return { school: "", degree: "", field: "", startDate: "", endDate: "" };
+  }
 
   let gpa: string | undefined;
   const gpaMatch = working.match(GPA_RE);
@@ -1027,45 +1536,130 @@ function parseEducationChunk(text: string): {
     parts = working.split("|").map((p) => p.trim()).filter(Boolean);
   } else if (/\s+(?:—|–|-)\s+/.test(working)) {
     parts = working.split(/\s+(?:—|–|-)\s+/).map((p) => p.trim()).filter(Boolean);
-  } else {
+  } else if (working) {
     parts = [working];
   }
 
   let school = "";
-  let degreeChunk = "";
+  let degree = "";
+  let field = "";
 
   if (parts.length >= 2) {
-    // Determine which segment is school vs degree
-    const firstIsSchool = SCHOOL_KEYWORDS_RE.test(parts[0]) && !DEGREE_KEYWORDS_RE.test(parts[0]);
-    const secondIsSchool = SCHOOL_KEYWORDS_RE.test(parts[1]) && !DEGREE_KEYWORDS_RE.test(parts[1]);
+    // Discard standalone location segments (e.g., "Tecnológico de Monterrey | Monterrey, Mexico")
+    const meaningful = parts.filter(
+      (part) =>
+        !(
+          isLikelyLocationSegment(part) &&
+          !SCHOOL_KEYWORDS_RE.test(part) &&
+          !DEGREE_KEYWORDS_RE.test(part)
+        )
+    );
+    const activeParts = meaningful.length > 0 ? meaningful : parts;
 
-    if (firstIsSchool && !secondIsSchool) {
-      school = parts[0];
-      degreeChunk = parts.slice(1).join(", ");
+    if (activeParts.length === 1) {
+      const only = activeParts[0];
+      if (SCHOOL_KEYWORDS_RE.test(only) && !DEGREE_KEYWORDS_RE.test(only)) {
+        school = only;
+      } else {
+        const split = splitDegreeAndField(only);
+        degree = split.degree;
+        field = split.field;
+      }
     } else {
-      degreeChunk = parts[0];
-      school = parts[1];
+      // Locate school segment first
+      let schoolIdx = activeParts.findIndex(
+        (p) => SCHOOL_KEYWORDS_RE.test(p) && !DEGREE_KEYWORDS_RE.test(p)
+      );
+      if (schoolIdx < 0) {
+        schoolIdx = activeParts.findIndex((p) => SCHOOL_KEYWORDS_RE.test(p));
+      }
+
+      // Locate degree segment (distinct from schoolIdx)
+      const degreeIdx = activeParts.findIndex(
+        (p, idx) => idx !== schoolIdx && DEGREE_KEYWORDS_RE.test(p)
+      );
+
+      if (schoolIdx >= 0) {
+        school = activeParts[schoolIdx];
+        if (degreeIdx >= 0) {
+          const split = splitDegreeAndField(activeParts[degreeIdx]);
+          degree = split.degree;
+          field = split.field;
+          const remainingFieldParts = activeParts.filter(
+            (_, idx) => idx !== schoolIdx && idx !== degreeIdx
+          );
+          if (remainingFieldParts.length > 0) {
+            field = [field, ...remainingFieldParts].filter(Boolean).join(", ");
+          }
+        } else {
+          // School + non-degree segment(s) -> field of study
+          const otherParts = activeParts.filter((_, idx) => idx !== schoolIdx);
+          const split = splitDegreeAndField(otherParts.join(", "));
+          degree = split.degree;
+          field = split.field;
+        }
+      } else if (degreeIdx >= 0) {
+        const split = splitDegreeAndField(activeParts[degreeIdx]);
+        degree = split.degree;
+        field = split.field;
+        const otherParts = activeParts.filter((_, idx) => idx !== degreeIdx);
+        // If degree already had inline field, remaining part is likely school; otherwise last part is school
+        if (otherParts.length === 1) {
+          school = otherParts[0];
+        } else if (otherParts.length >= 2) {
+          if (!field) {
+            field = otherParts[0];
+            school = otherParts.slice(1).join(", ");
+          } else {
+            school = otherParts.join(", ");
+          }
+        }
+      } else {
+        // Neither explicit school nor degree keyword: treat first as field/degree and second as school
+        const split = splitDegreeAndField(activeParts[0]);
+        degree = split.degree;
+        field = split.field;
+        school = activeParts.slice(1).join(", ");
+      }
     }
   } else if (parts.length === 1) {
     // Check comma separation: "B.S. Computer Science, Tecnológico de Monterrey"
     const commaParts = parts[0].split(/\s*,\s*/).filter(Boolean);
     if (commaParts.length >= 2) {
-      const schoolIdx = commaParts.findIndex((seg) => SCHOOL_KEYWORDS_RE.test(seg));
+      const schoolIdx = commaParts.findIndex(
+        (seg) => SCHOOL_KEYWORDS_RE.test(seg) && !DEGREE_KEYWORDS_RE.test(seg)
+      );
       if (schoolIdx >= 0) {
         school = commaParts[schoolIdx];
-        degreeChunk = commaParts.filter((_, idx) => idx !== schoolIdx).join(", ");
+        const remaining = commaParts.filter(
+          (seg, idx) =>
+            idx !== schoolIdx &&
+            !(isLikelyLocationSegment(seg) && !DEGREE_KEYWORDS_RE.test(seg))
+        );
+        const split = splitDegreeAndField(remaining.join(", "));
+        degree = split.degree;
+        field = split.field;
+      } else if (DEGREE_KEYWORDS_RE.test(commaParts[0])) {
+        const split = splitDegreeAndField(parts[0]);
+        degree = split.degree;
+        field = split.field;
+      } else if (isLikelyLocationSegment(parts[0])) {
+        // Standalone location line -> leave empty so it does not pollute degree/field
       } else {
-        degreeChunk = commaParts[0];
+        const split = splitDegreeAndField(commaParts[0]);
+        degree = split.degree;
+        field = split.field;
         school = commaParts.slice(1).join(", ");
       }
     } else if (SCHOOL_KEYWORDS_RE.test(parts[0]) && !DEGREE_KEYWORDS_RE.test(parts[0])) {
       school = parts[0];
-    } else {
-      degreeChunk = parts[0];
+    } else if (!isLikelyLocationSegment(parts[0])) {
+      const split = splitDegreeAndField(parts[0]);
+      degree = split.degree;
+      field = split.field;
     }
   }
 
-  const { degree, field } = splitDegreeAndField(degreeChunk);
   return {
     school: school.trim(),
     degree: degree.trim(),
@@ -1112,7 +1706,7 @@ function parseEducationSection(lines: string[]): StructuredEducationEntry[] {
       continue;
     }
 
-    // Two-line education entry: Line 1 is school only, Line 2 is degree/field + dates
+    // Two-line education entry: Line 1 is school only, Line 2 is degree/field + optional dates
     if (
       !isH3 &&
       current &&
@@ -1130,6 +1724,24 @@ function parseEducationSection(lines: string[]): StructuredEducationEntry[] {
       continue;
     }
 
+    // Three-line education entry: Line 1 School, Line 2 Degree only, Line 3 Field of Study only
+    if (
+      !isH3 &&
+      current &&
+      current.school &&
+      current.degree &&
+      !current.field &&
+      !parsed.school &&
+      !parsed.degree &&
+      parsed.field
+    ) {
+      current.field = parsed.field;
+      if (parsed.startDate && !current.startDate) current.startDate = parsed.startDate;
+      if (parsed.endDate && !current.endDate) current.endDate = parsed.endDate;
+      if (parsed.gpa && !current.gpa) current.gpa = parsed.gpa;
+      continue;
+    }
+
     // Two-line education entry reversed: Line 1 is degree/field only, Line 2 is school + dates
     if (
       !isH3 &&
@@ -1140,6 +1752,7 @@ function parseEducationSection(lines: string[]): StructuredEducationEntry[] {
       !parsed.degree
     ) {
       current.school = parsed.school;
+      if (!current.field && parsed.field) current.field = parsed.field;
       if (parsed.startDate && !current.startDate) current.startDate = parsed.startDate;
       if (parsed.endDate && !current.endDate) current.endDate = parsed.endDate;
       if (parsed.gpa && !current.gpa) current.gpa = parsed.gpa;
@@ -1164,9 +1777,11 @@ function parseEducationSection(lines: string[]): StructuredEducationEntry[] {
   return entries;
 }
 
-function parseProjectsSection(lines: string[]): StructuredProjectEntry[] {
+function parseProjectsSection(rawLines: string[]): StructuredProjectEntry[] {
+  const lines = mergeLoneBulletLines(rawLines);
   const entries: StructuredProjectEntry[] = [];
   let current: StructuredProjectEntry | null = null;
+  let lastLineWasBullet = false;
 
   const flush = () => {
     if (!current) return;
@@ -1174,15 +1789,17 @@ function parseProjectsSection(lines: string[]): StructuredProjectEntry[] {
       entries.push(current);
     }
     current = null;
+    lastLineWasBullet = false;
   };
 
-  for (const rawLine of lines) {
-    const trimmed = rawLine.trim();
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
     if (!trimmed || HORIZONTAL_RULE_RE.test(trimmed) || PAGE_MARKER_RE.test(trimmed)) {
       continue;
     }
 
     const isH3 = /^#{3,6}\s+/.test(trimmed);
+    const isBoldLine = /^\*\*[^*]+\*\*$/.test(trimmed);
     const isBullet = BULLET_LINE_RE.test(trimmed);
     const isItalicMeta =
       (trimmed.startsWith("*") && trimmed.endsWith("*") && !trimmed.startsWith("**")) ||
@@ -1206,6 +1823,7 @@ function parseProjectsSection(lines: string[]): StructuredProjectEntry[] {
         ...(url ? { url } : {}),
         bullets: [],
       };
+      lastLineWasBullet = false;
       continue;
     }
 
@@ -1221,6 +1839,7 @@ function parseProjectsSection(lines: string[]): StructuredProjectEntry[] {
       } else {
         current.bullets.push(bulletText);
       }
+      lastLineWasBullet = true;
       continue;
     }
 
@@ -1231,11 +1850,37 @@ function parseProjectsSection(lines: string[]): StructuredProjectEntry[] {
       continue;
     }
 
+    const nextRaw = lines[i + 1]?.trim() ?? "";
+    const nextCleaned = nextRaw ? stripMarkdownDecorators(nextRaw) : "";
+    const nextHasDate = nextCleaned ? extractDateRangeFromText(nextCleaned).foundRange : false;
+    const nextIsBullet = nextRaw ? BULLET_LINE_RE.test(nextRaw) : false;
+    const startsLowercase = /^\p{Ll}/u.test(cleaned);
+    const endsSentence = /[.!?]$/.test(cleaned);
+    const prevBulletUnclosed =
+      current !== null &&
+      current.bullets.length > 0 &&
+      !/[.!?]$/.test(current.bullets[current.bullets.length - 1]);
+
+    const looksLikeProjectHeaderWithDateOrUrl =
+      (dateInfo.foundRange || Boolean(url)) &&
+      !startsLowercase &&
+      !endsSentence &&
+      !PROSE_CONTINUATION_START_RE.test(cleaned) &&
+      cleaned.length <= 120;
+
+    const looksLikeDatelessProjectHeader =
+      !startsLowercase &&
+      !endsSentence &&
+      !PROSE_CONTINUATION_START_RE.test(cleaned) &&
+      cleaned.length <= 80 &&
+      (isBoldLine ||
+        nextHasDate ||
+        (!prevBulletUnclosed && nextIsBullet && !/[%$]/.test(cleaned)));
+
     const looksLikeNewProject =
       !current ||
-      dateInfo.foundRange ||
-      Boolean(url) ||
-      (current.bullets.length > 0 && cleaned.length <= 90 && !/[.!?]$/.test(cleaned));
+      looksLikeProjectHeaderWithDateOrUrl ||
+      looksLikeDatelessProjectHeader;
 
     if (!current || looksLikeNewProject) {
       flush();
@@ -1259,6 +1904,14 @@ function parseProjectsSection(lines: string[]): StructuredProjectEntry[] {
         ...(url ? { url } : {}),
         bullets: [],
       };
+      lastLineWasBullet = false;
+    } else if (lastLineWasBullet && current.bullets.length > 0) {
+      appendBulletContinuation(current.bullets, cleaned);
+    } else if (
+      current.bullets.length > 0 &&
+      (startsLowercase || !/[.!?]$/.test(current.bullets[current.bullets.length - 1]))
+    ) {
+      appendBulletContinuation(current.bullets, cleaned);
     } else {
       current.bullets.push(cleaned);
     }
@@ -1266,6 +1919,335 @@ function parseProjectsSection(lines: string[]): StructuredProjectEntry[] {
 
   flush();
   return entries;
+}
+
+const CREDENTIAL_ID_RE =
+  /\b(?:credential\s*id|id\s+de\s+credencial|certificate\s*id|cert\s*id|license\s*(?:id|no\.?|number|#)|folio)\s*[:#-]?\s*([A-Z0-9][A-Z0-9._-]{1,})/i;
+
+const KNOWN_CERT_ISSUER_RE =
+  /\b(amazon\s+web\s+services|aws|microsoft|google(?:\s+cloud)?|gcp|azure|coursera|databricks|snowflake|udemy|platzi|pmi|scrum\.org|scrum\s+alliance|cisco|oracle|meta|ibm|comptia|linux\s+foundation|cncf|hashicorp|tableau|salesforce|dbt\s+labs|asq|tecnol[oó]gico\s+de\s+monterrey|unam|itam|ipn|mit|stanford|harvard)\b/i;
+
+function parseCertificationLine(rawLine: string): {
+  name: string;
+  issuer: string;
+  issueDate?: string;
+  expirationDate?: string;
+  credentialId?: string;
+  url?: string;
+} {
+  let working = stripBulletPrefix(stripMarkdownDecorators(rawLine));
+
+  const urlMatch = working.match(URL_RE);
+  const url = urlMatch ? urlMatch[1].replace(/[.,;)]+$/, "") : undefined;
+  if (urlMatch) {
+    working = working.replace(urlMatch[0], " ");
+  }
+
+  const credMatch = working.match(CREDENTIAL_ID_RE);
+  const credentialId = credMatch ? credMatch[1].replace(/[.,;)|]+$/, "").trim() : undefined;
+  if (credMatch) {
+    working = working.replace(credMatch[0], " ");
+  }
+
+  let issueDate: string | undefined;
+  let expirationDate: string | undefined;
+
+  const rangeInfo = extractDateRangeFromText(working);
+  if (rangeInfo.foundRange) {
+    issueDate = rangeInfo.startDate || undefined;
+    expirationDate = rangeInfo.endDate || undefined;
+    working = rangeInfo.remainder;
+  } else {
+    const singleInfo = extractSingleDateFromText(working);
+    if (singleInfo.date) {
+      issueDate = singleInfo.date;
+      working = singleInfo.remainder;
+    }
+  }
+
+  working = working
+    .replace(/\b(?:issued|expedido|expires|vence|exp\.?|valid\s+through)\s*:?\s*/gi, "")
+    .replace(/\(\s*\)/g, "")
+    .replace(/\[\s*\]/g, "")
+    .replace(/^[\s|•·—–,-]+|[\s|•·—–,-]+$/g, "")
+    .replace(/\s*\|\s*\|\s*/g, " | ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+
+  let name = "";
+  let issuer = "";
+
+  if (working) {
+    let parts: string[] = [];
+    if (working.includes("|")) {
+      parts = working.split("|").map((p) => p.trim()).filter(Boolean);
+    } else if (/\s+(?:—|–|-)\s+/.test(working)) {
+      parts = working.split(/\s+(?:—|–|-)\s+/).map((p) => p.trim()).filter(Boolean);
+    } else {
+      parts = [working];
+    }
+
+    if (parts.length >= 2) {
+      name = parts[0];
+      issuer = parts.slice(1).join(", ");
+    } else {
+      const commaParts = parts[0].split(/\s*,\s*/).filter(Boolean);
+      if (commaParts.length >= 2 && KNOWN_CERT_ISSUER_RE.test(commaParts[commaParts.length - 1])) {
+        issuer = commaParts[commaParts.length - 1];
+        name = commaParts.slice(0, -1).join(", ");
+      } else {
+        name = parts[0];
+      }
+    }
+  }
+
+  return {
+    name: name.trim(),
+    issuer: issuer.trim(),
+    ...(issueDate ? { issueDate } : {}),
+    ...(expirationDate ? { expirationDate } : {}),
+    ...(credentialId ? { credentialId } : {}),
+    ...(url ? { url } : {}),
+  };
+}
+
+function parseCertificationsSection(rawLines: string[]): StructuredCertificationEntry[] {
+  const lines = mergeLoneBulletLines(rawLines);
+  const entries: StructuredCertificationEntry[] = [];
+  let current: StructuredCertificationEntry | null = null;
+
+  const flush = () => {
+    if (!current) return;
+    if (current.name || current.issuer) {
+      entries.push(current);
+    }
+    current = null;
+  };
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || HORIZONTAL_RULE_RE.test(trimmed) || PAGE_MARKER_RE.test(trimmed)) {
+      continue;
+    }
+
+    const isH3 = /^#{3,6}\s+/.test(trimmed);
+    const isItalicMeta =
+      (trimmed.startsWith("*") && trimmed.endsWith("*") && !trimmed.startsWith("**")) ||
+      (trimmed.startsWith("_") && trimmed.endsWith("_") && !trimmed.startsWith("__"));
+
+    const parsed = parseCertificationLine(trimmed);
+
+    // Attach metadata-only line (italic or date/credentialId/url only) to current certification
+    if (
+      current &&
+      !isH3 &&
+      (isItalicMeta ||
+        (!parsed.name &&
+          !parsed.issuer &&
+          Boolean(parsed.issueDate || parsed.expirationDate || parsed.credentialId || parsed.url)))
+    ) {
+      if (parsed.issueDate && !current.issueDate) current.issueDate = parsed.issueDate;
+      if (parsed.expirationDate && !current.expirationDate) current.expirationDate = parsed.expirationDate;
+      if (parsed.credentialId && !current.credentialId) current.credentialId = parsed.credentialId;
+      if (parsed.url && !current.url) current.url = parsed.url;
+      if (!current.issuer && parsed.issuer) current.issuer = parsed.issuer;
+      continue;
+    }
+
+    // Second line with issuer + date metadata when current cert has no issuer or dates yet
+    if (
+      current &&
+      !isH3 &&
+      !BULLET_LINE_RE.test(trimmed) &&
+      !current.issuer &&
+      !current.issueDate &&
+      parsed.name &&
+      !parsed.issuer &&
+      (parsed.issueDate || parsed.credentialId || KNOWN_CERT_ISSUER_RE.test(parsed.name))
+    ) {
+      current.issuer = parsed.name;
+      if (parsed.issueDate) current.issueDate = parsed.issueDate;
+      if (parsed.expirationDate) current.expirationDate = parsed.expirationDate;
+      if (parsed.credentialId) current.credentialId = parsed.credentialId;
+      if (parsed.url) current.url = parsed.url;
+      continue;
+    }
+
+    flush();
+    if (parsed.name || parsed.issuer) {
+      current = {
+        id: `cert-${entries.length + 1}`,
+        name: parsed.name,
+        issuer: parsed.issuer,
+        ...(parsed.issueDate ? { issueDate: parsed.issueDate } : {}),
+        ...(parsed.expirationDate ? { expirationDate: parsed.expirationDate } : {}),
+        ...(parsed.credentialId ? { credentialId: parsed.credentialId } : {}),
+        ...(parsed.url ? { url: parsed.url } : {}),
+      };
+    }
+  }
+
+  flush();
+  return entries;
+}
+
+const PROGRAMMING_LANGUAGE_EXCLUSIONS = new Set([
+  "python",
+  "sql",
+  "javascript",
+  "typescript",
+  "java",
+  "c",
+  "c++",
+  "c#",
+  ".net",
+  "go",
+  "golang",
+  "rust",
+  "scala",
+  "kotlin",
+  "swift",
+  "ruby",
+  "php",
+  "r",
+  "matlab",
+  "bash",
+  "shell",
+  "html",
+  "css",
+  "sas",
+  "vba",
+  "dax",
+  "spark",
+  "pyspark",
+]);
+
+const KNOWN_SPOKEN_LANGUAGES = new Set([
+  "english",
+  "ingles",
+  "spanish",
+  "espanol",
+  "castellano",
+  "french",
+  "frances",
+  "german",
+  "aleman",
+  "portuguese",
+  "portugues",
+  "italian",
+  "italiano",
+  "mandarin",
+  "chinese",
+  "chino",
+  "japanese",
+  "japones",
+  "korean",
+  "coreano",
+  "russian",
+  "ruso",
+  "arabic",
+  "arabe",
+  "dutch",
+  "holandes",
+  "neerlandes",
+  "hindi",
+  "polish",
+  "polaco",
+  "swedish",
+  "sueco",
+  "catalan",
+  "hebrew",
+  "hebreo",
+  "turkish",
+  "turco",
+  "vietnamese",
+  "thai",
+  "greek",
+  "griego",
+  "latin",
+  "nahuatl",
+]);
+
+function parseSingleLanguageToken(token: string): ResumeLanguageEntry | null {
+  const cleaned = stripBulletPrefix(stripMarkdownDecorators(token)).trim();
+  if (!cleaned || cleaned.length > 80) return null;
+
+  let language = "";
+  let rawLevel = "";
+
+  // Format 1: "Spanish (Native)" or "Inglés (B2 - Intermedio Alto)"
+  const parenMatch = cleaned.match(/^([^():–—-]+?)\s*\(([^)]+)\)\s*$/);
+  if (parenMatch) {
+    language = parenMatch[1].trim();
+    rawLevel = parenMatch[2].trim();
+  } else {
+    // Format 2: "Spanish: Native" / "English — C1 (Advanced)" / "Alemán - Básico"
+    const sepMatch = cleaned.match(/^([^:–—-]+?)\s*(?::|—|–|-)\s*(.+)$/);
+    if (sepMatch) {
+      language = sepMatch[1].trim();
+      rawLevel = sepMatch[2].trim();
+    } else {
+      // Format 3: Bare language name (only accept if recognized spoken language)
+      const folded = stripDiacritics(cleaned).toLowerCase();
+      if (KNOWN_SPOKEN_LANGUAGES.has(folded)) {
+        language = cleaned;
+        rawLevel = "";
+      } else {
+        return null;
+      }
+    }
+  }
+
+  language = language.replace(/^[\s•·,;|()-]+|[\s•·,;|()-]+$/g, "").trim();
+  if (!language || language.length > 40) return null;
+
+  const foldedLang = stripDiacritics(language).toLowerCase();
+  if (PROGRAMMING_LANGUAGE_EXCLUSIONS.has(foldedLang)) return null;
+
+  // Reject prose sentences or non-language labels unless they are a known spoken language or have a valid level marker
+  const hasRecognizedLevel =
+    rawLevel.length > 0 &&
+    (normalizeLanguageProficiencyLevel(rawLevel, "A1") !== "A1" ||
+      /\b(a1|beginner|basic|basico|basica|principiante|novice|inicial)\b/i.test(
+        stripDiacritics(rawLevel)
+      ));
+
+  if (!KNOWN_SPOKEN_LANGUAGES.has(foldedLang) && !hasRecognizedLevel) {
+    return null;
+  }
+
+  return {
+    language,
+    general: rawLevel ? normalizeLanguageProficiencyLevel(rawLevel, "B2") : "B2",
+  };
+}
+
+function parseLanguagesSection(rawLines: string[]): ResumeLanguageEntry[] {
+  const lines = mergeLoneBulletLines(rawLines);
+  const parsed: ResumeLanguageEntry[] = [];
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || HORIZONTAL_RULE_RE.test(trimmed) || PAGE_MARKER_RE.test(trimmed)) {
+      continue;
+    }
+
+    const cleaned = stripBulletPrefix(stripMarkdownDecorators(trimmed));
+    // Split inline lists separated by |, •, ·, ;, or commas outside parentheses
+    const segments = cleaned
+      .split(/\s*[|•·;]\s*|,(?![^(]*\))/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    for (const segment of segments) {
+      const entry = parseSingleLanguageToken(segment);
+      if (entry) {
+        parsed.push(entry);
+      }
+    }
+  }
+
+  return normalizeResumeLanguages(parsed);
 }
 
 function extractExplicitSkillsFromSection(skillLines: string[]): string[] {
@@ -1462,6 +2444,8 @@ export function parseResumeTextToStructured(text: string): StructuredResumeConte
   const experienceLines: string[] = [];
   const educationLines: string[] = [];
   const projectLines: string[] = [];
+  const certificationLines: string[] = [];
+  const languageLines: string[] = [];
 
   for (const line of rawLines) {
     const detected = detectSectionHeader(line);
@@ -1489,6 +2473,12 @@ export function parseResumeTextToStructured(text: string): StructuredResumeConte
       case "projects":
         projectLines.push(line);
         break;
+      case "certifications":
+        certificationLines.push(line);
+        break;
+      case "languages":
+        languageLines.push(line);
+        break;
       case "other":
         break;
     }
@@ -1500,6 +2490,8 @@ export function parseResumeTextToStructured(text: string): StructuredResumeConte
   const experience = parseExperienceSection(experienceLines);
   const education = parseEducationSection(educationLines);
   const projects = parseProjectsSection(projectLines);
+  const certifications = parseCertificationsSection(certificationLines);
+  const languages = parseLanguagesSection(languageLines);
 
   return {
     contact,
@@ -1508,6 +2500,8 @@ export function parseResumeTextToStructured(text: string): StructuredResumeConte
     experience,
     education,
     projects,
+    certifications,
+    ...(languages.length > 0 ? { languages } : {}),
   };
 }
 

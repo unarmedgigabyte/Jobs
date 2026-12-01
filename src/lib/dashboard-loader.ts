@@ -1,13 +1,29 @@
+import { unstable_cache } from "next/cache";
 import type { TableRow } from "@/lib/db-types";
-import { createClient } from "@/lib/supabase/server";
-import { mapJobPostingRow, MAX_PUBLIC_JOBS_LIMIT } from "@/lib/public-jobs";
+import {
+  createClient,
+  createPublicAnonClient,
+  getRequestAuthUser,
+} from "@/lib/supabase/server";
+import {
+  applyExcludeGlobalMiddlemanBoards,
+  applyMexicoRegionalCountryFilter,
+  mapJobPostingRow,
+  MAX_PUBLIC_JOBS_LIMIT,
+  PUBLIC_JOBS_CACHE_TAG,
+} from "@/lib/public-jobs";
 import {
   listResumeProfiles,
   type ResumeProfilesSupabaseClient,
 } from "@/lib/resume-profiles";
+import {
+  normalizeLanguageProficiencies,
+  type LanguageProficiencyEntry,
+} from "@/lib/structured-resume";
 import type { CloudResumeProfile, JobPosting } from "@/lib/types";
 import {
   DEFAULT_CANDIDATE_DASHBOARD_CONTEXT,
+  isWorldwideLocationQuery,
   type CandidateDashboardContext,
 } from "@/lib/dashboard-jobs";
 
@@ -17,7 +33,15 @@ export interface DashboardPageData {
   profiles: CloudResumeProfile[];
   activeProfileId: string | null;
   candidate: CandidateDashboardContext;
+  candidateLanguages: LanguageProficiencyEntry[];
   isGuest: boolean;
+}
+
+export interface LoadDashboardOptions {
+  /** Initial location query (e.g. from URL searchParams). Default excludes global middleman boards in SQL. */
+  location?: string | null;
+  /** Explicitly override whether global middleman remote boards are included in the DB query. */
+  includeGlobalRemoteBoards?: boolean;
 }
 
 type ProfileDashboardRow = Pick<
@@ -28,7 +52,31 @@ type ProfileDashboardRow = Pick<
   | "apply_scope"
   | "apply_countries"
   | "hide_restricted_citizenship_jobs"
+  | "languages_json"
 >;
+
+type JobPostingColumn = keyof TableRow<"job_postings">;
+
+export interface DashboardJobPostingsQuery {
+  eq(column: JobPostingColumn, value: unknown): DashboardJobPostingsQuery;
+  not(
+    column: JobPostingColumn,
+    operator: string,
+    value: unknown
+  ): DashboardJobPostingsQuery;
+  or?(filters: string): DashboardJobPostingsQuery;
+  order(
+    column: JobPostingColumn,
+    options?: { ascending?: boolean; nullsFirst?: boolean }
+  ): DashboardJobPostingsQuery;
+  range(
+    from: number,
+    to: number
+  ): PromiseLike<{
+    data: TableRow<"job_postings">[] | null;
+    error: { message: string } | null;
+  }>;
+}
 
 export interface DashboardSupabaseClient {
   auth: {
@@ -44,22 +92,7 @@ export interface DashboardSupabaseClient {
     }>;
   };
   from(table: "job_postings"): {
-    select(columns?: "*"): {
-      eq(column: "status", value: "active"): {
-        order(
-          column: "posted_at",
-          options?: { ascending?: boolean }
-        ): {
-          range(
-            from: number,
-            to: number
-          ): PromiseLike<{
-            data: TableRow<"job_postings">[] | null;
-            error: { message: string } | null;
-          }>;
-        };
-      };
-    };
+    select(columns?: "*"): DashboardJobPostingsQuery;
   };
   from(table: "profiles"): {
     select(columns: string): {
@@ -77,38 +110,114 @@ export interface DashboardSupabaseClient {
   from(table: "resume_profiles"): ReturnType<ResumeProfilesSupabaseClient["from"]>;
 }
 
+async function fetchActiveJobPostingRows(
+  client: Pick<DashboardSupabaseClient, "from">,
+  includeGlobalRemoteBoards: boolean
+): Promise<{
+  data: TableRow<"job_postings">[] | null;
+  error: { message: string } | null;
+}> {
+  let query = client
+    .from("job_postings")
+    .select("*")
+    .eq("status", "active");
+
+  if (!includeGlobalRemoteBoards && typeof query.not === "function") {
+    query = applyExcludeGlobalMiddlemanBoards(query);
+  }
+  if (!includeGlobalRemoteBoards && typeof query.or === "function") {
+    query = applyMexicoRegionalCountryFilter({ or: (filters) => query.or!(filters) });
+  }
+
+  return query
+    .order("posted_at", { ascending: false, nullsFirst: false })
+    .order("first_seen_at", { ascending: false })
+    .range(0, MAX_PUBLIC_JOBS_LIMIT - 1);
+}
+
+const getCachedPublicDashboardJobs = unstable_cache(
+  async (includeGlobalRemoteBoards: boolean): Promise<JobPosting[]> => {
+    const publicClient =
+      createPublicAnonClient() as unknown as Pick<DashboardSupabaseClient, "from">;
+    const { data, error } = await fetchActiveJobPostingRows(
+      publicClient,
+      includeGlobalRemoteBoards
+    );
+    if (error) {
+      console.warn(
+        "Could not load cached active job_postings from Supabase:",
+        error.message
+      );
+      return [];
+    }
+    return (data ?? []).map(mapJobPostingRow);
+  },
+  ["dashboard-public-job-postings"],
+  {
+    revalidate: 300,
+    tags: [PUBLIC_JOBS_CACHE_TAG],
+  }
+);
+
+async function loadPublicDashboardJobs(
+  supabase: DashboardSupabaseClient,
+  useCache: boolean,
+  includeGlobalRemoteBoards: boolean
+): Promise<JobPosting[]> {
+  if (useCache) {
+    try {
+      return await getCachedPublicDashboardJobs(includeGlobalRemoteBoards);
+    } catch {
+      // Fallback gracefully when running outside a Next.js incremental cache context
+    }
+  }
+
+  const jobsRes = await fetchActiveJobPostingRows(
+    supabase,
+    includeGlobalRemoteBoards
+  );
+  if (jobsRes.error) {
+    console.warn(
+      "Could not load active job_postings from Supabase:",
+      jobsRes.error.message
+    );
+  }
+  return (jobsRes.data ?? []).map(mapJobPostingRow);
+}
+
 /**
- * Loads active Job Postings, user preferences (never touching eeo_responses),
- * and cloud Resume Profiles directly from Supabase for the authenticated Dashboard.
+ * Loads active Job Postings (filtering out global middleman remote boards inside
+ * Supabase before applying page limits for default Mexico/local queries, with
+ * Next.js Data Cache invalidated on sync), user preferences (never touching
+ * eeo_responses), and cloud Resume Profiles directly from Supabase.
  */
 export async function loadDashboardData(
-  supabaseClient?: DashboardSupabaseClient
+  supabaseClient?: DashboardSupabaseClient,
+  options: LoadDashboardOptions = {}
 ): Promise<DashboardPageData> {
   const supabase =
     supabaseClient ?? ((await createClient()) as unknown as DashboardSupabaseClient);
 
-  const [jobsRes, authRes] = await Promise.all([
-    supabase
-      .from("job_postings")
-      .select("*")
-      .eq("status", "active")
-      .order("posted_at", { ascending: false })
-      .range(0, MAX_PUBLIC_JOBS_LIMIT - 1),
-    supabase.auth.getUser(),
+  const includeGlobalRemoteBoards =
+    options.includeGlobalRemoteBoards ??
+    isWorldwideLocationQuery(options.location);
+
+  const [jobs, authRes] = await Promise.all([
+    loadPublicDashboardJobs(
+      supabase,
+      !supabaseClient,
+      includeGlobalRemoteBoards
+    ),
+    getRequestAuthUser(supabase),
   ]);
 
-  if (jobsRes.error) {
-    console.warn("Could not load active job_postings from Supabase:", jobsRes.error.message);
-  }
-
-  const jobs = (jobsRes.data ?? []).map(mapJobPostingRow);
   const user = authRes.data.user;
-
   const isGuest = !user;
 
   let fullName: string | null = null;
   let profiles: CloudResumeProfile[] = [];
   let activeProfileId: string | null = null;
+  let candidateLanguages: LanguageProficiencyEntry[] = [];
   let candidate: CandidateDashboardContext = isGuest
     ? {
         ...DEFAULT_CANDIDATE_DASHBOARD_CONTEXT,
@@ -123,12 +232,13 @@ export async function loadDashboardData(
         supabase
           .from("profiles")
           .select(
-            "full_name, primary_citizenship, secondary_citizenship, apply_scope, apply_countries, hide_restricted_citizenship_jobs"
+            "full_name, primary_citizenship, secondary_citizenship, apply_scope, apply_countries, hide_restricted_citizenship_jobs, languages_json"
           )
           .eq("user_id", user.id)
           .maybeSingle(),
         listResumeProfiles({
           supabase: supabase as unknown as ResumeProfilesSupabaseClient,
+          user,
         }),
       ]);
 
@@ -139,6 +249,9 @@ export async function loadDashboardData(
         null;
 
       if (profileRow) {
+        candidateLanguages = normalizeLanguageProficiencies(
+          profileRow.languages_json
+        );
         candidate = {
           primaryCitizenship: profileRow.primary_citizenship ?? null,
           secondaryCitizenship: profileRow.secondary_citizenship ?? null,
@@ -171,6 +284,7 @@ export async function loadDashboardData(
     profiles,
     activeProfileId,
     candidate,
+    candidateLanguages,
     isGuest,
   };
 }

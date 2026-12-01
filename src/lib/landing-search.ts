@@ -1,4 +1,6 @@
 import { normalizeGeoText } from "@/lib/countries";
+import { extractYearsOfExperience } from "@/lib/sectors";
+import { stripDiacritics } from "@/lib/skill-match";
 
 export type ExperienceTierId = "entry" | "junior" | "mid" | "senior" | "lead";
 
@@ -203,52 +205,115 @@ export function parseDashboardSearchParams(params: {
 }
 
 const ENTRY_TIER_RE =
-  /\b(intern|internship|trainee|entry(?:[\s-]level)?|graduate|new\s+grad|becario|practicante)\b/i;
-const JUNIOR_TIER_RE = /\b(junior|jr\.?|associate)\b/i;
-const MID_TIER_RE = /\b(mid(?:[\s-]level)?|intermediate|semi[\s-]?senior|ssr)\b/i;
+  /\b(intern|internship|trainee|entry(?:[\s-]level)?|graduate|new\s+grad|recent\s+grad|becari[oa]|practicante|pasante|estadias|recien\s+egresad[oa]|recien\s+graduad[oa]|primer\s+empleo)\b/i;
+const JUNIOR_TIER_RE = /\b(junior|jr\.?|associate|auxiliar|asistente)\b/i;
+const MID_TIER_RE =
+  /\b(mid(?:[\s-]level)?|intermediate|intermedio|semi[\s-]?senior|ssr|pleno)\b/i;
 const SENIOR_TIER_RE = /\b(senior|sr\.?)\b/i;
 const LEAD_TIER_RE =
-  /\b(lead|staff|principal|director|head|vp|vice\s+president|architect|manager)\b/i;
+  /\b(lead|staff|principal|director[a]?|head|vp|vice\s+president|architect|arquitect[oa]|manager|gerente|lider\s+tecnic[oa]|tech\s+lead|jefe|coordinador[a]?|subgerente)\b/i;
 
-export function matchesExperienceTier(
-  job: { title: string; experienceYears?: number | null },
-  tier: ExperienceTierId
-): boolean {
-  const title = job.title || "";
-  const years =
+const JUNIOR_RANGE_RE =
+  /\b1\+?\s*(?:to|a|-|–|—)\s*[23]\+?\s*(?:years?|yrs?|anos?)\b/i;
+
+export type ExperienceTierMatchKind = "explicit" | "unlisted" | "mismatch";
+
+export interface JobExperienceClassification {
+  tiers: ExperienceTierId[];
+  isUnlisted: boolean;
+  resolvedYears: number | null;
+}
+
+export function classifyJobExperience(job: {
+  title: string;
+  experienceYears?: number | null;
+  description?: string | null;
+}): JobExperienceClassification {
+  const foldedTitle = stripDiacritics(job.title || "").toLowerCase();
+  const foldedText = stripDiacritics(
+    `${job.title || ""} ${job.description || ""}`
+  ).toLowerCase();
+
+  const resolvedYears =
     typeof job.experienceYears === "number" && Number.isFinite(job.experienceYears)
       ? job.experienceYears
-      : null;
+      : extractYearsOfExperience(foldedText);
 
-  const isEntry = ENTRY_TIER_RE.test(title);
-  const isJunior = JUNIOR_TIER_RE.test(title);
-  const isMid = MID_TIER_RE.test(title);
-  const isSenior = SENIOR_TIER_RE.test(title);
-  const isLead = LEAD_TIER_RE.test(title);
+  const isEntry = ENTRY_TIER_RE.test(foldedTitle);
+  const isJunior = JUNIOR_TIER_RE.test(foldedTitle);
+  const isMid = MID_TIER_RE.test(foldedTitle);
+  const isSenior = SENIOR_TIER_RE.test(foldedTitle);
+  const isLead = LEAD_TIER_RE.test(foldedTitle);
 
-  switch (tier) {
-    case "entry":
-      if (isEntry) return true;
-      if (isJunior || isMid || isSenior || isLead) return false;
-      return years !== null && years <= 1;
-    case "junior":
-      if (isJunior) return true;
-      if (isEntry || isSenior || isLead) return false;
-      return years !== null && years >= 1 && years <= 3;
-    case "mid":
-      if (isMid) return true;
-      if (isEntry || isJunior || isSenior || isLead) return false;
-      if (years !== null) return years >= 3 && years <= 5;
-      return true;
-    case "senior":
-      if (isSenior && !isLead) return true;
-      if (isEntry || isJunior || isLead) return false;
-      return years !== null && years >= 5 && years <= 8;
-    case "lead":
-      if (isLead) return true;
-      if (isEntry || isJunior) return false;
-      return years !== null && years >= 8;
+  if (isEntry) {
+    return { tiers: ["entry"], isUnlisted: false, resolvedYears };
   }
+  if (isJunior) {
+    return { tiers: ["junior"], isUnlisted: false, resolvedYears };
+  }
+  if (isMid) {
+    return { tiers: ["mid"], isUnlisted: false, resolvedYears };
+  }
+  if (isLead) {
+    return { tiers: ["lead"], isUnlisted: false, resolvedYears };
+  }
+  if (isSenior) {
+    return { tiers: ["senior"], isUnlisted: false, resolvedYears };
+  }
+
+  if (resolvedYears !== null) {
+    const tiers: ExperienceTierId[] = [];
+    if (resolvedYears === 0) {
+      tiers.push("entry");
+    } else if (resolvedYears === 1) {
+      if (JUNIOR_RANGE_RE.test(foldedText)) {
+        tiers.push("junior");
+      } else {
+        tiers.push("entry", "junior");
+      }
+    } else if (resolvedYears === 2) {
+      tiers.push("junior");
+    } else if (resolvedYears === 3) {
+      tiers.push("junior", "mid");
+    } else if (resolvedYears === 4) {
+      tiers.push("mid");
+    } else if (resolvedYears === 5) {
+      tiers.push("mid", "senior");
+    } else if (resolvedYears >= 6 && resolvedYears <= 7) {
+      tiers.push("senior");
+    } else if (resolvedYears === 8) {
+      tiers.push("senior", "lead");
+    } else {
+      tiers.push("lead");
+    }
+    return { tiers, isUnlisted: false, resolvedYears };
+  }
+
+  return { tiers: [], isUnlisted: true, resolvedYears: null };
+}
+
+export function evaluateExperienceTierMatch(
+  job: {
+    title: string;
+    experienceYears?: number | null;
+    description?: string | null;
+  },
+  tier: ExperienceTierId
+): ExperienceTierMatchKind {
+  const classification = classifyJobExperience(job);
+  if (classification.isUnlisted) return "unlisted";
+  return classification.tiers.includes(tier) ? "explicit" : "mismatch";
+}
+
+export function matchesExperienceTier(
+  job: {
+    title: string;
+    experienceYears?: number | null;
+    description?: string | null;
+  },
+  tier: ExperienceTierId
+): boolean {
+  return evaluateExperienceTierMatch(job, tier) === "explicit";
 }
 
 export function matchesLocationQuery(

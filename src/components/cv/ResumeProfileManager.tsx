@@ -8,6 +8,8 @@ import type {
   ResumeProfile,
   StructuredResumeContent,
 } from "@/lib/types";
+import type { LanguageProficiencyEntry } from "@/lib/structured-resume";
+import { mergeParsedLanguageProficiencies } from "@/lib/structured-inputs";
 import {
   MAX_RESUME_PROFILES,
   ResumeProfileApiError,
@@ -34,6 +36,7 @@ export interface ResumeProfileManagerProps {
   diffEntries?: CvDiffEntry[];
   jobTitle?: string;
   targetJob?: JobPosting;
+  candidateLanguages?: readonly LanguageProficiencyEntry[];
 }
 
 type WorkspaceView = "table" | "editor" | "tailor";
@@ -56,8 +59,18 @@ export function ResumeProfileManager({
   diffEntries = [],
   jobTitle,
   targetJob,
+  candidateLanguages,
 }: ResumeProfileManagerProps) {
   const [profiles, setProfiles] = useState<CloudResumeProfile[]>(initialProfiles ?? []);
+  const [localCandidateLanguages, setLocalCandidateLanguages] = useState<
+    LanguageProficiencyEntry[]
+  >(() => [...(candidateLanguages ?? [])]);
+
+  useEffect(() => {
+    if (candidateLanguages) {
+      setLocalCandidateLanguages([...candidateLanguages]);
+    }
+  }, [candidateLanguages]);
   const [activeProfileId, setActiveProfileId] = useState<string | null>(
     initialActiveProfileId ??
       initialProfiles?.find((profile) => profile.isActive)?.id ??
@@ -349,7 +362,9 @@ export function ResumeProfileManager({
   };
 
   const handleExportPdf = (profile: CloudResumeProfile) => {
-    const { doc, fileName } = buildCvPdfExport(profile);
+    const { doc, fileName } = buildCvPdfExport(profile, {
+      candidateLanguages: localCandidateLanguages,
+    });
     doc.save(fileName);
   };
 
@@ -397,24 +412,70 @@ export function ResumeProfileManager({
     if (!file) return;
 
     await flushPendingSave();
-    setIsUploading(true);
     setErrorBanner(null);
     setStatusBanner(null);
+
+    if (file.size === 0) {
+      setErrorBanner("Uploaded resume file is empty. Please upload a valid .pdf or .docx file.");
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      return;
+    }
+
+    const lowerName = file.name.trim().toLowerCase();
+    if (!lowerName.endsWith(".pdf") && !lowerName.endsWith(".docx")) {
+      setErrorBanner("Unsupported file format. Please upload a .pdf or .docx resume.");
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      return;
+    }
+
+    setIsUploading(true);
     try {
       const formData = new FormData();
       formData.append("resume", file);
       const res = await fetch("/api/cv/parse", { method: "POST", body: formData });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data || typeof data !== "object" || typeof data.error === "string") {
         throw new Error(
-          typeof data?.error === "string"
+          typeof data?.error === "string" && data.error.trim()
             ? data.error
-            : "Failed to parse uploaded resume."
+            : `Failed to parse uploaded resume (HTTP ${res.status}).`
         );
       }
 
       const createPayload = buildParsedCvCreatePayload(data, file.name, profiles.length);
       const saved = await createCloudResumeProfile(createPayload);
+
+      if (
+        Array.isArray(data.languageProficiencies) &&
+        data.languageProficiencies.length > 0
+      ) {
+        const optimisticallyMerged = mergeParsedLanguageProficiencies(
+          localCandidateLanguages,
+          data.languageProficiencies
+        );
+        setLocalCandidateLanguages(optimisticallyMerged);
+
+        try {
+          const langRes = await fetch("/api/profile", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              languageProficiencies: data.languageProficiencies,
+            }),
+          });
+          if (langRes.ok) {
+            const langPayload = (await langRes.json().catch(() => null)) as {
+              languageProficiencies?: LanguageProficiencyEntry[];
+            } | null;
+            if (Array.isArray(langPayload?.languageProficiencies)) {
+              setLocalCandidateLanguages(langPayload.languageProficiencies);
+            }
+          }
+        } catch {
+          // Keep optimistic local merge so preview renders Language (General) immediately
+        }
+      }
+
       setProfiles(saved.profiles);
       setActiveProfileId(saved.activeProfileId);
       setSelectedProfileId(saved.profile.id);
@@ -614,6 +675,7 @@ export function ResumeProfileManager({
           isMutating={isMutating}
           isSyncingProfile={syncingProfileId === selectedProfile.id}
           diffEntries={diffEntries}
+          candidateLanguages={localCandidateLanguages}
           onBack={() => void handleBackToTable()}
           onTitleChange={handleTitleChange}
           onTargetRoleChange={handleTargetRoleChange}

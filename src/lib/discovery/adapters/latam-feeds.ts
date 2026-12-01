@@ -1,3 +1,5 @@
+import type { WorkplaceType } from "@/lib/db-types";
+import type { JobFilter } from "../types";
 import {
   FeedAdapter,
   str,
@@ -7,7 +9,29 @@ import {
   type FeedRequest,
 } from "./feed-base";
 
-// Layer 2 Ingest Pipeline adapters: zero-auth LATAM / remote public feeds (ADR-0002).
+// Layer 2 Ingest Pipeline adapters: zero-auth multi-ATS, LATAM, and remote public feeds (ADR-0002).
+
+export const DEFAULT_FREEHIRE_BASE_URL = "https://freehire.me";
+
+/** Targeted Data & Tech queries fanned out against Torre's 20-item search cap. */
+export const TORRE_FANOUT_QUERIES = [
+  "data analyst",
+  "data engineer",
+  "analytics engineer",
+  "data scientist",
+  "software engineer",
+  "backend engineer",
+  "frontend engineer",
+  "full stack",
+] as const;
+
+const TORRE_SEARCH_URL = "https://search.torre.co/opportunities/_search?offset=0&size=20";
+const TORRE_DEFAULT_EXPERIENCE = "1-plus-year";
+const TORRE_ID_RE = /^[A-Za-z0-9_-]{2,64}$/;
+
+export interface FreehireAdapterConfig extends FeedAdapterConfig {
+  baseUrl?: string;
+}
 
 type Obj = Record<string, unknown>;
 
@@ -25,6 +49,95 @@ function strings(value: unknown): string[] {
 
 function joinLocations(values: string[]): string {
   return values.join(", ");
+}
+
+function parseFreehireWorkMode(raw: string): WorkplaceType | undefined {
+  const lower = raw.trim().toLowerCase();
+  if (lower === "remote") return "remote";
+  if (lower === "hybrid") return "hybrid";
+  if (lower === "onsite" || lower === "on-site" || lower === "in_office") return "onsite";
+  return undefined;
+}
+
+/**
+ * freehire.me: zero-auth multi-ATS aggregator (~50 ATS platforms) returning hydrated
+ * full descriptions via `/api/v1/agent/jobs/search` for Mexico (`countries=mx`) and
+ * LATAM (`regions=latam`).
+ */
+export class FreehireAdapter extends FeedAdapter {
+  readonly id = "freehire";
+  readonly name = "freehire.me";
+  readonly layer = 2 as const;
+  readonly cadence = "direct" as const;
+  readonly sourceKind = "latam_feed" as const;
+
+  private readonly baseUrl: string;
+
+  constructor(config: FreehireAdapterConfig = {}) {
+    super(config);
+    const configured = (config.baseUrl ?? process.env.FREEHIRE_API_URL ?? "").trim();
+    this.baseUrl = (configured || DEFAULT_FREEHIRE_BASE_URL).replace(/\/+$/, "");
+  }
+
+  protected requests(filter: JobFilter): FeedRequest[] {
+    const keyword = (filter.query || filter.title || "").trim();
+    const scopes: Array<{ param: "countries" | "regions"; value: string; fallbackLocation?: string }> = [
+      { param: "countries", value: "mx", fallbackLocation: "Mexico" },
+      { param: "regions", value: "latam" },
+    ];
+
+    return scopes.map((scope) => {
+      const params = new URLSearchParams({
+        limit: "100",
+        offset: "0",
+        semantic_ratio: "0",
+        include_description: "true",
+        description_format: "text",
+      });
+      params.set(scope.param, scope.value);
+      if (keyword) params.set("q", keyword);
+
+      return {
+        url: `${this.baseUrl}/api/v1/agent/jobs/search?${params.toString()}`,
+        parse: (payload) =>
+          arr(obj(payload).data).map((item): FeedCandidate => {
+            const o = obj(item);
+            const enrichment = obj(o.enrichment);
+            const workMode = parseFreehireWorkMode(str(o.work_mode));
+            const cities = strings(o.cities);
+            const countries = strings(o.countries).map((c) => c.toUpperCase());
+            const regions = strings(o.regions).map((r) => r.toLowerCase());
+            const rawLocation =
+              str(o.location) || joinLocations([...cities, ...countries]);
+            const needsRemoteLatamHint =
+              workMode === "remote" &&
+              (regions.includes("latam") || regions.includes("global")) &&
+              !/remote|latam|latin\s+america|mexico|worldwide|anywhere/i.test(rawLocation);
+            const location = needsRemoteLatamHint
+              ? [rawLocation, "Remote LATAM"].filter(Boolean).join(", ")
+              : rawLocation;
+            const skills = strings(o.skills);
+
+            return {
+              id: str(o.public_slug) || str(o.external_id) || str(o.url),
+              title: str(o.title),
+              company: str(o.company),
+              location,
+              fallbackLocation:
+                scope.fallbackLocation ??
+                (workMode === "remote" && regions.includes("latam") ? "Remote LATAM" : undefined),
+              url: str(o.url),
+              postedAt: toIsoDate(o.posted_at),
+              firstSeenAt: toIsoDate(o.created_at),
+              content: str(o.description),
+              employmentType: str(enrichment.employment_type) || null,
+              requiredSkills: skills.length > 0 ? skills : undefined,
+              workplaceType: workMode,
+            };
+          }),
+      };
+    });
+  }
 }
 
 /** Get on Board: programming + data/analytics categories. */
@@ -63,7 +176,12 @@ export class GetOnBoardAdapter extends FeedAdapter {
   }
 }
 
-/** Torre: Mexico/LatAm opportunities search (POST). */
+/**
+ * Torre: pan-LATAM opportunity search (POST https://search.torre.co/opportunities/_search).
+ * Torre enforces a hard 20-item non-paginated cap per request (`size > 20` returns an empty
+ * array) and requires `experience` alongside `skill/role`, so we fan out across targeted
+ * Data & Tech queries and deduplicate results downstream.
+ */
 export class TorreAdapter extends FeedAdapter {
   readonly id = "torre";
   readonly name = "Torre";
@@ -71,28 +189,51 @@ export class TorreAdapter extends FeedAdapter {
   readonly cadence = "direct" as const;
   readonly sourceKind = "latam_feed" as const;
 
-  protected requests(): FeedRequest[] {
-    return ["Mexico", "Latin America"].map((term) => ({
-      url: "https://torre.ai/api/opportunities/_search/?size=50&lang=en",
+  protected requests(filter: JobFilter): FeedRequest[] {
+    const explicit = (filter.query || filter.title || "").trim();
+    const queries = explicit ? [explicit] : [...TORRE_FANOUT_QUERIES];
+
+    return queries.map((query) => ({
+      url: TORRE_SEARCH_URL,
       method: "POST",
-      body: { and: [{ location: { term } }] },
+      body: {
+        "skill/role": {
+          text: query,
+          experience: TORRE_DEFAULT_EXPERIENCE,
+        },
+      },
       parse: (payload) =>
-        arr(obj(payload).results).map((item): FeedCandidate => {
-          const o = obj(item);
-          const locations = strings(o.locations);
-          const remote = o.remote === true;
-          return {
-            id: str(o.id),
-            title: str(o.objective),
-            company: str(obj(arr(o.organizations)[0]).name),
-            location: joinLocations(remote ? [...locations, "Remote LATAM"] : locations),
-            url: str(o.id) ? `https://torre.ai/post/${str(o.id)}` : "",
-            postedAt: toIsoDate(o.created),
-            content: str(o.tagline),
-            employmentType: str(o.type) || null,
-            workplaceType: remote ? "remote" : undefined,
-          };
-        }),
+        arr(obj(payload).results)
+          .filter((item) => {
+            const status = str(obj(item).status).toLowerCase();
+            return !status || status === "open";
+          })
+          .map((item): FeedCandidate => {
+            const o = obj(item);
+            const id = str(o.id);
+            const validId = TORRE_ID_RE.test(id) ? id : "";
+            const locations = strings(o.locations);
+            const remote = o.remote === true;
+            const orgs = arr(o.organizations);
+            const namedOrg = orgs.find((org) => Boolean(str(obj(org).name)));
+            return {
+              id: validId,
+              title: str(o.objective),
+              company: str(obj(namedOrg).name),
+              location: joinLocations(
+                remote && !locations.some((loc) => /remote|latam|latin\s+america|mexico|worldwide/i.test(loc))
+                  ? [...locations, "Remote LATAM"]
+                  : remote
+                    ? [...locations, "Remote"]
+                    : locations
+              ),
+              url: validId ? `https://torre.ai/post/${validId}` : "",
+              postedAt: toIsoDate(o.created),
+              content: str(o.tagline),
+              employmentType: str(o.type) || null,
+              workplaceType: remote ? "remote" : undefined,
+            };
+          }),
     }));
   }
 }
@@ -270,6 +411,9 @@ export class WeWorkRemotelyAdapter extends FeedAdapter {
   }
 }
 
+export function createFreehireAdapter(config?: FreehireAdapterConfig) {
+  return new FreehireAdapter(config);
+}
 export function createGetOnBoardAdapter(config?: FeedAdapterConfig) {
   return new GetOnBoardAdapter(config);
 }
@@ -294,6 +438,7 @@ export function createWeWorkRemotelyAdapter(config?: FeedAdapterConfig) {
 
 export function createLayer2Adapters(config?: FeedAdapterConfig): FeedAdapter[] {
   return [
+    createFreehireAdapter(config),
     createGetOnBoardAdapter(config),
     createTorreAdapter(config),
     createRemoteOkAdapter(config),

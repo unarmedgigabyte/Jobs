@@ -12,12 +12,18 @@ import {
   CountrySelect,
   LocationSearchInput,
 } from "@/components/geo";
+import { LanguageProficiencyEditor } from "@/components/forms";
+import {
+  normalizeLanguageProficiencies,
+  type LanguageProficiencyEntry,
+} from "@/lib/structured-resume";
 import {
   PROFILE_EMPLOYMENT_TYPES,
   formatApplyScopeSummary,
   formatEmploymentTypesSummary,
 } from "@/lib/profile-view";
 import { FIELD, LABEL, SELECT_FIELD } from "@/lib/field-styles";
+import { SubmitButton } from "@/components/ui/SubmitButton";
 import { SyncedAutofillPreviewCard } from "./SyncedAutofillPreviewCard";
 
 export interface ProfileWorkspaceProps {
@@ -66,6 +72,9 @@ export function ProfileWorkspace({
   // Employment Type multi-select dropdown state
   const [employmentTypes, setEmploymentTypes] = useState<string[]>(
     profile.employmentTypes
+  );
+  const [languageProficiencies, setLanguageProficiencies] = useState<LanguageProficiencyEntry[]>(
+    () => normalizeLanguageProficiencies(profile.languageProficiencies)
   );
   const [isEmploymentOpen, setIsEmploymentOpen] = useState(false);
   const employmentDropdownRef = useRef<HTMLDivElement>(null);
@@ -530,7 +539,37 @@ export function ProfileWorkspace({
           </div>
         </section>
 
-        {/* Card 3: Isolated Encrypted EEO Responses */}
+        {/* Card 3: Language Proficiency (4-Dimension CEFR) */}
+        <section
+          id="language-proficiency"
+          className="rounded-3xl border border-line bg-white p-6 shadow-md shadow-ink/5 sm:p-7"
+        >
+          <input
+            type="hidden"
+            name="languageProficiencies"
+            value={JSON.stringify(languageProficiencies)}
+          />
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-2 border-b border-line pb-4">
+            <div>
+              <h2 className="text-base font-semibold text-ink">
+                Language Proficiency
+              </h2>
+              <p className="mt-0.5 text-xs text-slate">
+                CEFR levels (A1–C2 and Native) across Reading, Speaking, Writing, and General for autofill. Choosing a General level defaults all skills to match; adjust any individual skill freely.
+              </p>
+            </div>
+            <span className="inline-flex items-center rounded-full border border-sky-deep/20 bg-sky-soft/60 px-2.5 py-1 text-[11px] font-semibold text-sky-deep">
+              CEFR Grid
+            </span>
+          </div>
+
+          <LanguageProficiencyEditor
+            value={languageProficiencies}
+            onChange={setLanguageProficiencies}
+          />
+        </section>
+
+        {/* Card 4: Isolated Encrypted EEO Responses */}
         <section className="rounded-3xl border border-line bg-white p-6 shadow-md shadow-ink/5 sm:p-7">
           <div className="mb-5 flex flex-wrap items-center justify-between gap-2 border-b border-line pb-4">
             <div>
@@ -622,12 +661,12 @@ export function ProfileWorkspace({
 
         {/* Save Bar */}
         <div className="flex items-center justify-end gap-3">
-          <button
-            type="submit"
-            className="rounded-full bg-sky-deep px-7 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-sky-deep/90"
+          <SubmitButton
+            pendingText="Saving changes…"
+            className="inline-flex items-center justify-center gap-2 rounded-full bg-sky-deep px-7 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-sky-deep/90"
           >
             Save changes
-          </button>
+          </SubmitButton>
         </div>
       </form>
 

@@ -179,6 +179,35 @@ interface LocationIndex {
   countries: IndexedEntry[];
   cities: IndexedEntry[];
   defaults: LocationOption[];
+  prefix2Buckets: Map<string, IndexedEntry[]>;
+  prefix1TopBuckets: Map<string, IndexedEntry[]>;
+  regionPrefix2Buckets: Map<string, IndexedEntry[]>;
+  topCitiesByCountry: Map<string, IndexedEntry[]>;
+}
+
+const PREFIX1_BUCKET_CAP = 150;
+const REGION_PREFIX2_BUCKET_CAP = 100;
+const TOP_CITIES_PER_COUNTRY_CAP = 60;
+
+function extractPrefix2Keys(text: string, out: Set<string>): void {
+  if (text.length < 2) return;
+  out.add(text.slice(0, 2));
+  let idx = 0;
+  while (idx < text.length) {
+    const ch = text.charCodeAt(idx);
+    if (ch === 32 || ch === 45) {
+      // space or hyphen delimiter
+      const next = idx + 1;
+      if (next + 1 < text.length) {
+        const c1 = text.charCodeAt(next);
+        const c2 = text.charCodeAt(next + 1);
+        if (c1 !== 32 && c1 !== 45 && c2 !== 32 && c2 !== 45) {
+          out.add(text.slice(next, next + 2));
+        }
+      }
+    }
+    idx++;
+  }
 }
 
 let cachedIndex: LocationIndex | null = null;
@@ -315,8 +344,86 @@ function buildLocationIndex(): LocationIndex {
     });
   }
 
+  // Sort cities once by priorityBoost DESC, shorter primary name ASC so all buckets stay pre-ranked
+  cities.sort(
+    (a, b) =>
+      b.priorityBoost - a.priorityBoost ||
+      a.normPrimary.length - b.normPrimary.length ||
+      a.normPrimary.localeCompare(b.normPrimary)
+  );
+
+  // Build 2-character normalized prefix buckets and supporting fast lookup maps
+  const prefix2Buckets = new Map<string, IndexedEntry[]>();
+  const prefix1TopBuckets = new Map<string, IndexedEntry[]>();
+  const regionPrefix2Buckets = new Map<string, IndexedEntry[]>();
+  const topCitiesByCountry = new Map<string, IndexedEntry[]>();
+
+  const cityKeys = new Set<string>();
+  const firstChars = new Set<string>();
+
+  for (const entry of cities) {
+    cityKeys.clear();
+    extractPrefix2Keys(entry.normPrimary, cityKeys);
+    for (let i = 0; i < entry.normAliases.length; i++) {
+      extractPrefix2Keys(entry.normAliases[i], cityKeys);
+    }
+    for (const key of cityKeys) {
+      let bucket = prefix2Buckets.get(key);
+      if (!bucket) {
+        bucket = [];
+        prefix2Buckets.set(key, bucket);
+      }
+      bucket.push(entry);
+    }
+
+    // Single-letter top-priority bucket
+    firstChars.clear();
+    if (entry.normPrimary.length > 0) {
+      firstChars.add(entry.normPrimary[0]);
+    }
+    for (let i = 0; i < entry.normAliases.length; i++) {
+      const alias = entry.normAliases[i];
+      if (alias.length > 0) firstChars.add(alias[0]);
+    }
+    for (const ch of firstChars) {
+      let bucket = prefix1TopBuckets.get(ch);
+      if (!bucket) {
+        bucket = [];
+        prefix1TopBuckets.set(ch, bucket);
+      }
+      if (bucket.length < PREFIX1_BUCKET_CAP) {
+        bucket.push(entry);
+      }
+    }
+
+    // Region 2-char prefix bucket
+    if (entry.normRegion.length >= 2) {
+      const regionKey = entry.normRegion.slice(0, 2);
+      let bucket = regionPrefix2Buckets.get(regionKey);
+      if (!bucket) {
+        bucket = [];
+        regionPrefix2Buckets.set(regionKey, bucket);
+      }
+      if (bucket.length < REGION_PREFIX2_BUCKET_CAP) {
+        bucket.push(entry);
+      }
+    }
+
+    // Top cities per country for exact country / country-prefix hub boosting
+    const cc = entry.option.countryCode;
+    let countryBucket = topCitiesByCountry.get(cc);
+    if (!countryBucket) {
+      countryBucket = [];
+      topCitiesByCountry.set(cc, countryBucket);
+    }
+    if (countryBucket.length < TOP_CITIES_PER_COUNTRY_CAP) {
+      countryBucket.push(entry);
+    }
+  }
+
   // Curated default suggestions when query is empty
   const findCity = (countryCode: string, normCity: string) =>
+    topCitiesByCountry.get(countryCode)?.find((c) => c.normPrimary === normCity)?.option ??
     cities.find((c) => c.option.countryCode === countryCode && c.normPrimary === normCity)?.option;
   const findCountry = (countryCode: string) =>
     countries.find((c) => c.option.countryCode === countryCode)?.option;
@@ -336,7 +443,15 @@ function buildLocationIndex(): LocationIndex {
     findCity("GB", "london"),
   ].filter((item): item is LocationOption => Boolean(item));
 
-  return { countries, cities, defaults };
+  return {
+    countries,
+    cities,
+    defaults,
+    prefix2Buckets,
+    prefix1TopBuckets,
+    regionPrefix2Buckets,
+    topCitiesByCountry,
+  };
 }
 
 function getLocationIndex(): LocationIndex {
@@ -346,6 +461,27 @@ function getLocationIndex(): LocationIndex {
   return cachedIndex;
 }
 
+function hasExactAlias(aliases: string[], q: string): boolean {
+  for (let i = 0; i < aliases.length; i++) {
+    if (aliases[i] === q) return true;
+  }
+  return false;
+}
+
+function hasPrefixAlias(aliases: string[], q: string): boolean {
+  for (let i = 0; i < aliases.length; i++) {
+    if (aliases[i].startsWith(q)) return true;
+  }
+  return false;
+}
+
+function hasSubstringAlias(aliases: string[], q: string): boolean {
+  for (let i = 0; i < aliases.length; i++) {
+    if (aliases[i].includes(q)) return true;
+  }
+  return false;
+}
+
 function scoreEntry(
   entry: IndexedEntry,
   q: string,
@@ -353,9 +489,10 @@ function scoreEntry(
   matchedCountryCodes: Set<string>
 ): number {
   const { normPrimary, normAliases, normRegion, normCountry, normFull, priorityBoost, option } = entry;
+  const hasAliases = normAliases.length > 0;
 
   // Exact match on primary name or explicit alias
-  if (normPrimary === q || normAliases.some((a) => a === q)) {
+  if (normPrimary === q || (hasAliases && hasExactAlias(normAliases, q))) {
     const kindBonus =
       option.kind === "worldwide" || option.kind === "remote"
         ? 10000
@@ -366,7 +503,7 @@ function scoreEntry(
   }
 
   // Prefix match on primary name or explicit alias
-  if (normPrimary.startsWith(q) || normAliases.some((a) => a.startsWith(q))) {
+  if (normPrimary.startsWith(q) || (hasAliases && hasPrefixAlias(normAliases, q))) {
     const kindBonus =
       option.kind === "worldwide" || option.kind === "remote"
         ? 8500
@@ -380,11 +517,14 @@ function scoreEntry(
 
   // Multi-word token match (e.g. "Austin Texas" or "Guadalajara Jalisco")
   if (tokens.length > 1) {
-    const allMatch = tokens.every(
-      (t) =>
-        normFull.includes(t) ||
-        normAliases.some((a) => a.includes(t))
-    );
+    let allMatch = true;
+    for (let i = 0; i < tokens.length; i++) {
+      const t = tokens[i];
+      if (!normFull.includes(t) && (!hasAliases || !hasSubstringAlias(normAliases, t))) {
+        allMatch = false;
+        break;
+      }
+    }
     if (allMatch) {
       const startsFirst = normPrimary.startsWith(tokens[0]) ? 500 : 0;
       return 6200 + startsFirst + priorityBoost;
@@ -393,13 +533,13 @@ function scoreEntry(
   }
 
   // Cities inside an exact-matched country (e.g. searching "Spain" / "España" surfaces Madrid, Barcelona after Spain)
-  if (option.kind === "city" && matchedCountryCodes.has(option.countryCode)) {
+  if (option.kind === "city" && matchedCountryCodes.size > 0 && matchedCountryCodes.has(option.countryCode)) {
     return 5200 + priorityBoost;
   }
 
   // Substring match on primary name or alias
   if (q.length >= 2) {
-    if (normPrimary.includes(q) || normAliases.some((a) => a.includes(q))) {
+    if (normPrimary.includes(q) || (hasAliases && hasSubstringAlias(normAliases, q))) {
       const kindBonus = option.kind === "country" ? 5000 : 4200;
       return kindBonus + priorityBoost - Math.min(normPrimary.length, 40);
     }
@@ -453,41 +593,91 @@ export function searchWorldwideLocations(
   const scored: Array<{ option: LocationOption; score: number }> = [];
 
   // 1. Score presets (Worldwide / Remote)
+  const emptyCountrySet = new Set<string>();
   for (const preset of PRESET_ENTRIES) {
     if (!isKindAllowed(preset.option.kind)) continue;
-    const score = scoreEntry(preset, normalized, tokens, new Set());
+    const score = scoreEntry(preset, normalized, tokens, emptyCountrySet);
     if (score > 0) {
       scored.push({ option: preset.option, score });
     }
   }
 
-  // 2. Score countries and track exact country matches for hub boosting
+  // 2. Score countries and track exact/prefix country matches for hub boosting
   const matchedCountryCodes = new Set<string>();
+  const prefixMatchedCountryCodes = new Set<string>();
+  const allowCountry = isKindAllowed("country");
   for (const country of index.countries) {
     const isExactCountry =
-      country.normPrimary === normalized || country.normAliases.some((a) => a === normalized);
+      country.normPrimary === normalized ||
+      (country.normAliases.length > 0 && hasExactAlias(country.normAliases, normalized));
     if (isExactCountry) {
       matchedCountryCodes.add(country.option.countryCode);
+    } else if (normalized.length >= 3 && country.normPrimary.startsWith(normalized)) {
+      prefixMatchedCountryCodes.add(country.option.countryCode);
     }
-    if (!isKindAllowed("country")) continue;
+    if (!allowCountry) continue;
     const score = scoreEntry(country, normalized, tokens, matchedCountryCodes);
     if (score > 0) {
       scored.push({ option: country.option, score });
     }
   }
 
-  // 3. Score worldwide cities
+  // 3. Score worldwide cities via indexed prefix buckets (no 148k linear scan)
   if (isKindAllowed("city")) {
     let lowTierCount = 0;
     const LOW_TIER_CAP = 300;
-    for (const city of index.cities) {
-      const score = scoreEntry(city, normalized, tokens, matchedCountryCodes);
-      if (score > 0) {
-        if (score < 4500) {
-          if (lowTierCount >= LOW_TIER_CAP) continue;
-          lowTierCount++;
+    const seenCityIds = new Set<string>();
+
+    const scoreBucket = (bucket: IndexedEntry[] | undefined, checkDuplicates: boolean) => {
+      if (!bucket) return;
+      for (let i = 0; i < bucket.length; i++) {
+        const city = bucket[i];
+        if (checkDuplicates && seenCityIds.has(city.option.id)) continue;
+        const score = scoreEntry(city, normalized, tokens, matchedCountryCodes);
+        if (score > 0) {
+          if (score < 4500) {
+            if (lowTierCount >= LOW_TIER_CAP) continue;
+            lowTierCount++;
+          }
+          seenCityIds.add(city.option.id);
+          scored.push({ option: city.option, score });
         }
-        scored.push({ option: city.option, score });
+      }
+    };
+
+    if (normalized.length === 1) {
+      scoreBucket(index.prefix1TopBuckets.get(normalized), false);
+    } else if (tokens.length === 1) {
+      const prefix2 = normalized.slice(0, 2);
+      scoreBucket(index.prefix2Buckets.get(prefix2), false);
+      scoreBucket(index.regionPrefix2Buckets.get(prefix2), true);
+      for (const code of matchedCountryCodes) {
+        scoreBucket(index.topCitiesByCountry.get(code), true);
+      }
+      for (const code of prefixMatchedCountryCodes) {
+        scoreBucket(index.topCitiesByCountry.get(code), true);
+      }
+    } else {
+      // Multi-word query (e.g. "Ciudad de Mexico", "San Francisco", "Austin Texas", "Guadalajara Jalisco")
+      const usedKeys = new Set<string>();
+      const primaryToken = tokens[0];
+      if (primaryToken.length >= 2) {
+        const key = primaryToken.slice(0, 2);
+        usedKeys.add(key);
+        scoreBucket(index.prefix2Buckets.get(key), false);
+      }
+      if (scored.length < safeLimit) {
+        for (let i = 1; i < tokens.length; i++) {
+          const token = tokens[i];
+          if (token.length < 3) continue;
+          const key = token.slice(0, 2);
+          if (usedKeys.has(key)) continue;
+          usedKeys.add(key);
+          scoreBucket(index.prefix2Buckets.get(key), true);
+        }
+      }
+      for (const code of matchedCountryCodes) {
+        scoreBucket(index.topCitiesByCountry.get(code), true);
       }
     }
   }
@@ -500,4 +690,66 @@ export function searchWorldwideLocations(
   );
 
   return scored.slice(0, safeLimit).map((item) => item.option);
+}
+
+export interface LocationIndexDiagnostics {
+  totalCities: number;
+  totalCountries: number;
+  prefix2BucketCount: number;
+  candidateCount: number;
+}
+
+/**
+ * Read-only diagnostic reporting how many indexed city candidates a query visits
+ * relative to the full city dataset.
+ */
+export function getLocationIndexDiagnostics(q: string): LocationIndexDiagnostics {
+  const index = getLocationIndex();
+  const trimmedRaw = q.slice(0, 120).trim();
+  const normalized = fastNormalize(trimmedRaw).replace(/[^a-z0-9\s-]/g, " ").replace(/\s+/g, " ").trim();
+
+  if (!normalized) {
+    return {
+      totalCities: index.cities.length,
+      totalCountries: index.countries.length,
+      prefix2BucketCount: index.prefix2Buckets.size,
+      candidateCount: 0,
+    };
+  }
+
+  const tokens = normalized.split(" ").filter(Boolean);
+  let candidateCount = 0;
+
+  if (normalized.length === 1) {
+    candidateCount += index.prefix1TopBuckets.get(normalized)?.length ?? 0;
+  } else if (tokens.length === 1) {
+    const prefix2 = normalized.slice(0, 2);
+    candidateCount += index.prefix2Buckets.get(prefix2)?.length ?? 0;
+    candidateCount += index.regionPrefix2Buckets.get(prefix2)?.length ?? 0;
+    for (const country of index.countries) {
+      const isExactCountry =
+        country.normPrimary === normalized ||
+        (country.normAliases.length > 0 && hasExactAlias(country.normAliases, normalized));
+      if (isExactCountry || (normalized.length >= 3 && country.normPrimary.startsWith(normalized))) {
+        candidateCount += index.topCitiesByCountry.get(country.option.countryCode)?.length ?? 0;
+      }
+    }
+  } else {
+    const usedKeys = new Set<string>();
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i];
+      if (i === 0 ? token.length < 2 : token.length < 3) continue;
+      const key = token.slice(0, 2);
+      if (usedKeys.has(key)) continue;
+      usedKeys.add(key);
+      candidateCount += index.prefix2Buckets.get(key)?.length ?? 0;
+    }
+  }
+
+  return {
+    totalCities: index.cities.length,
+    totalCountries: index.countries.length,
+    prefix2BucketCount: index.prefix2Buckets.size,
+    candidateCount,
+  };
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -16,7 +17,12 @@ import type {
   StructuredResumeContent,
 } from "@/lib/types";
 import type { CandidateDashboardContext } from "@/lib/dashboard-jobs";
-import { resolveStructuredResumeContent } from "@/lib/structured-resume";
+import {
+  projectLanguagesForResume,
+  resolveStructuredResumeContent,
+  type LanguageProficiencyEntry,
+  type ResumeLanguageEntry,
+} from "@/lib/structured-resume";
 import {
   buildCvPdfExport,
   syncPaperToStructured,
@@ -33,13 +39,18 @@ import { LlmClientError } from "@/lib/llm/client";
 import {
   TAILORABLE_SECTIONS,
   TAILORABLE_SECTION_META,
+  TAILORING_PROGRESS_STAGES,
+  TWEAK_PROGRESS_STAGES,
   commitUseTailoredCv,
   evaluateTailoredResumeScore,
+  formatLlmConnectionBadge,
+  getProgressStageMessage,
   planUseTailoredCv,
   runStructuredTailoring,
   runTweakChatTurn,
   type TailorableSectionKey,
   type TailoringChatMessage,
+  type TailoringProgressStage,
 } from "@/lib/llm/tailoring-drawer-session";
 import { MatchScoreDial } from "@/components/jobs/MatchScoreDial";
 import { LLMSettingsModal } from "@/components/llm/LLMSettingsModal";
@@ -52,6 +63,7 @@ export interface TailoringSessionDrawerProps {
   profiles: CloudResumeProfile[];
   activeProfile: CloudResumeProfile | null;
   candidate?: CandidateDashboardContext | null;
+  candidateLanguages?: readonly LanguageProficiencyEntry[];
   onClose: () => void;
   onProfilesUpdated?: (payload: ResumeProfilesPayload) => void;
 }
@@ -62,9 +74,273 @@ const QUICK_TWEAK_PROMPTS = [
   "Tighten the professional summary to 2 crisp sentences",
 ] as const;
 
+const SCORE_DEBOUNCE_MS = 220;
+
 function makeMessageId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 }
+
+function useStagedProgress(
+  active: boolean,
+  stages: readonly TailoringProgressStage[]
+): string {
+  const [stepIndex, setStepIndex] = useState(0);
+
+  useEffect(() => {
+    if (!active) {
+      setStepIndex(0);
+      return;
+    }
+
+    setStepIndex(0);
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    for (let i = 1; i < stages.length; i += 1) {
+      const stage = stages[i];
+      timers.push(
+        setTimeout(() => {
+          setStepIndex(i);
+        }, stage.delayMs)
+      );
+    }
+
+    return () => {
+      for (const timer of timers) {
+        clearTimeout(timer);
+      }
+    };
+  }, [active, stages]);
+
+  return getProgressStageMessage(stages, stepIndex);
+}
+
+/**
+ * Isolated memoized input for Stage 1 Optional Focus Note so keystrokes never
+ * re-render the Keyword Checklist, section toggles, or MatchScoreDial.
+ */
+const FocusNoteInput = memo(function FocusNoteInput({
+  resetKey,
+  onValueChange,
+}: {
+  resetKey: string;
+  onValueChange: (val: string) => void;
+}) {
+  const [value, setValue] = useState("");
+
+  useEffect(() => {
+    setValue("");
+    onValueChange("");
+  }, [resetKey, onValueChange]);
+
+  return (
+    <section className="rounded-2xl border border-line bg-white p-5 shadow-xs">
+      <label
+        htmlFor="tailoring-drawer-focus"
+        className="block text-xs font-bold uppercase tracking-wider text-ink"
+      >
+        Optional Focus Note
+      </label>
+      <input
+        id="tailoring-drawer-focus"
+        type="text"
+        value={value}
+        onChange={(e) => {
+          const next = e.target.value;
+          setValue(next);
+          onValueChange(next);
+        }}
+        placeholder="e.g. Highlight Mexico fintech SQL pipelines and executive dashboards"
+        className="mt-2 w-full rounded-xl border border-line bg-surface-raised/40 px-3.5 py-2.5 text-xs text-ink placeholder:text-slate/70 focus:border-sky-deep focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-soft"
+      />
+    </section>
+  );
+});
+
+/**
+ * Isolated memoized input for Stage 2 editable CV Name so keystrokes never
+ * trigger Match Score recalculation or re-render the document preview.
+ */
+const CvTitleInput = memo(function CvTitleInput({
+  initialValue,
+  onValueChange,
+}: {
+  initialValue: string;
+  onValueChange: (val: string) => void;
+}) {
+  const [value, setValue] = useState(initialValue);
+
+  useEffect(() => {
+    setValue(initialValue);
+    onValueChange(initialValue);
+  }, [initialValue, onValueChange]);
+
+  return (
+    <div className="min-w-[200px] flex-1">
+      <label
+        htmlFor="tailoring-cv-title"
+        className="block text-[10px] font-semibold uppercase tracking-wider text-slate"
+      >
+        CV Name
+      </label>
+      <input
+        id="tailoring-cv-title"
+        aria-label="Editable CV name"
+        type="text"
+        value={value}
+        onChange={(e) => {
+          const next = e.target.value;
+          setValue(next);
+          onValueChange(next);
+        }}
+        placeholder="Tailored Resume Name"
+        className="mt-0.5 w-full rounded-lg border border-transparent bg-surface-raised/40 px-2.5 py-1 text-sm font-bold text-ink transition-colors hover:border-line focus:border-sky-deep focus:bg-white focus:outline-none"
+      />
+    </div>
+  );
+});
+
+/**
+ * Isolated memoized composer for Stage 2 AI Tweak Chat so typing never
+ * re-renders the resume preview, structured form, or score dials.
+ */
+const TweakChatComposer = memo(function TweakChatComposer({
+  resetKey,
+  disabled,
+  errorMessage,
+  showByokCtaInError,
+  onOpenLlmModal,
+  onSend,
+}: {
+  resetKey: string;
+  disabled: boolean;
+  errorMessage: string | null;
+  showByokCtaInError: boolean;
+  onOpenLlmModal: () => void;
+  onSend: (instruction: string) => void;
+}) {
+  const [draft, setDraft] = useState("");
+
+  useEffect(() => {
+    setDraft("");
+  }, [resetKey]);
+
+  const submitDraft = () => {
+    const trimmed = draft.trim();
+    if (!trimmed || disabled) return;
+    setDraft("");
+    onSend(trimmed);
+  };
+
+  const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      submitDraft();
+    }
+  };
+
+  return (
+    <div className="shrink-0 space-y-2 border-t border-line bg-white p-4">
+      {errorMessage && (
+        <div
+          role="alert"
+          className="flex items-start justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-800"
+        >
+          <span>{errorMessage}</span>
+          {showByokCtaInError && (
+            <button
+              type="button"
+              onClick={onOpenLlmModal}
+              className="shrink-0 font-semibold underline"
+            >
+              Connect to your LLM
+            </button>
+          )}
+        </div>
+      )}
+
+      <div className="flex flex-wrap gap-1.5">
+        {QUICK_TWEAK_PROMPTS.map((chip) => (
+          <button
+            key={chip}
+            type="button"
+            disabled={disabled}
+            onClick={() => onSend(chip)}
+            className="rounded-full border border-line bg-surface-raised/60 px-2.5 py-1 text-[11px] font-medium text-slate transition-colors hover:border-sky-deep/35 hover:bg-sky-soft/40 hover:text-sky-deep disabled:opacity-50"
+          >
+            {chip}
+          </button>
+        ))}
+      </div>
+
+      <div className="flex items-end gap-2">
+        <textarea
+          rows={2}
+          aria-label="AI Tweak Chat instruction"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={handleKeyDown}
+          disabled={disabled}
+          placeholder="Ask AI to refine bullets, tighten summary, or reorder skills…"
+          className="min-h-[44px] flex-1 resize-none rounded-xl border border-line bg-surface-raised/40 px-3 py-2 text-xs text-ink placeholder:text-slate/70 focus:border-sky-deep focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-soft disabled:opacity-50"
+        />
+        <button
+          type="button"
+          disabled={disabled || !draft.trim()}
+          onClick={submitDraft}
+          className="shrink-0 rounded-xl bg-sky-deep px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-sky disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          Send
+        </button>
+      </div>
+    </div>
+  );
+});
+
+const DocumentEditorPane = memo(function DocumentEditorPane({
+  editorView,
+  tailoredMarkdown,
+  tailoredStructured,
+  candidateLanguages,
+  projectedLanguages,
+  onPaperEdit,
+  onStructuredEdit,
+}: {
+  editorView: "paper" | "structured";
+  tailoredMarkdown: string;
+  tailoredStructured: StructuredResumeContent | null;
+  candidateLanguages?: readonly LanguageProficiencyEntry[];
+  projectedLanguages?: readonly ResumeLanguageEntry[];
+  onPaperEdit: (nextMarkdown: string) => void;
+  onStructuredEdit: (nextStructured: StructuredResumeContent) => void;
+}) {
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto p-5 sm:p-6">
+      {editorView === "paper" ? (
+        <div className="space-y-3">
+          <p className="text-center text-xs text-slate">
+            Click any heading, line, or bullet directly on the page to edit — your Match Score
+            updates live.
+          </p>
+          <PaperResumeCanvas
+            content={tailoredMarkdown}
+            projectedLanguages={projectedLanguages}
+            onChange={onPaperEdit}
+          />
+        </div>
+      ) : (
+        <div className="mx-auto max-w-2xl">
+          {tailoredStructured && (
+            <StructuredResumeForm
+              value={tailoredStructured}
+              onChange={onStructuredEdit}
+              candidateLanguages={candidateLanguages}
+              compact={true}
+            />
+          )}
+        </div>
+      )}
+    </div>
+  );
+});
 
 export function TailoringSessionDrawer({
   isOpen,
@@ -72,11 +348,20 @@ export function TailoringSessionDrawer({
   profiles,
   activeProfile,
   candidate = null,
+  candidateLanguages,
   onClose,
   onProfilesUpdated,
 }: TailoringSessionDrawerProps) {
-  const { status: byokStatus, isConfigured: isByokConfigured, isLoaded: isByokLoaded } =
-    useByokStatus();
+  const {
+    status: byokStatus,
+    isConfigured: isByokConfigured,
+    isLoaded: isByokLoaded,
+  } = useByokStatus({ enabled: isOpen });
+
+  const llmBadge = useMemo(
+    () => formatLlmConnectionBadge(byokStatus),
+    [byokStatus]
+  );
 
   const [stage, setStage] = useState<"configure" | "generated">("configure");
   const [selectedBaseProfileId, setSelectedBaseProfileId] = useState<string>("");
@@ -84,18 +369,25 @@ export function TailoringSessionDrawer({
   const [selectedSections, setSelectedSections] = useState<TailorableSectionKey[]>([
     ...TAILORABLE_SECTIONS,
   ]);
-  const [focusNotes, setFocusNotes] = useState("");
+
+  // Ref-isolated text inputs (zero parent re-renders while typing)
+  const focusNotesRef = useRef("");
+  const cvTitleRef = useRef("");
+  const [initialCvTitle, setInitialCvTitle] = useState("");
+  const [sessionResetKey, setSessionResetKey] = useState("init");
 
   // Stage 2 document & chat state
-  const [cvTitle, setCvTitle] = useState("");
   const [tailoredStructured, setTailoredStructured] =
     useState<StructuredResumeContent | null>(null);
   const [tailoredMarkdown, setTailoredMarkdown] = useState("");
+  const [scoreDocInput, setScoreDocInput] = useState<{
+    structured: StructuredResumeContent;
+    markdown: string;
+  } | null>(null);
   const [beforeScoreFixed, setBeforeScoreFixed] = useState<number>(0);
   const [beforeMissingFixed, setBeforeMissingFixed] = useState<string[]>([]);
   const [editorView, setEditorView] = useState<"paper" | "structured">("paper");
   const [chatMessages, setChatMessages] = useState<TailoringChatMessage[]>([]);
-  const [chatDraft, setChatDraft] = useState("");
 
   // Async & modal state
   const [isGenerating, setIsGenerating] = useState(false);
@@ -111,6 +403,25 @@ export function TailoringSessionDrawer({
   const [applySuccessMessage, setApplySuccessMessage] = useState<string | null>(null);
 
   const chatEndRef = useRef<HTMLDivElement>(null);
+  const scoreDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const generatingStageLabel = useStagedProgress(
+    isGenerating,
+    TAILORING_PROGRESS_STAGES
+  );
+  const tweakingStageLabel = useStagedProgress(isTweaking, TWEAK_PROGRESS_STAGES);
+
+  const handleFocusNoteChange = useCallback((val: string) => {
+    focusNotesRef.current = val;
+  }, []);
+
+  const handleCvTitleChange = useCallback((val: string) => {
+    cvTitleRef.current = val;
+  }, []);
+
+  const openLlmModal = useCallback(() => {
+    setIsByokModalOpen(true);
+  }, []);
 
   // Resolve currently selected base Resume Profile
   const baseProfile = useMemo(() => {
@@ -145,6 +456,15 @@ export function TailoringSessionDrawer({
     [candidate?.primaryCitizenship, candidate?.secondaryCitizenship]
   );
 
+  // Cleanup any pending score debounce timer on unmount
+  useEffect(() => {
+    return () => {
+      if (scoreDebounceRef.current) {
+        clearTimeout(scoreDebounceRef.current);
+      }
+    };
+  }, []);
+
   // Reset session cleanly whenever drawer opens for a (possibly new) Job Posting
   useEffect(() => {
     if (!isOpen || !job) return;
@@ -153,17 +473,23 @@ export function TailoringSessionDrawer({
       profiles.find((p) => p.isActive)?.id ??
       profiles[0]?.id ??
       "";
+    if (scoreDebounceRef.current) {
+      clearTimeout(scoreDebounceRef.current);
+      scoreDebounceRef.current = null;
+    }
+    focusNotesRef.current = "";
+    cvTitleRef.current = "";
+    setInitialCvTitle("");
+    setSessionResetKey(`${job.id}_${Date.now()}`);
     setStage("configure");
     setSelectedBaseProfileId(defaultProfileId);
     setSelectedKeywords([]);
     setSelectedSections([...TAILORABLE_SECTIONS]);
-    setFocusNotes("");
-    setCvTitle("");
     setTailoredStructured(null);
     setTailoredMarkdown("");
+    setScoreDocInput(null);
     setEditorView("paper");
     setChatMessages([]);
-    setChatDraft("");
     setErrorMessage(null);
     setShowByokCtaInError(false);
     setShowOverridePicker(false);
@@ -190,7 +516,7 @@ export function TailoringSessionDrawer({
     };
   }, [isOpen]);
 
-  // Escape key closes drawer (unless BYOK settings modal is open on top)
+  // Escape key closes drawer (unless Connect to your LLM modal is open on top)
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: globalThis.KeyboardEvent) => {
@@ -221,21 +547,45 @@ export function TailoringSessionDrawer({
     );
   }, [job, baseProfile, baseStructured, baseMarkdown, scoringOptions]);
 
-  // Live After snapshot (Generated stage — updates immediately on AI turn OR manual edit!)
+  // Debounced After snapshot (Generated stage — immediate on AI turn, debounced on manual typing)
   const afterSnapshot = useMemo(() => {
-    if (!job || !baseProfile || !tailoredStructured) return null;
+    if (!job || !baseProfile || !scoreDocInput) return null;
     return evaluateTailoredResumeScore(
-      tailoredStructured,
-      tailoredMarkdown,
+      scoreDocInput.structured,
+      scoreDocInput.markdown,
       {
         id: baseProfile.id,
-        name: cvTitle.trim() || baseProfile.name,
+        name: baseProfile.name,
         targetRole: job.title || baseProfile.targetRole,
       },
       job,
       scoringOptions
     );
-  }, [job, baseProfile, tailoredStructured, tailoredMarkdown, cvTitle, scoringOptions]);
+  }, [job, baseProfile, scoreDocInput, scoringOptions]);
+
+  const scheduleDebouncedScoreUpdate = useCallback(
+    (structured: StructuredResumeContent, markdown: string) => {
+      if (scoreDebounceRef.current) {
+        clearTimeout(scoreDebounceRef.current);
+      }
+      scoreDebounceRef.current = setTimeout(() => {
+        scoreDebounceRef.current = null;
+        setScoreDocInput({ structured, markdown });
+      }, SCORE_DEBOUNCE_MS);
+    },
+    []
+  );
+
+  const flushImmediateScoreUpdate = useCallback(
+    (structured: StructuredResumeContent, markdown: string) => {
+      if (scoreDebounceRef.current) {
+        clearTimeout(scoreDebounceRef.current);
+        scoreDebounceRef.current = null;
+      }
+      setScoreDocInput({ structured, markdown });
+    },
+    []
+  );
 
   const scoreDelta = useMemo(() => {
     if (!afterSnapshot) return 0;
@@ -266,7 +616,7 @@ export function TailoringSessionDrawer({
     );
   };
 
-  const handleLlmError = (err: unknown, fallbackMessage: string) => {
+  const handleLlmError = useCallback((err: unknown, fallbackMessage: string) => {
     if (err instanceof LlmClientError) {
       setErrorMessage(err.message);
       setShowByokCtaInError(err.status === 422 || err.status === 401);
@@ -274,14 +624,14 @@ export function TailoringSessionDrawer({
     }
     setErrorMessage(err instanceof Error ? err.message : fallbackMessage);
     setShowByokCtaInError(false);
-  };
+  }, []);
 
   const handleGenerateResume = async () => {
     if (!job || !baseProfile || !baseStructured || !beforeSnapshot) return;
 
     if (!isByokConfigured) {
       setErrorMessage(
-        "Configure your encrypted BYOK Key (Anthropic, OpenAI, or Google Gemini) to run Tailoring Sessions."
+        "Connect to your LLM (Claude, OpenAI, or Google Gemini) to run Tailoring Sessions."
       );
       setShowByokCtaInError(true);
       setIsByokModalOpen(true);
@@ -307,7 +657,7 @@ export function TailoringSessionDrawer({
         job,
         selectedKeywords,
         selectedSections,
-        additionalNotes: focusNotes.trim() || undefined,
+        additionalNotes: focusNotesRef.current.trim() || undefined,
       });
 
       const plan = planUseTailoredCv({ profiles, baseProfile, job });
@@ -325,10 +675,12 @@ export function TailoringSessionDrawer({
 
       setBeforeScoreFixed(beforeSnapshot.score);
       setBeforeMissingFixed(beforeSnapshot.checklist.missingKeywords);
-      setCvTitle(plan.defaultCvTitle);
+      cvTitleRef.current = plan.defaultCvTitle;
+      setInitialCvTitle(plan.defaultCvTitle);
       setOverrideTargetId(plan.defaultOverrideProfileId ?? baseProfile.id);
       setTailoredStructured(result.structuredContent);
       setTailoredMarkdown(result.content);
+      flushImmediateScoreUpdate(result.structuredContent, result.content);
       setEditorView("paper");
       setChatMessages([
         {
@@ -348,118 +700,140 @@ export function TailoringSessionDrawer({
     }
   };
 
-  const handleSendTweak = async (explicitInstruction?: string) => {
-    const instruction = (explicitInstruction ?? chatDraft).trim();
-    if (!instruction || !job || !baseProfile || !tailoredStructured) return;
+  const handleSendTweak = useCallback(
+    async (rawInstruction: string) => {
+      const instruction = rawInstruction.trim();
+      if (!instruction || !job || !baseProfile || !tailoredStructured) return;
 
-    if (!isByokConfigured) {
-      setErrorMessage(
-        "Configure your encrypted BYOK Key to send AI Tweak Chat instructions."
-      );
-      setShowByokCtaInError(true);
-      setIsByokModalOpen(true);
-      return;
-    }
-
-    if (selectedSections.length === 0) {
-      setErrorMessage(
-        "Enable at least one editable section above before asking AI to tweak your CV."
-      );
-      setShowByokCtaInError(false);
-      return;
-    }
-
-    const userMsg: TailoringChatMessage = {
-      id: makeMessageId("user"),
-      role: "user",
-      content: instruction,
-      createdAt: new Date().toISOString(),
-    };
-
-    const nextHistory = [...chatMessages, userMsg];
-    setChatMessages(nextHistory);
-    setChatDraft("");
-    setIsTweaking(true);
-    setErrorMessage(null);
-    setShowByokCtaInError(false);
-    setApplySuccessMessage(null);
-
-    try {
-      const result = await runTweakChatTurn({
-        currentStructured: tailoredStructured,
-        currentContent: tailoredMarkdown,
-        baseProfile,
-        job,
-        selectedKeywords,
-        selectedSections,
-        history: chatMessages,
-        instruction,
-      });
-
-      const updatedScore = evaluateTailoredResumeScore(
-        result.structuredContent,
-        result.content,
-        {
-          id: baseProfile.id,
-          name: cvTitle.trim() || baseProfile.name,
-          targetRole: job.title || baseProfile.targetRole,
-        },
-        job,
-        scoringOptions
-      );
-
-      setTailoredStructured(result.structuredContent);
-      setTailoredMarkdown(result.content);
-      setChatMessages([
-        ...nextHistory,
-        {
-          id: makeMessageId("assistant"),
-          role: "assistant",
-          content: result.assistantReply,
-          createdAt: new Date().toISOString(),
-          updatedSections: result.modifiedSections,
-          scoreAfter: updatedScore.score,
-        },
-      ]);
-    } catch (err) {
-      handleLlmError(err, "Failed to apply AI tweak.");
-    } finally {
-      setIsTweaking(false);
-    }
-  };
-
-  const handleChatKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      if (!isTweaking && chatDraft.trim()) {
-        void handleSendTweak();
+      if (!isByokConfigured) {
+        setErrorMessage(
+          "Connect to your LLM to send AI Tweak Chat instructions."
+        );
+        setShowByokCtaInError(true);
+        setIsByokModalOpen(true);
+        return;
       }
-    }
-  };
 
-  // Live bidirectional manual edits (immediately recalculating Match Score!)
+      if (selectedSections.length === 0) {
+        setErrorMessage(
+          "Enable at least one editable section above before asking AI to tweak your CV."
+        );
+        setShowByokCtaInError(false);
+        return;
+      }
+
+      const userMsg: TailoringChatMessage = {
+        id: makeMessageId("user"),
+        role: "user",
+        content: instruction,
+        createdAt: new Date().toISOString(),
+      };
+
+      const nextHistory = [...chatMessages, userMsg];
+      setChatMessages(nextHistory);
+      setIsTweaking(true);
+      setErrorMessage(null);
+      setShowByokCtaInError(false);
+      setApplySuccessMessage(null);
+
+      try {
+        const result = await runTweakChatTurn({
+          currentStructured: tailoredStructured,
+          currentContent: tailoredMarkdown,
+          baseProfile,
+          job,
+          selectedKeywords,
+          selectedSections,
+          history: chatMessages,
+          instruction,
+        });
+
+        const updatedScore = evaluateTailoredResumeScore(
+          result.structuredContent,
+          result.content,
+          {
+            id: baseProfile.id,
+            name: cvTitleRef.current.trim() || baseProfile.name,
+            targetRole: job.title || baseProfile.targetRole,
+          },
+          job,
+          scoringOptions
+        );
+
+        setTailoredStructured(result.structuredContent);
+        setTailoredMarkdown(result.content);
+        flushImmediateScoreUpdate(result.structuredContent, result.content);
+        setChatMessages([
+          ...nextHistory,
+          {
+            id: makeMessageId("assistant"),
+            role: "assistant",
+            content: result.assistantReply,
+            createdAt: new Date().toISOString(),
+            updatedSections: result.modifiedSections,
+            scoreAfter: updatedScore.score,
+          },
+        ]);
+      } catch (err) {
+        handleLlmError(err, "Failed to apply AI tweak.");
+      } finally {
+        setIsTweaking(false);
+      }
+    },
+    [
+      job,
+      baseProfile,
+      tailoredStructured,
+      tailoredMarkdown,
+      isByokConfigured,
+      selectedSections,
+      selectedKeywords,
+      chatMessages,
+      scoringOptions,
+      flushImmediateScoreUpdate,
+      handleLlmError,
+    ]
+  );
+
+  // Live bidirectional manual edits with debounced Match Score evaluation
   const handlePaperEdit = useCallback(
     (nextMarkdown: string) => {
       setTailoredMarkdown(nextMarkdown);
-      setTailoredStructured((prev) =>
-        syncPaperToStructured(nextMarkdown, prev ?? undefined)
-      );
+      setTailoredStructured((prev) => {
+        const nextStructured = syncPaperToStructured(nextMarkdown, prev ?? undefined);
+        scheduleDebouncedScoreUpdate(nextStructured, nextMarkdown);
+        return nextStructured;
+      });
       setApplySuccessMessage(null);
     },
-    []
+    [scheduleDebouncedScoreUpdate]
   );
 
-  const handleStructuredEdit = useCallback((nextStructured: StructuredResumeContent) => {
-    setTailoredStructured(nextStructured);
-    setTailoredMarkdown(syncStructuredToPaper(nextStructured));
-    setApplySuccessMessage(null);
-  }, []);
+  const handleStructuredEdit = useCallback(
+    (nextStructured: StructuredResumeContent) => {
+      const nextMarkdown = syncStructuredToPaper(nextStructured);
+      setTailoredStructured(nextStructured);
+      setTailoredMarkdown(nextMarkdown);
+      scheduleDebouncedScoreUpdate(nextStructured, nextMarkdown);
+      setApplySuccessMessage(null);
+    },
+    [scheduleDebouncedScoreUpdate]
+  );
+
+  const projectedLanguages = useMemo(
+    () =>
+      candidateLanguages && candidateLanguages.length > 0
+        ? projectLanguagesForResume(candidateLanguages)
+        : projectLanguagesForResume(tailoredStructured?.languages ?? []),
+    [candidateLanguages, tailoredStructured?.languages]
+  );
 
   const handleDownloadPdf = () => {
     if (!job || !baseProfile || !tailoredStructured) return;
+    const effectiveTitle = cvTitleRef.current.trim() || baseProfile.name;
     const { doc, fileName } = buildCvPdfExport(
       {
-        name: cvTitle.trim() || baseProfile.name,
+        name: effectiveTitle,
         targetRole: job.title || baseProfile.targetRole,
         content: tailoredMarkdown,
         structuredContent: tailoredStructured,
@@ -468,11 +842,12 @@ export function TailoringSessionDrawer({
       {
         candidateName:
           tailoredStructured.contact.fullName.trim() ||
-          cvTitle.trim() ||
+          effectiveTitle ||
           baseProfile.name,
         company: job.company,
         jobTitle: job.title || baseProfile.targetRole,
         templateFormat: job.company ? "name-company-role" : "name-role",
+        candidateLanguages,
       }
     );
     doc.save(fileName);
@@ -486,7 +861,7 @@ export function TailoringSessionDrawer({
 
     try {
       const response = await commitUseTailoredCv({
-        name: cvTitle.trim() || baseProfile.name,
+        name: cvTitleRef.current.trim() || baseProfile.name,
         targetRole: job.title || baseProfile.targetRole,
         structuredContent: tailoredStructured,
         content: tailoredMarkdown,
@@ -512,7 +887,6 @@ export function TailoringSessionDrawer({
         err instanceof ResumeProfileApiError &&
         (err.status === 409 || err.code === "RESUME_PROFILE_LIMIT_REACHED")
       ) {
-        // Refresh profiles in case another tab filled slot 5/5 and surface inline override picker
         const refreshed = await fetchResumeProfiles().catch(() => null);
         if (refreshed) {
           onProfilesUpdated?.(refreshed);
@@ -556,14 +930,14 @@ export function TailoringSessionDrawer({
             aria-modal="true"
             aria-label={`Tailoring Session for ${job.title} at ${job.company}`}
           >
-            {/* Dimmed Backdrop */}
+            {/* Lightweight Translucent Scrim (no full-viewport backdrop-blur repaints) */}
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              transition={{ duration: 0.2 }}
+              transition={{ duration: 0.16 }}
               onClick={onClose}
-              className="fixed inset-0 bg-ink/35 backdrop-blur-[2px]"
+              className="fixed inset-0 bg-ink/40"
               aria-hidden="true"
             />
 
@@ -601,7 +975,9 @@ export function TailoringSessionDrawer({
                         Tailoring Session
                       </span>
                       <span className="text-[11px] font-medium text-slate">
-                        {stage === "configure" ? "Step 1 of 2 · Configure" : "Step 2 of 2 · Refine & Apply"}
+                        {stage === "configure"
+                          ? "Step 1 of 2 · Configure"
+                          : "Step 2 of 2 · Refine & Apply"}
                       </span>
                     </div>
                     <h2 className="mt-0.5 truncate font-display text-base font-bold text-ink sm:text-lg">
@@ -614,21 +990,19 @@ export function TailoringSessionDrawer({
                 <div className="flex shrink-0 items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setIsByokModalOpen(true)}
-                    className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                      isByokConfigured
-                        ? "border-emerald-200 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-100/70"
-                        : "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100"
+                    onClick={openLlmModal}
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                      llmBadge.isConnected
+                        ? "border-emerald-200 bg-emerald-50/80 text-emerald-800 hover:bg-emerald-100/80"
+                        : "border-sky-deep/30 bg-sky-soft/60 text-sky-deep hover:bg-sky-soft"
                     }`}
                   >
                     <span
                       className={`h-1.5 w-1.5 rounded-full ${
-                        isByokConfigured ? "bg-emerald-500" : "bg-amber-500"
+                        llmBadge.isConnected ? "bg-emerald-500" : "bg-sky-deep"
                       }`}
                     />
-                    {isByokConfigured && byokStatus.activeProvider
-                      ? `BYOK · ${byokStatus.activeProvider}`
-                      : "Set up BYOK Key"}
+                    <span>{llmBadge.label}</span>
                   </button>
 
                   <button
@@ -850,43 +1224,42 @@ export function TailoringSessionDrawer({
                       </div>
                     </section>
 
-                    {/* Optional Focus Note */}
-                    <section className="rounded-2xl border border-line bg-white p-5 shadow-xs">
-                      <label
-                        htmlFor="tailoring-drawer-focus"
-                        className="block text-xs font-bold uppercase tracking-wider text-ink"
-                      >
-                        Optional Focus Note
-                      </label>
-                      <input
-                        id="tailoring-drawer-focus"
-                        type="text"
-                        value={focusNotes}
-                        onChange={(e) => setFocusNotes(e.target.value)}
-                        placeholder="e.g. Highlight Mexico fintech SQL pipelines and executive dashboards"
-                        className="mt-2 w-full rounded-xl border border-line bg-surface-raised/40 px-3.5 py-2.5 text-xs text-ink placeholder:text-slate/70 focus:border-sky-deep focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-soft"
-                      />
-                    </section>
+                    {/* Isolated Optional Focus Note */}
+                    <FocusNoteInput
+                      resetKey={sessionResetKey}
+                      onValueChange={handleFocusNoteChange}
+                    />
 
                     {/* Inline Missing BYOK CTA */}
                     {isByokLoaded && !isByokConfigured && (
-                      <div className="flex flex-col gap-3 rounded-2xl border border-amber-200 bg-amber-50/80 p-4 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="flex flex-col gap-3 rounded-2xl border border-sky-deep/25 bg-sky-soft/35 p-4 sm:flex-row sm:items-center sm:justify-between">
                         <div className="min-w-0">
-                          <p className="text-xs font-bold text-amber-950">
-                            Encrypted BYOK Key required for AI tailoring
+                          <p className="text-xs font-bold text-ink">
+                            Connect to your LLM to start AI tailoring
                           </p>
-                          <p className="mt-0.5 text-xs text-amber-900/85">
-                            Add your Anthropic, OpenAI, or Google Gemini key once — encrypted
-                            server-side in Supabase, never exposed in the browser.
+                          <p className="mt-0.5 text-xs text-slate">
+                            Add an encrypted Claude, OpenAI, or Google Gemini BYOK Key once —
+                            verified live and stored encrypted in Supabase.
                           </p>
                         </div>
                         <button
                           type="button"
-                          onClick={() => setIsByokModalOpen(true)}
-                          className="shrink-0 rounded-full bg-amber-900 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-amber-950"
+                          onClick={openLlmModal}
+                          className="shrink-0 rounded-full bg-sky-deep px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-sky"
                         >
-                          Configure BYOK Key
+                          Connect to your LLM
                         </button>
+                      </div>
+                    )}
+
+                    {/* Staged Non-Streaming Progress Banner */}
+                    {isGenerating && (
+                      <div
+                        role="status"
+                        className="flex items-center gap-3 rounded-2xl border border-sky-deep/25 bg-sky-soft/40 px-4 py-3 text-xs font-medium text-sky-deep"
+                      >
+                        <span className="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-sky-deep border-t-transparent" />
+                        <span>{generatingStageLabel}</span>
                       </div>
                     )}
 
@@ -900,10 +1273,10 @@ export function TailoringSessionDrawer({
                         {showByokCtaInError && (
                           <button
                             type="button"
-                            onClick={() => setIsByokModalOpen(true)}
+                            onClick={openLlmModal}
                             className="shrink-0 font-semibold underline hover:text-rose-950"
                           >
-                            Open BYOK Settings
+                            Connect to your LLM
                           </button>
                         )}
                       </div>
@@ -913,7 +1286,11 @@ export function TailoringSessionDrawer({
                   {/* Sticky Stage 1 Footer */}
                   <footer className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-line bg-white px-5 py-4 sm:px-6">
                     <div className="text-xs text-slate">
-                      {selectedKeywords.length > 0 ? (
+                      {isGenerating ? (
+                        <span className="font-medium text-sky-deep">
+                          {generatingStageLabel}
+                        </span>
+                      ) : selectedKeywords.length > 0 ? (
                         <>
                           Weaving{" "}
                           <strong className="text-ink">
@@ -947,7 +1324,7 @@ export function TailoringSessionDrawer({
                       {isGenerating ? (
                         <>
                           <span className="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent" />
-                          <span>Generating Resume…</span>
+                          <span>Generating…</span>
                         </>
                       ) : (
                         <span>Generate Resume</span>
@@ -1136,69 +1513,26 @@ export function TailoringSessionDrawer({
                         ))}
 
                         {isTweaking && (
-                          <div className="flex items-center gap-2 rounded-2xl border border-line bg-surface-raised/65 px-3.5 py-2.5 text-xs text-slate">
+                          <div
+                            role="status"
+                            className="flex items-center gap-2 rounded-2xl border border-line bg-surface-raised/65 px-3.5 py-2.5 text-xs text-slate"
+                          >
                             <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-sky-deep border-t-transparent" />
-                            <span>Applying AI tweak to unlocked sections…</span>
+                            <span>{tweakingStageLabel}</span>
                           </div>
                         )}
                         <div ref={chatEndRef} />
                       </div>
 
-                      {/* Quick Tweak Chips + Input Composer */}
-                      <div className="shrink-0 space-y-2 border-t border-line bg-white p-4">
-                        {errorMessage && (
-                          <div
-                            role="alert"
-                            className="flex items-start justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-800"
-                          >
-                            <span>{errorMessage}</span>
-                            {showByokCtaInError && (
-                              <button
-                                type="button"
-                                onClick={() => setIsByokModalOpen(true)}
-                                className="shrink-0 font-semibold underline"
-                              >
-                                BYOK Settings
-                              </button>
-                            )}
-                          </div>
-                        )}
-
-                        <div className="flex flex-wrap gap-1.5">
-                          {QUICK_TWEAK_PROMPTS.map((chip) => (
-                            <button
-                              key={chip}
-                              type="button"
-                              disabled={isTweaking}
-                              onClick={() => void handleSendTweak(chip)}
-                              className="rounded-full border border-line bg-surface-raised/60 px-2.5 py-1 text-[11px] font-medium text-slate transition-colors hover:border-sky-deep/35 hover:bg-sky-soft/40 hover:text-sky-deep disabled:opacity-50"
-                            >
-                              {chip}
-                            </button>
-                          ))}
-                        </div>
-
-                        <div className="flex items-end gap-2">
-                          <textarea
-                            rows={2}
-                            aria-label="AI Tweak Chat instruction"
-                            value={chatDraft}
-                            onChange={(e) => setChatDraft(e.target.value)}
-                            onKeyDown={handleChatKeyDown}
-                            disabled={isTweaking}
-                            placeholder="Ask AI to refine bullets, tighten summary, or reorder skills…"
-                            className="min-h-[44px] flex-1 resize-none rounded-xl border border-line bg-surface-raised/40 px-3 py-2 text-xs text-ink placeholder:text-slate/70 focus:border-sky-deep focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-soft disabled:opacity-50"
-                          />
-                          <button
-                            type="button"
-                            disabled={isTweaking || !chatDraft.trim()}
-                            onClick={() => void handleSendTweak()}
-                            className="shrink-0 rounded-xl bg-sky-deep px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-sky disabled:cursor-not-allowed disabled:opacity-50"
-                          >
-                            Send
-                          </button>
-                        </div>
-                      </div>
+                      {/* Isolated Composer (typing never re-renders drawer or preview) */}
+                      <TweakChatComposer
+                        resetKey={sessionResetKey}
+                        disabled={isTweaking}
+                        errorMessage={errorMessage}
+                        showByokCtaInError={showByokCtaInError}
+                        onOpenLlmModal={openLlmModal}
+                        onSend={(instruction) => void handleSendTweak(instruction)}
+                      />
                     </div>
                   </section>
 
@@ -1210,23 +1544,10 @@ export function TailoringSessionDrawer({
                     {/* Right Toolbar: Editable Title + View Toggle + Download PDF + Use this CV */}
                     <div className="shrink-0 space-y-3 border-b border-line bg-white px-5 py-3.5 sm:px-6">
                       <div className="flex flex-wrap items-center gap-3">
-                        <div className="min-w-[200px] flex-1">
-                          <label
-                            htmlFor="tailoring-cv-title"
-                            className="block text-[10px] font-semibold uppercase tracking-wider text-slate"
-                          >
-                            CV Name
-                          </label>
-                          <input
-                            id="tailoring-cv-title"
-                            aria-label="Editable CV name"
-                            type="text"
-                            value={cvTitle}
-                            onChange={(e) => setCvTitle(e.target.value)}
-                            placeholder="Tailored Resume Name"
-                            className="mt-0.5 w-full rounded-lg border border-transparent bg-surface-raised/40 px-2.5 py-1 text-sm font-bold text-ink transition-colors hover:border-line focus:border-sky-deep focus:bg-white focus:outline-none"
-                          />
-                        </div>
+                        <CvTitleInput
+                          initialValue={initialCvTitle}
+                          onValueChange={handleCvTitleChange}
+                        />
 
                         {/* Paper / Structured Toggle */}
                         <div
@@ -1409,31 +1730,16 @@ export function TailoringSessionDrawer({
                       )}
                     </div>
 
-                    {/* Scrollable Live Document Area */}
-                    <div className="min-h-0 flex-1 overflow-y-auto p-5 sm:p-6">
-                      {editorView === "paper" ? (
-                        <div className="space-y-3">
-                          <p className="text-center text-xs text-slate">
-                            Click any heading, line, or bullet directly on the page to edit —
-                            your Match Score updates immediately.
-                          </p>
-                          <PaperResumeCanvas
-                            content={tailoredMarkdown}
-                            onChange={handlePaperEdit}
-                          />
-                        </div>
-                      ) : (
-                        <div className="mx-auto max-w-2xl">
-                          {tailoredStructured && (
-                            <StructuredResumeForm
-                              value={tailoredStructured}
-                              onChange={handleStructuredEdit}
-                              compact={true}
-                            />
-                          )}
-                        </div>
-                      )}
-                    </div>
+                    {/* Memoized Scrollable Live Document Area */}
+                    <DocumentEditorPane
+                      editorView={editorView}
+                      tailoredMarkdown={tailoredMarkdown}
+                      tailoredStructured={tailoredStructured}
+                      candidateLanguages={candidateLanguages}
+                      projectedLanguages={projectedLanguages}
+                      onPaperEdit={handlePaperEdit}
+                      onStructuredEdit={handleStructuredEdit}
+                    />
                   </section>
                 </div>
               )}
@@ -1442,11 +1748,13 @@ export function TailoringSessionDrawer({
         )}
       </AnimatePresence>
 
-      {/* Encrypted BYOK Key Settings Modal (z-50 mounts cleanly above z-40 drawer) */}
-      <LLMSettingsModal
-        isOpen={isByokModalOpen}
-        onClose={() => setIsByokModalOpen(false)}
-      />
+      {/* Lazily mounted, viewport-portaled Connect to your LLM modal */}
+      {isByokModalOpen && (
+        <LLMSettingsModal
+          isOpen={true}
+          onClose={() => setIsByokModalOpen(false)}
+        />
+      )}
     </>
   );
 }

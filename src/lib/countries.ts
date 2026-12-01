@@ -124,15 +124,20 @@ export function getCountryFlag(codeOrName?: string): string {
   return "🌐";
 }
 
+const PRECOMPUTED_COUNTRY_SEARCH = ISO_COUNTRIES.map((country) => ({
+  country,
+  normName: normalizeGeoText(country.name),
+  normCode: country.code.toLowerCase(),
+  aliases: (COUNTRY_ALIASES_BY_CODE[country.code] ?? []).map((alias) => normalizeGeoText(alias)),
+}));
+
 export function searchCountries(query: string): Country[] {
   const q = normalizeGeoText(query);
   if (!q) return ISO_COUNTRIES;
 
   const scored: Array<{ country: Country; score: number }> = [];
-  for (const country of ISO_COUNTRIES) {
-    const normName = normalizeGeoText(country.name);
-    const normCode = country.code.toLowerCase();
-    const aliases = COUNTRY_ALIASES_BY_CODE[country.code] ?? [];
+  for (const entry of PRECOMPUTED_COUNTRY_SEARCH) {
+    const { country, normName, normCode, aliases } = entry;
 
     let score = 0;
     if (normCode === q || normName === q || aliases.some((a) => a === q)) {

@@ -8,7 +8,7 @@ import {
 import type { AdapterRegistry } from "@/lib/discovery/registry";
 import { clampLayer3QueryBudget } from "@/lib/discovery/adapters/mx-aggregators";
 import type { IngestCadence, IngestLayer } from "@/lib/discovery/types";
-import { clampPaginationLimit } from "@/lib/public-jobs";
+import { clampPaginationLimit, revalidatePublicJobsFeed } from "@/lib/public-jobs";
 import { createServiceRoleClient } from "@/lib/supabase/service-role";
 import {
   getAuthenticatedUser,
@@ -24,6 +24,7 @@ export interface JobSyncHandlerDeps {
   fetchImpl?: typeof fetch;
   now?: Date;
   runSync?: (options: SyncOptions) => Promise<SyncResult>;
+  onInvalidateFeedCache?: (tag: string) => void;
 }
 
 export async function handleGetJobSync(): Promise<NextResponse> {
@@ -144,6 +145,10 @@ export async function handlePostJobSync(
       fetchImpl: deps.fetchImpl,
       now: deps.now,
     });
+
+    if (result.success && persist) {
+      revalidatePublicJobsFeed(deps.onInvalidateFeedCache);
+    }
 
     return NextResponse.json(result, { status: result.success ? 200 : 500 });
   } catch (err) {

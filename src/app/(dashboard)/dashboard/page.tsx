@@ -14,13 +14,20 @@ export default async function DashboardPage({
     jobId?: string;
   }>;
 }) {
-  const [params, dashboardData] = await Promise.all([
-    searchParams,
-    loadDashboardData(),
-  ]);
+  const params = await searchParams;
   const initialFilters = parseDashboardSearchParams(params);
-  const { jobs, fullName, profiles, activeProfileId, candidate, isGuest } =
-    dashboardData;
+  const dashboardData = await loadDashboardData(undefined, {
+    location: initialFilters.location,
+  });
+  const {
+    jobs,
+    fullName,
+    profiles,
+    activeProfileId,
+    candidate,
+    candidateLanguages,
+    isGuest,
+  } = dashboardData;
 
   return (
     <DashboardWorkspace
@@ -29,6 +36,7 @@ export default async function DashboardPage({
       initialProfiles={profiles}
       initialActiveProfileId={activeProfileId}
       candidate={candidate}
+      candidateLanguages={candidateLanguages}
       isGuest={isGuest}
       initialRole={initialFilters.role}
       initialLocation={initialFilters.location}

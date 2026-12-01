@@ -10,7 +10,8 @@ import {
   type StructuredResumeContent,
   type SyncedCareerSnapshot,
 } from "@/lib/structured-resume";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, getRequestAuthUser } from "@/lib/supabase/server";
+import { runWithMissingUserRowFallback } from "@/lib/supabase/user-row-fallback";
 import type { CloudResumeProfile } from "@/lib/types";
 
 export const MAX_RESUME_PROFILES = 5;
@@ -124,6 +125,7 @@ export interface ResumeProfilesSupabaseClient {
 
 export interface ResumeProfilesDeps {
   supabase?: ResumeProfilesSupabaseClient;
+  user?: { id: string; email?: string | null };
 }
 
 export interface ResumeProfileListResult {
@@ -168,12 +170,14 @@ export async function resolveResumeProfilesSupabase(
 }
 
 export async function requireResumeProfilesUser(
-  supabase: ResumeProfilesSupabaseClient
+  supabase: ResumeProfilesSupabaseClient,
+  preResolvedUser?: { id: string; email?: string | null }
 ): Promise<{ id: string; email?: string | null }> {
+  if (preResolvedUser) return preResolvedUser;
   const {
     data: { user },
     error,
-  } = await supabase.auth.getUser();
+  } = await getRequestAuthUser(supabase);
   if (error || !user) {
     throw new ResumeProfileAuthError();
   }
@@ -241,6 +245,7 @@ export function buildDefaultStructuredResume(
       },
     ],
     projects: [],
+    certifications: [],
   };
 }
 
@@ -345,30 +350,11 @@ function resolveContentAndStructuredPair(input: {
   };
 }
 
-async function ensurePublicUserRow(
-  supabase: ResumeProfilesSupabaseClient,
-  user: { id: string; email?: string | null }
-): Promise<void> {
-  const { error } = await supabase.from("users").upsert(
-    {
-      id: user.id,
-      email: user.email ?? "",
-    },
-    { onConflict: "id" }
-  );
-  if (error) {
-    throw new ResumeProfilePersistenceError(
-      `Failed to synchronize user account: ${error.message}`,
-      { cause: error }
-    );
-  }
-}
-
 export async function listResumeProfiles(
   deps: ResumeProfilesDeps = {}
 ): Promise<ResumeProfileListResult> {
   const supabase = await resolveResumeProfilesSupabase(deps);
-  const user = await requireResumeProfilesUser(supabase);
+  const user = await requireResumeProfilesUser(supabase, deps.user);
 
   const { data, error } = await supabase
     .from("resume_profiles")
@@ -424,8 +410,6 @@ export async function createResumeProfileRecord(
     parsedSkills: input.parsedSkills,
   });
 
-  await ensurePublicUserRow(supabase, user);
-
   // Check whether the user already has an Active Resume so their first profile is always Active.
   const { data: activeRows, error: activeCheckError } = await supabase
     .from("resume_profiles")
@@ -444,20 +428,32 @@ export async function createResumeProfileRecord(
   const hasActive = (activeRows?.length ?? 0) > 0;
   const shouldActivate = hasActive ? Boolean(input.isActive) : true;
 
-  const { data, error } = await supabase
-    .from("resume_profiles")
-    .insert({
-      user_id: user.id,
-      name,
-      target_role: targetRole,
-      content,
-      structured_content: structuredContent as unknown as Json,
-      parsed_skills: parsedSkills,
-      is_active: shouldActivate,
-      is_master: input.isMaster ?? !hasActive,
-    })
-    .select("*")
-    .single();
+  const {
+    result: { data, error },
+    userUpsertError,
+  } = await runWithMissingUserRowFallback(supabase, user, () =>
+    supabase
+      .from("resume_profiles")
+      .insert({
+        user_id: user.id,
+        name,
+        target_role: targetRole,
+        content,
+        structured_content: structuredContent as unknown as Json,
+        parsed_skills: parsedSkills,
+        is_active: shouldActivate,
+        is_master: input.isMaster ?? !hasActive,
+      })
+      .select("*")
+      .single()
+  );
+
+  if (userUpsertError) {
+    throw new ResumeProfilePersistenceError(
+      `Failed to synchronize user account: ${userUpsertError.message}`,
+      { cause: userUpsertError }
+    );
+  }
 
   if (error) {
     if (isResumeProfileCapError(error)) {
@@ -571,7 +567,7 @@ export async function getResumeProfileRecord(
   deps: ResumeProfilesDeps = {}
 ): Promise<CloudResumeProfile> {
   const supabase = await resolveResumeProfilesSupabase(deps);
-  const user = await requireResumeProfilesUser(supabase);
+  const user = await requireResumeProfilesUser(supabase, deps.user);
 
   const trimmedId = id.trim();
   if (!trimmedId) {
@@ -605,7 +601,7 @@ export async function updateResumeProfileRecord(
   deps: ResumeProfilesDeps = {}
 ): Promise<CloudResumeProfile> {
   const supabase = await resolveResumeProfilesSupabase(deps);
-  const user = await requireResumeProfilesUser(supabase);
+  const user = await requireResumeProfilesUser(supabase, deps.user);
 
   const trimmedId = id.trim();
   if (!trimmedId) {
@@ -710,23 +706,22 @@ export async function updateResumeProfileRecord(
     throw new ResumeProfileNotFoundError();
   }
 
-  return mapRowToResumeProfile(data);
+  const updated = mapRowToResumeProfile(data);
+  const contentUpdated =
+    input.structuredContent !== undefined || input.content !== undefined;
+
+  if (updated.isActive && contentUpdated) {
+    await syncCareerSnapshotToCandidateProfile(updated, supabase, user);
+  }
+
+  return updated;
 }
 
-/**
- * Syncs ONLY structured career fields (headline/summary, skills, work experience, education,
- * projects) and `synced_resume_id` from a Resume Profile into `profiles` (ADR-0005).
- * Never touches encrypted phone/address PII, location, Citizenship, Apply Scope,
- * employment types, or isolated `eeo_responses`.
- */
-export async function syncResumeProfileToCandidateProfile(
-  resumeProfileId: string,
-  deps: ResumeProfilesDeps = {}
+async function syncCareerSnapshotToCandidateProfile(
+  resume: CloudResumeProfile,
+  supabase: ResumeProfilesSupabaseClient,
+  user: { id: string; email?: string | null }
 ): Promise<ProfileSyncResult> {
-  const supabase = await resolveResumeProfilesSupabase(deps);
-  const user = await requireResumeProfilesUser(supabase);
-  const resume = await getResumeProfileRecord(resumeProfileId, { supabase });
-
   const syncedCareer = extractSyncedCareerSnapshot(
     resolveStructuredResumeContent(resume),
     resume.targetRole
@@ -774,14 +769,24 @@ export async function syncResumeProfileToCandidateProfile(
     };
   }
 
-  await ensurePublicUserRow(supabase, user);
+  const {
+    result: { error: insertError },
+    userUpsertError,
+  } = await runWithMissingUserRowFallback(supabase, user, () =>
+    supabase.from("profiles").insert({
+      user_id: user.id,
+      headline: syncedHeadline,
+      synced_resume_id: resume.id,
+      synced_career_json: serializeSyncedCareerSnapshot(syncedCareer),
+    })
+  );
 
-  const { error: insertError } = await supabase.from("profiles").insert({
-    user_id: user.id,
-    headline: syncedHeadline,
-    synced_resume_id: resume.id,
-    synced_career_json: serializeSyncedCareerSnapshot(syncedCareer),
-  });
+  if (userUpsertError) {
+    throw new ResumeProfilePersistenceError(
+      `Failed to synchronize user account: ${userUpsertError.message}`,
+      { cause: userUpsertError }
+    );
+  }
 
   if (insertError) {
     throw new ResumeProfilePersistenceError(
@@ -795,6 +800,23 @@ export async function syncResumeProfileToCandidateProfile(
     syncedCareer,
     headline: syncedHeadline,
   };
+}
+
+/**
+ * Syncs ONLY structured career fields (headline/summary, skills, work experience, education,
+ * projects, certifications) and `synced_resume_id` from a Resume Profile into `profiles` (ADR-0005).
+ * Never touches encrypted phone/address PII, location, Citizenship, Apply Scope,
+ * employment types, or isolated `eeo_responses`.
+ */
+export async function syncResumeProfileToCandidateProfile(
+  resumeProfileId: string,
+  deps: ResumeProfilesDeps = {}
+): Promise<ProfileSyncResult> {
+  const supabase = await resolveResumeProfilesSupabase(deps);
+  const user = await requireResumeProfilesUser(supabase, deps.user);
+  const resume = await getResumeProfileRecord(resumeProfileId, { supabase, user });
+
+  return syncCareerSnapshotToCandidateProfile(resume, supabase, user);
 }
 
 export async function duplicateResumeProfileRecord(

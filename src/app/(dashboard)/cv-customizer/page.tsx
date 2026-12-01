@@ -1,6 +1,7 @@
 import { PageHeader } from "@/components/layout/PageHeader";
 import { ResumeProfileManager } from "@/components/cv/ResumeProfileManager";
 import { getPublicJobById } from "@/lib/public-jobs";
+import { loadCandidateLanguages } from "@/lib/profile-service";
 import { listResumeProfiles, ResumeProfileAuthError } from "@/lib/resume-profiles";
 import type { CloudResumeProfile } from "@/lib/types";
 
@@ -13,7 +14,7 @@ export default async function CvCustomizerPage({
   const jobId = params?.jobId;
   const requestedProfileId = params?.profileId;
 
-  const [targetJob, resumeLibrary] = await Promise.all([
+  const [targetJob, resumeLibrary, candidateLanguages] = await Promise.all([
     jobId ? getPublicJobById(jobId) : Promise.resolve(null),
     listResumeProfiles().catch((error): {
       profiles: CloudResumeProfile[];
@@ -24,6 +25,7 @@ export default async function CvCustomizerPage({
       }
       return { profiles: [], activeProfileId: null };
     }),
+    loadCandidateLanguages().catch(() => []),
   ]);
 
   return (
@@ -39,6 +41,7 @@ export default async function CvCustomizerPage({
         initialJobId={jobId}
         targetJob={targetJob ?? undefined}
         jobTitle={targetJob?.title || (jobId ? "Target Role" : undefined)}
+        candidateLanguages={candidateLanguages}
       />
     </div>
   );

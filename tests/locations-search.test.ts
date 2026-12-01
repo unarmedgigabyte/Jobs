@@ -1,7 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { NextRequest } from "next/server";
 import { handleGetLocations } from "../src/lib/locations-handler";
+import {
+  getLocationIndexDiagnostics,
+  searchWorldwideLocations,
+} from "../src/lib/locations-search";
+import { buildInstantLocationFallback } from "../src/lib/location-instant-fallback";
 import type { LocationOption } from "../src/lib/location-types";
 
 interface LocationsApiResponse {
@@ -167,4 +174,161 @@ test("single-letter prefix, country+cities ordering, and kinds=city filtering wo
   assert.equal(citiesOnly.status, 200);
   assert.ok(citiesOnly.body.results.length > 0);
   assert.ok(citiesOnly.body.results.every((r) => r.kind === "city"));
+});
+
+test("Guadalajara, Querétaro, multi-word, and region queries rank accurately", async () => {
+  const gdl = await fetchLocations("q=Guadalajara&limit=8");
+  assert.equal(gdl.status, 200);
+  assert.equal(gdl.body.results[0]?.city, "Guadalajara");
+  assert.equal(gdl.body.results[0]?.countryCode, "MX");
+
+  const qro = await fetchLocations(`q=${encodeURIComponent("Querétaro")}&limit=8`);
+  assert.equal(qro.status, 200);
+  assert.equal(qro.body.results[0]?.city, "Querétaro");
+  assert.equal(qro.body.results[0]?.countryCode, "MX");
+
+  const multiWord = await fetchLocations(`q=${encodeURIComponent("Guadalajara Jalisco")}&limit=8`);
+  assert.equal(multiWord.status, 200);
+  assert.equal(multiWord.body.results[0]?.city, "Guadalajara");
+  assert.equal(multiWord.body.results[0]?.countryCode, "MX");
+
+  const austinTx = await fetchLocations(`q=${encodeURIComponent("Austin Texas")}&limit=8`);
+  assert.equal(austinTx.status, 200);
+  assert.equal(austinTx.body.results[0]?.city, "Austin");
+  assert.equal(austinTx.body.results[0]?.countryCode, "US");
+
+  const sanFran = await fetchLocations(`q=${encodeURIComponent("San Francisco")}&limit=8`);
+  assert.equal(sanFran.status, 200);
+  assert.equal(sanFran.body.results[0]?.city, "San Francisco");
+  assert.equal(sanFran.body.results[0]?.countryCode, "US");
+
+  const region = await fetchLocations("q=Jalisco&limit=8");
+  assert.equal(region.status, 200);
+  assert.ok(
+    region.body.results.some((r) => r.city === "Guadalajara" && r.countryCode === "MX"),
+    "Expected Jalisco region query to surface Guadalajara"
+  );
+});
+
+test("2-character prefix bucket index narrows candidate scans far below linear dataset size and stays fast after warm-up", () => {
+  // Warm up index once
+  searchWorldwideLocations({ q: "CDMX", limit: 12 });
+
+  const queries = [
+    "CDMX",
+    "Ciudad de México",
+    "Monterrey",
+    "Guadalajara",
+    "Querétaro",
+    "San Francisco",
+    "Spain",
+    "Oaxaca",
+    "Kyoto",
+    "M",
+    "zzzzzz99999notaplace",
+  ];
+
+  // Deterministic algorithmic check: prefix-indexed buckets scan a small fraction of all cities
+  for (const q of queries) {
+    const diag = getLocationIndexDiagnostics(q);
+    assert.ok(diag.totalCities > 100_000, `Expected full worldwide city index, got ${diag.totalCities}`);
+    assert.ok(diag.prefix2BucketCount > 200, `Expected populated 2-char prefix buckets, got ${diag.prefix2BucketCount}`);
+    assert.ok(
+      diag.candidateCount < diag.totalCities * 0.15,
+      `Expected indexed lookup for "${q}" to scan < 15% of cities (${diag.candidateCount} / ${diag.totalCities})`
+    );
+  }
+  assert.ok(
+    getLocationIndexDiagnostics("zzzzzz99999notaplace").candidateCount < 500,
+    "Expected unmatched prefix query to inspect near-zero candidates"
+  );
+
+  const iterations = 5;
+  const start = performance.now();
+  for (let i = 0; i < iterations; i++) {
+    for (const q of queries) {
+      const results = searchWorldwideLocations({ q, limit: 12 });
+      if (q === "zzzzzz99999notaplace") {
+        assert.equal(results.length, 0);
+      } else {
+        assert.ok(results.length > 0, `Expected non-empty results for "${q}"`);
+      }
+    }
+  }
+  const elapsedMs = performance.now() - start;
+  const avgMs = elapsedMs / (iterations * queries.length);
+  assert.ok(
+    avgMs < 15,
+    `Expected warm average query latency < 15ms (CI-safe ceiling), got ${avgMs.toFixed(3)}ms`
+  );
+});
+
+test("buildInstantLocationFallback refreshes cleanly across queries and supports Spanish aliases and diacritics", () => {
+  const empty = buildInstantLocationFallback({
+    query: "",
+    limit: 8,
+    includeWorldwide: true,
+    includeRemote: true,
+  });
+  assert.equal(empty[0]?.kind, "worldwide");
+  assert.equal(empty[1]?.kind, "remote");
+
+  const cdmx = buildInstantLocationFallback({ query: "CDMX", limit: 8 });
+  assert.equal(cdmx[0]?.city, "Mexico City");
+  assert.equal(cdmx[0]?.countryCode, "MX");
+
+  const ciudadDeMexico = buildInstantLocationFallback({ query: "Ciudad de México", limit: 8 });
+  assert.equal(ciudadDeMexico[0]?.city, "Mexico City");
+  assert.equal(ciudadDeMexico[0]?.countryCode, "MX");
+
+  const monterrey = buildInstantLocationFallback({ query: "Monterrey", limit: 8 });
+  assert.equal(monterrey[0]?.city, "Monterrey");
+  assert.equal(monterrey[0]?.countryCode, "MX");
+
+  const monPrefix = buildInstantLocationFallback({ query: "Mon", limit: 8 });
+  assert.equal(monPrefix[0]?.city, "Monterrey");
+  assert.equal(monPrefix[0]?.countryCode, "MX");
+
+  const guadalajara = buildInstantLocationFallback({ query: "Guadalajara", limit: 8 });
+  assert.equal(guadalajara[0]?.city, "Guadalajara");
+  assert.equal(guadalajara[0]?.countryCode, "MX");
+
+  const queretaro = buildInstantLocationFallback({ query: "Querétaro", limit: 8 });
+  assert.equal(queretaro[0]?.city, "Querétaro");
+  assert.equal(queretaro[0]?.countryCode, "MX");
+
+  const spain = buildInstantLocationFallback({ query: "España", limit: 8 });
+  assert.equal(spain[0]?.kind, "country");
+  assert.equal(spain[0]?.countryCode, "ES");
+
+  // Unlisted city returns empty instant fallback (never stale prior suggestions)
+  const oaxaca = buildInstantLocationFallback({ query: "Oaxaca", limit: 8 });
+  assert.deepEqual(oaxaca, []);
+
+  // Respects kind and preset exclusions
+  const citiesOnly = buildInstantLocationFallback({
+    query: "",
+    limit: 6,
+    includeWorldwide: false,
+    includeRemote: false,
+    kinds: ["city"],
+  });
+  assert.ok(citiesOnly.length > 0);
+  assert.ok(citiesOnly.every((item) => item.kind === "city"));
+});
+
+test("LocationSearchInput always refreshes instant fallback instead of freezing on stale previous results", () => {
+  const src = readFileSync(
+    join(process.cwd(), "src", "components", "geo", "LocationSearchInput.tsx"),
+    "utf8"
+  );
+  assert.ok(
+    src.includes("buildInstantLocationFallback"),
+    "LocationSearchInput must compute fresh suggestions via buildInstantLocationFallback"
+  );
+  assert.equal(
+    /prev\.length\s*>\s*0\s*\?\s*prev/.test(src),
+    false,
+    "LocationSearchInput must not freeze results on stale prev.length > 0 state while fetching"
+  );
 });

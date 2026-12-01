@@ -703,6 +703,7 @@ test("Slice 4: planUseTailoredCv & commitUseTailoredCv handle <5 save, 5/5 overr
     employment_types: ["Full-time"],
     synced_resume_id: null,
     synced_career_json: null,
+    languages_json: [],
     created_at: "2026-11-20T00:00:00.000Z",
     updated_at: "2026-11-20T00:00:00.000Z",
   });
@@ -958,4 +959,100 @@ test("Slice 5: guardrails reject empty section selection and invalid JSON withou
   );
   assert.deepEqual(merged.structuredContent.summary, baseStructured.summary);
   assert.deepEqual(merged.structuredContent.skills, baseStructured.skills);
+});
+
+test("Dashboard loader preserves Candidate Profile candidateLanguages for TailoringSessionDrawer preview and ATS Vector PDF export", async () => {
+  const { loadDashboardData } = await import("../src/lib/dashboard-loader");
+  const { projectLanguagesForResume } = await import("../src/lib/structured-resume");
+  const { PDFParse } = await import("pdf-parse");
+
+  const store = createInMemorySupabaseStore();
+  const user = seedAuthUser(store, {
+    email: "drawer-lang@example.com",
+    createPublicUser: true,
+  });
+
+  store.tables.profiles.push({
+    id: "prof-drawer-lang-1",
+    user_id: user.id,
+    full_name: "Sofía Hernández",
+    headline: "Senior Data Analyst",
+    city: "Mexico City",
+    region: "CDMX",
+    country: "Mexico",
+    linkedin: null,
+    phone_encrypted: null,
+    address_encrypted: null,
+    primary_citizenship: "MX",
+    secondary_citizenship: null,
+    apply_scope: "specific",
+    apply_countries: ["MX"],
+    hide_restricted_citizenship_jobs: false,
+    employment_types: [],
+    languages_json: [
+      {
+        id: "lang-es",
+        language: "Spanish",
+        general: "Native",
+        reading: "Native",
+        speaking: "Native",
+        writing: "Native",
+      },
+      {
+        id: "lang-en",
+        language: "English",
+        general: "C1",
+        reading: "C2",
+        speaking: "B2",
+        writing: "C1",
+      },
+    ],
+    synced_resume_id: null,
+    synced_career_json: null,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  });
+
+  const dashboard = await loadDashboardData(store.asUser(user.id) as never);
+  assert.equal(dashboard.candidateLanguages.length, 2);
+  assert.equal(dashboard.candidateLanguages[0].language, "Spanish");
+  assert.equal(dashboard.candidateLanguages[1].language, "English");
+  assert.equal(dashboard.candidateLanguages[1].reading, "C2");
+
+  // Projected languages expose concise Language (General) for PaperResumeCanvas
+  const projected = projectLanguagesForResume(dashboard.candidateLanguages);
+  assert.deepEqual(projected, [
+    { language: "Spanish", general: "Native" },
+    { language: "English", general: "C1" },
+  ]);
+
+  // TailoringSessionDrawer PDF export includes projected Language (General) without leaking per-skill overrides
+  const baseStructured = makeBaseStructured();
+  const { doc } = buildCvPdfExport(
+    {
+      name: "Sofía — Kavak",
+      targetRole: "Senior Analytics Engineer",
+      content: syncStructuredToPaper(baseStructured),
+      structuredContent: baseStructured,
+      parsedSkills: baseStructured.skills,
+    },
+    {
+      candidateName: baseStructured.contact.fullName,
+      company: "Kavak",
+      jobTitle: "Senior Analytics Engineer",
+      candidateLanguages: dashboard.candidateLanguages,
+    }
+  );
+  const pdfBytes = Buffer.from(doc.output("arraybuffer"));
+  const parsedPdf = new PDFParse({ data: pdfBytes });
+  const textResult = await parsedPdf.getText();
+  await parsedPdf.destroy();
+
+  assert.ok(textResult.text.includes("Spanish (Native)"));
+  assert.ok(textResult.text.includes("English (C1)"));
+  assert.equal(textResult.text.includes("C2"), false);
+
+  // Guest preview returns empty candidateLanguages
+  const guestData = await loadDashboardData(store.asAnon() as never);
+  assert.deepEqual(guestData.candidateLanguages, []);
 });

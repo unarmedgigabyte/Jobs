@@ -1,21 +1,83 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidateTag } from "next/cache";
 import type { TableRow } from "@/lib/db-types";
 import { createClient } from "@/lib/supabase/server";
 import { sanitizeJobDescription } from "@/lib/job-description";
-import { isGlobalMiddlemanRemoteJob } from "@/lib/discovery/source-classification";
+import {
+  GLOBAL_MIDDLEMAN_BOARD_IDS,
+  GLOBAL_MIDDLEMAN_REMOTE_PREFIX,
+  isGlobalMiddlemanRemoteJob,
+} from "@/lib/discovery/source-classification";
+import {
+  evaluateExperienceTierMatch,
+  normalizeExperienceTier,
+  type ExperienceTierId,
+} from "@/lib/landing-search";
 import { classifyJobHub, normalizeHubId, normalizeSectorId } from "@/lib/sectors";
 import type { JobPosting } from "@/lib/types";
 
 export const DEFAULT_PUBLIC_JOBS_LIMIT = 50;
 export const MAX_PUBLIC_JOBS_LIMIT = 200;
+export const PUBLIC_JOBS_CACHE_TAG = "public-job-postings";
 
-export type PublicExperienceLevel = "entry" | "mid" | "senior";
+const LEGACY_GLOBAL_MIDDLEMAN_IN_LIST = `(${GLOBAL_MIDDLEMAN_BOARD_IDS.join(",")})`;
+
+/**
+ * Invalidates the Next.js Data Cache tag for public Job Posting feed reads
+ * after an Ingest Pipeline sync or Manual Job Entry write.
+ */
+export function revalidatePublicJobsFeed(
+  invalidateFn?: (tag: string) => void
+): void {
+  if (invalidateFn) {
+    invalidateFn(PUBLIC_JOBS_CACHE_TAG);
+    return;
+  }
+  try {
+    revalidateTag(PUBLIC_JOBS_CACHE_TAG);
+  } catch {
+    // Outside a Next.js request/cache context (e.g. CLI scripts or unit tests)
+  }
+}
+
+/**
+ * Pushes exclusion of global middleman remote boards (Himalayas, RemoteOK,
+ * Remotive, Jobicy, We Work Remotely — both `global-remote:*` tagged and legacy
+ * untagged source IDs) directly into the Supabase/PostgREST query before paging.
+ */
+export function applyExcludeGlobalMiddlemanBoards<
+  T extends {
+    not(column: JobPostingColumn, operator: string, value: unknown): T;
+  },
+>(query: T): T {
+  return query
+    .not("source", "ilike", `${GLOBAL_MIDDLEMAN_REMOTE_PREFIX}%`)
+    .not("source", "in", LEGACY_GLOBAL_MIDDLEMAN_IN_LIST);
+}
+
+export const MEXICO_REGIONAL_COUNTRY_OR_FILTER =
+  "country_code.in.(MX,LATAM,GLOBAL),country_code.is.null";
+
+/**
+ * Restricts default Mexico/regional job queries at the DB level to Mexico,
+ * LatAm, global, or untagged (`null`) country codes so domestic foreign ATS
+ * postings (e.g., `US`, `GB`, `DE`, `IN`) cannot crowd out Mexico roles in the
+ * initial paged slice.
+ */
+export function applyMexicoRegionalCountryFilter<T>(query: {
+  or(filters: string): T;
+}): T {
+  return query.or(MEXICO_REGIONAL_COUNTRY_OR_FILTER);
+}
+
+export type PublicExperienceLevel = ExperienceTierId;
 
 export interface PublicJobsQuery {
   role?: string | null;
   title?: string | null;
   location?: string | null;
   level?: string | null;
+  includeUnlistedExperience?: boolean;
   limit?: string | number | null;
   offset?: string | number | null;
 }
@@ -36,6 +98,11 @@ type JobPostingColumn = keyof TableRow<"job_postings">;
 export interface JobPostingsSelectQuery {
   eq(column: JobPostingColumn, value: unknown): JobPostingsSelectQuery;
   ilike(column: JobPostingColumn, pattern: string): JobPostingsSelectQuery;
+  not(
+    column: JobPostingColumn,
+    operator: string,
+    value: unknown
+  ): JobPostingsSelectQuery;
   or(filters: string): JobPostingsSelectQuery;
   order(
     column: JobPostingColumn,
@@ -74,12 +141,6 @@ export interface PublicJobsSupabaseClient {
   };
 }
 
-const ENTRY_TITLE_RE =
-  /\b(intern|internship|trainee|junior|jr\.?|entry(?:[\s-]level)?|associate|graduate|new\s+grad|becario|practicante)\b/i;
-const SENIOR_TITLE_RE =
-  /\b(senior|sr\.?|lead|principal|staff|manager|director|head|vp|vice\s+president|architect)\b/i;
-const MID_TITLE_RE = /\b(mid(?:[\s-]level)?|intermediate|semi[\s-]?senior|ssr)\b/i;
-
 export function clampPaginationLimit(
   rawLimit?: string | number | null,
   defaultLimit = DEFAULT_PUBLIC_JOBS_LIMIT,
@@ -104,42 +165,26 @@ export function clampPaginationOffset(rawOffset?: string | number | null): numbe
   return Math.max(0, Math.trunc(parsed));
 }
 
-function normalizeLevel(raw?: string | null): PublicExperienceLevel | null {
-  const value = raw?.trim().toLowerCase();
-  if (!value) return null;
-  if (value === "entry" || value === "junior" || value === "intern") return "entry";
-  if (value === "mid" || value === "mid-level" || value === "intermediate") return "mid";
-  if (value === "senior" || value === "sr" || value === "lead") return "senior";
-  return null;
-}
-
 export function matchesExperienceLevel(
-  row: Pick<TableRow<"job_postings">, "title" | "experience_years">,
-  level: PublicExperienceLevel
+  row: Pick<TableRow<"job_postings">, "title" | "experience_years"> & {
+    raw_text?: string | null;
+    description?: string | null;
+  },
+  level: PublicExperienceLevel,
+  options: { includeUnlistedExperience?: boolean } = {}
 ): boolean {
-  const title = row.title || "";
-  const years = row.experience_years;
-  const isEntryTitle = ENTRY_TITLE_RE.test(title);
-  const isSeniorTitle = SENIOR_TITLE_RE.test(title);
-  const isMidTitle = MID_TITLE_RE.test(title);
-
-  if (level === "entry") {
-    if (isEntryTitle) return true;
-    if (isSeniorTitle || isMidTitle) return false;
-    return years !== null && years <= 2;
-  }
-
-  if (level === "senior") {
-    if (isSeniorTitle) return true;
-    if (isEntryTitle) return false;
-    return years !== null && years >= 5;
-  }
-
-  // mid
-  if (isMidTitle) return true;
-  if (isEntryTitle || isSeniorTitle) return false;
-  if (years !== null) return years >= 3 && years <= 4;
-  return true;
+  const includeUnlisted = options.includeUnlistedExperience ?? true;
+  const matchKind = evaluateExperienceTierMatch(
+    {
+      title: row.title,
+      experienceYears: row.experience_years,
+      description: row.description ?? row.raw_text ?? null,
+    },
+    level
+  );
+  if (matchKind === "explicit") return true;
+  if (matchKind === "unlisted") return includeUnlisted;
+  return false;
 }
 
 function sanitizeFilterToken(raw: string): string {
@@ -163,7 +208,8 @@ export function mapJobPostingRow(row: TableRow<"job_postings">): JobPosting {
     workplaceType: row.workplace_type,
     employmentType: row.employment_type ?? undefined,
     source: row.source,
-    postedAt: row.posted_at,
+    postedAt: row.posted_at ?? null,
+    firstSeenAt: row.first_seen_at,
     matchScore: 0,
     keySkillsMatched: [],
     keySkillsMissing: requiredSkills,
@@ -195,7 +241,8 @@ export async function queryPublicJobs(
   const roleRaw = (filters.role?.trim() || filters.title?.trim() || "").trim();
   const locationRaw = (filters.location?.trim() || "").trim();
   const isWorldwide = locationRaw.toLowerCase() === "worldwide";
-  const level = normalizeLevel(filters.level);
+  const level = normalizeExperienceTier(filters.level) || null;
+  const includeUnlistedExperience = filters.includeUnlistedExperience ?? true;
 
   let query = supabase
     .from("job_postings")
@@ -207,6 +254,10 @@ export async function queryPublicJobs(
     if (safeRole) {
       query = query.ilike("title", `%${safeRole}%`);
     }
+  }
+
+  if (!isWorldwide && typeof query.not === "function") {
+    query = applyExcludeGlobalMiddlemanBoards(query);
   }
 
   if (locationRaw && !isWorldwide) {
@@ -223,7 +274,9 @@ export async function queryPublicJobs(
     }
   }
 
-  query = query.order("posted_at", { ascending: false });
+  query = query
+    .order("posted_at", { ascending: false, nullsFirst: false })
+    .order("first_seen_at", { ascending: false });
 
   if (!level && isWorldwide) {
     query = query.range(offset, offset + limit - 1);
@@ -244,20 +297,41 @@ export async function queryPublicJobs(
   if (error) {
     throw new Error(`Failed to query public job postings: ${error.message}`);
   }
-  const filteredRows = (data ?? []).filter((row) => {
+  const explicitRows: Array<{ row: TableRow<"job_postings">; unlisted: boolean }> = [];
+  const unlistedRows: Array<{ row: TableRow<"job_postings">; unlisted: boolean }> = [];
+
+  for (const row of data ?? []) {
     if (!isWorldwide && isGlobalMiddlemanRemoteJob(row)) {
-      return false;
+      continue;
     }
-    if (level && !matchesExperienceLevel(row, level)) {
-      return false;
+    if (!level) {
+      explicitRows.push({ row, unlisted: false });
+      continue;
     }
-    return true;
-  });
-  const pagedRows = filteredRows.slice(offset, offset + limit);
+    const matchKind = evaluateExperienceTierMatch(
+      {
+        title: row.title,
+        experienceYears: row.experience_years,
+        description: row.raw_text,
+      },
+      level
+    );
+    if (matchKind === "explicit") {
+      explicitRows.push({ row, unlisted: false });
+    } else if (matchKind === "unlisted" && includeUnlistedExperience) {
+      unlistedRows.push({ row, unlisted: true });
+    }
+  }
+
+  const orderedEntries = [...explicitRows, ...unlistedRows];
+  const pagedEntries = orderedEntries.slice(offset, offset + limit);
 
   return {
-    jobs: pagedRows.map(mapJobPostingRow),
-    total: filteredRows.length,
+    jobs: pagedEntries.map(({ row, unlisted }) => ({
+      ...mapJobPostingRow(row),
+      ...(level ? { experienceUnlisted: unlisted } : {}),
+    })),
+    total: orderedEntries.length,
     limit,
     offset,
   };
@@ -292,12 +366,17 @@ export async function handleGetPublicJobs(
 ): Promise<NextResponse> {
   try {
     const { searchParams } = request.nextUrl;
+    const rawIncludeUnlisted = searchParams.get("includeUnlistedExperience");
     const result = await queryPublicJobs(
       {
         role: searchParams.get("role"),
         title: searchParams.get("title"),
         location: searchParams.get("location"),
-        level: searchParams.get("level"),
+        level: searchParams.get("experience") ?? searchParams.get("level"),
+        includeUnlistedExperience:
+          rawIncludeUnlisted === null
+            ? undefined
+            : rawIncludeUnlisted.toLowerCase() !== "false",
         limit: searchParams.get("limit"),
         offset: searchParams.get("offset"),
       },

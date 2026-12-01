@@ -34,7 +34,9 @@ export type JobPosting = {
   location: string;
   remote: boolean;
   source: string;
-  postedAt: string;
+  postedAt: string | null;
+  /** First-observed ISO timestamp from Ingest Pipeline (fallback display when postedAt is null). */
+  firstSeenAt?: string;
   matchScore: number; // 0-100 dynamic Match Score computed against Active Resume; 0 means "not scored yet"
   keySkillsMatched: string[];
   keySkillsMissing: string[];
@@ -66,6 +68,8 @@ export type JobPosting = {
   freshnessVerdict?: "fresh" | "stale" | "restamped" | "ghost";
   /** Required years of experience extracted from JD. */
   experienceYears?: number;
+  /** True when neither title seniority nor JD experience years state a tier. */
+  experienceUnlisted?: boolean;
   /** Dynamic 4-axis Score Breakdown computed against Active Resume. */
   multidimensionalScore?: MultidimensionalScoreBreakdown;
 };

@@ -24,9 +24,9 @@ import type { CandidateDashboardContext } from "@/lib/dashboard-jobs";
 import { buildJobTailorPath, buildGuestAuthHref } from "@/lib/redirect-next";
 import { isDirectEmployerUrl } from "@/lib/discovery/source-classification";
 import { buildDeterministicCompanyProfile } from "@/lib/company-profile";
+import { parseJobDescriptionBlocks } from "@/lib/job-description";
 import {
-  buildDescriptionSnippet,
-  formatRelativePostedDate,
+  formatJobPostedDate,
   getEmploymentTypeLabel,
   getWorkplaceTypeLabel,
 } from "@/lib/job-feed-format";
@@ -71,7 +71,6 @@ export function JobBoardDetail({
   onProfilesUpdated,
 }: JobBoardDetailProps) {
   const [activeTab, setActiveTab] = useState<"overview" | "company">("overview");
-  const [descriptionExpanded, setDescriptionExpanded] = useState(false);
   const [isFallbackModalOpen, setIsFallbackModalOpen] = useState(false);
   const [localProfiles, setLocalProfiles] = useState<CloudResumeProfile[]>(
     propProfiles ?? []
@@ -81,7 +80,6 @@ export function JobBoardDetail({
   // Reset per-job UI state when switching to a different Job Posting
   useEffect(() => {
     setActiveTab("overview");
-    setDescriptionExpanded(false);
     setTailorSuccess(null);
   }, [job.id]);
 
@@ -129,12 +127,15 @@ export function JobBoardDetail({
     : null;
   const workplaceLabel = getWorkplaceTypeLabel(job.workplaceType, job.remote);
   const employmentLabel = getEmploymentTypeLabel(job);
-  const relativePosted = formatRelativePostedDate(job.postedAt);
+  const dateInfo = formatJobPostedDate({
+    postedAt: job.postedAt,
+    firstSeenAt: job.firstSeenAt,
+  });
   const directEmployer = isDirectEmployerUrl(job.url, job.company);
   const urlHost = getHostnameLabel(job.url);
 
-  const descriptionPreview = useMemo(
-    () => buildDescriptionSnippet(job.description, 680),
+  const descriptionBlocks = useMemo(
+    () => parseJobDescriptionBlocks(job.description),
     [job.description]
   );
 
@@ -222,7 +223,7 @@ export function JobBoardDetail({
         <div className="border-b border-line px-5 py-5 sm:px-6">
           <div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
             <div className="flex min-w-0 flex-1 items-start gap-3.5">
-              <CompanyBadge company={job.company} size="lg" />
+              <CompanyBadge company={job.company} sourceUrl={job.url} size="lg" />
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <h2
@@ -238,6 +239,13 @@ export function JobBoardDetail({
                     </span>
                   )}
                   <FreshnessBadge verdict={job.freshnessVerdict} />
+                  <span
+                    className={`text-xs font-medium ${
+                      dateInfo.isEmployerDateListed ? "text-slate" : "text-slate/85"
+                    }`}
+                  >
+                    {dateInfo.detailLabel}
+                  </span>
                 </div>
 
                 <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-slate">
@@ -255,10 +263,6 @@ export function JobBoardDetail({
                     <CountryFlag code={flagCode} size="xs" />
                     <span>{job.location}</span>
                   </span>
-                  <span aria-hidden="true" className="text-slate/45">
-                    ·
-                  </span>
-                  <span className="text-xs text-slate">{relativePosted}</span>
                 </div>
 
                 <div className="mt-3 flex flex-wrap items-center gap-1.5 text-[11px]">
@@ -273,11 +277,19 @@ export function JobBoardDetail({
                       {sectorDisplayName}
                     </span>
                   )}
-                  {typeof job.experienceYears === "number" && job.experienceYears > 0 && (
+                  {typeof job.experienceYears === "number" && job.experienceYears > 0 ? (
                     <span className="rounded-full border border-line bg-white px-2.5 py-0.5 font-medium text-slate">
                       {job.experienceYears}+ yrs exp
                     </span>
-                  )}
+                  ) : job.experienceYears === 0 ? (
+                    <span className="rounded-full border border-line bg-white px-2.5 py-0.5 font-medium text-slate">
+                      Entry / 0 yrs
+                    </span>
+                  ) : job.experienceUnlisted ? (
+                    <span className="rounded-full border border-dashed border-line bg-surface-raised/60 px-2.5 py-0.5 font-medium text-slate">
+                      Experience unlisted
+                    </span>
+                  ) : null}
                   {job.itarRestricted &&
                     (matchBreakdown?.itarCleared ? (
                       <span className="rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-0.5 font-semibold uppercase tracking-wide text-emerald-800">
@@ -472,28 +484,43 @@ export function JobBoardDetail({
                 </section>
               )}
 
-              {/* Compact Sanitized Job Description with Read More Expansion */}
+              {/* Structured Semantic Job Description */}
               <section className="space-y-3 border-t border-line pt-5">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-slate">
                   Role Overview
                 </h3>
 
-                {descriptionPreview.fullText ? (
-                  <div>
-                    <div className="whitespace-pre-line text-sm leading-relaxed text-ink/90">
-                      {descriptionExpanded || !descriptionPreview.isTruncated
-                        ? descriptionPreview.fullText
-                        : descriptionPreview.snippet}
-                    </div>
-                    {descriptionPreview.isTruncated && (
-                      <button
-                        type="button"
-                        onClick={() => setDescriptionExpanded((prev) => !prev)}
-                        className="mt-3 inline-flex items-center gap-1 rounded-full border border-line bg-surface-raised/70 px-3.5 py-1.5 text-xs font-semibold text-sky-deep transition-colors hover:border-sky-deep/35 hover:bg-sky-soft/50"
-                      >
-                        {descriptionExpanded ? "Show less" : "Read more"}
-                      </button>
-                    )}
+                {descriptionBlocks.length > 0 ? (
+                  <div className="space-y-3.5 text-sm leading-relaxed text-ink/90">
+                    {descriptionBlocks.map((block, index) => {
+                      if (block.type === "heading") {
+                        return (
+                          <h4
+                            key={`h-${index}`}
+                            className="pt-2 font-display text-sm font-bold tracking-tight text-ink first:pt-0"
+                          >
+                            {block.text}
+                          </h4>
+                        );
+                      }
+                      if (block.type === "list") {
+                        return (
+                          <ul
+                            key={`ul-${index}`}
+                            className="list-disc space-y-1.5 pl-5 text-sm leading-relaxed text-ink/90 marker:text-sky-deep/75"
+                          >
+                            {block.items.map((item, itemIdx) => (
+                              <li key={`li-${index}-${itemIdx}`}>{item}</li>
+                            ))}
+                          </ul>
+                        );
+                      }
+                      return (
+                        <p key={`p-${index}`} className="text-sm leading-relaxed text-ink/90">
+                          {block.text}
+                        </p>
+                      );
+                    })}
                   </div>
                 ) : (
                   <p className="text-sm text-slate">
@@ -536,7 +563,11 @@ export function JobBoardDetail({
               <div className="rounded-2xl border border-line bg-surface-raised/40 p-5">
                 <div className="flex flex-wrap items-start justify-between gap-4">
                   <div className="flex items-center gap-3.5">
-                    <CompanyBadge company={companyProfile.companyName} size="lg" />
+                    <CompanyBadge
+                      company={companyProfile.companyName}
+                      sourceUrl={companyProfile.links.websiteUrl ?? job.url}
+                      size="lg"
+                    />
                     <div>
                       <h3 className="font-display text-lg font-bold text-ink">
                         {companyProfile.companyName}
@@ -693,7 +724,14 @@ export function JobBoardDetail({
                               )}
                             </span>
                             <span>·</span>
-                            <span>{formatRelativePostedDate(other.postedAt)}</span>
+                            <span>
+                              {
+                                formatJobPostedDate({
+                                  postedAt: other.postedAt,
+                                  firstSeenAt: other.firstSeenAt,
+                                }).compactLabel
+                              }
+                            </span>
                           </div>
                         </div>
                         <span className="shrink-0 text-xs font-semibold text-sky-deep">

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import type { CloudResumeProfile, JobPosting } from "@/lib/types";
+import type { LanguageProficiencyEntry } from "@/lib/structured-resume";
 import {
   RESUME_PROFILES_CHANGED_EVENT,
   setActiveCloudResumeProfile,
@@ -10,10 +11,12 @@ import {
 } from "@/lib/resume-profiles-client";
 import {
   DEFAULT_CANDIDATE_DASHBOARD_CONTEXT,
+  upsertJobPostingInFeed,
   type CandidateDashboardContext,
 } from "@/lib/dashboard-jobs";
 import { JobBoard } from "./JobBoard";
 import { CvPanel } from "./CvPanel";
+import { ManualJobEntryModal } from "./ManualJobEntryModal";
 import { TailoringSessionDrawer } from "@/components/cv";
 
 export interface DashboardWorkspaceProps {
@@ -22,6 +25,7 @@ export interface DashboardWorkspaceProps {
   initialProfiles: CloudResumeProfile[];
   initialActiveProfileId: string | null;
   candidate?: CandidateDashboardContext;
+  candidateLanguages?: readonly LanguageProficiencyEntry[];
   isGuest?: boolean;
   initialRole?: string;
   initialLocation?: string;
@@ -37,6 +41,7 @@ export function DashboardWorkspace({
   initialProfiles,
   initialActiveProfileId,
   candidate = DEFAULT_CANDIDATE_DASHBOARD_CONTEXT,
+  candidateLanguages,
   isGuest = false,
   initialRole = "",
   initialLocation = "",
@@ -44,6 +49,7 @@ export function DashboardWorkspace({
   initialJobId = null,
   onCustomizeResume,
 }: DashboardWorkspaceProps) {
+  const [feedJobs, setFeedJobs] = useState<JobPosting[]>(jobs);
   const [profiles, setProfiles] = useState<CloudResumeProfile[]>(initialProfiles);
   const [activeProfileId, setActiveProfileId] = useState<string | null>(
     initialActiveProfileId ??
@@ -57,6 +63,12 @@ export function DashboardWorkspace({
     Boolean(initialJobId && jobs.some((job) => job.id === initialJobId))
   );
   const [tailoringJob, setTailoringJob] = useState<JobPosting | null>(null);
+  const [isAddJobOpen, setIsAddJobOpen] = useState(false);
+  const [focusJobId, setFocusJobId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setFeedJobs(jobs);
+  }, [jobs]);
 
   useEffect(() => {
     if (isGuest) return;
@@ -125,6 +137,20 @@ export function DashboardWorkspace({
     [isGuest, onCustomizeResume]
   );
 
+  const handleSelectionChange = useCallback((hasSelectedJob: boolean) => {
+    setIsSplitScreenOpen(hasSelectedJob);
+    if (!hasSelectedJob) {
+      setFocusJobId(null);
+    }
+  }, []);
+
+  const handleManualJobAdded = useCallback((savedJob: JobPosting) => {
+    setFeedJobs((prev) => upsertJobPostingInFeed(prev, savedJob));
+    setFocusJobId(savedJob.id);
+    setIsSplitScreenOpen(true);
+    setIsAddJobOpen(false);
+  }, []);
+
   return (
     <>
       <div
@@ -135,7 +161,7 @@ export function DashboardWorkspace({
         }
       >
         <JobBoard
-          jobs={jobs}
+          jobs={feedJobs}
           profiles={profiles}
           activeProfile={activeProfile}
           candidate={candidate}
@@ -144,9 +170,11 @@ export function DashboardWorkspace({
           initialLocationQuery={initialLocation}
           initialExperienceLevel={initialExperience}
           initialSelectedJobId={initialJobId}
+          externalSelectedJobId={focusJobId}
           onSelectActiveProfile={handleSelectActiveProfile}
           onProfilesUpdated={handleProfilesUpdated}
-          onSelectionChange={setIsSplitScreenOpen}
+          onSelectionChange={handleSelectionChange}
+          onAddJobClick={isGuest ? undefined : () => setIsAddJobOpen(true)}
           onCustomizeResume={handleCustomizeResume}
         />
         {!isSplitScreenOpen &&
@@ -192,13 +220,22 @@ export function DashboardWorkspace({
           ))}
       </div>
 
-      {!isGuest && (
+      {!isGuest && isAddJobOpen && (
+        <ManualJobEntryModal
+          isOpen={true}
+          onClose={() => setIsAddJobOpen(false)}
+          onJobAdded={handleManualJobAdded}
+        />
+      )}
+
+      {!isGuest && tailoringJob && (
         <TailoringSessionDrawer
-          isOpen={Boolean(tailoringJob)}
+          isOpen={true}
           job={tailoringJob}
           profiles={profiles}
           activeProfile={activeProfile}
           candidate={candidate}
+          candidateLanguages={candidateLanguages}
           onClose={() => setTailoringJob(null)}
           onProfilesUpdated={handleProfilesUpdated}
         />

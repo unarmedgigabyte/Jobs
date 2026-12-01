@@ -22,6 +22,11 @@ import {
   setActiveCloudResumeProfile,
 } from "@/lib/resume-profiles-client";
 import { useByokStatus } from "@/lib/llm/byok-client";
+import {
+  TAILORING_PROGRESS_STAGES,
+  formatLlmConnectionBadge,
+  getProgressStageMessage,
+} from "@/lib/llm/tailoring-drawer-session";
 import { LLMSettingsModal } from "@/components/llm/LLMSettingsModal";
 import { PaperResumeCanvas } from "./PaperResumeCanvas";
 
@@ -71,6 +76,25 @@ export function TailoringSessionWorkspace({
   const [newProfileName, setNewProfileName] = useState("");
 
   const { status: byokStatus, isConfigured: isByokConfigured } = useByokStatus();
+  const llmBadge = useMemo(
+    () => formatLlmConnectionBadge(byokStatus),
+    [byokStatus]
+  );
+  const [progressStep, setProgressStep] = useState(0);
+
+  useEffect(() => {
+    if (!isTailoring) {
+      setProgressStep(0);
+      return;
+    }
+    setProgressStep(0);
+    const timers = TAILORING_PROGRESS_STAGES.slice(1).map((stage, idx) =>
+      setTimeout(() => setProgressStep(idx + 1), stage.delayMs)
+    );
+    return () => {
+      for (const timer of timers) clearTimeout(timer);
+    };
+  }, [isTailoring]);
 
   // Keep profiles synchronized with props or fetch from Supabase API
   useEffect(() => {
@@ -402,11 +426,18 @@ export function TailoringSessionWorkspace({
             <button
               type="button"
               onClick={() => setIsSettingsOpen(true)}
-              className="rounded-full border border-line bg-surface px-3 py-1.5 text-xs font-medium text-ink hover:border-sky-deep/40 hover:bg-sky-soft/30 transition-colors"
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                llmBadge.isConnected
+                  ? "border-emerald-200 bg-emerald-50/80 text-emerald-800 hover:bg-emerald-100/80"
+                  : "border-sky-deep/30 bg-sky-soft/60 text-sky-deep hover:bg-sky-soft"
+              }`}
             >
-              {isByokConfigured && byokStatus.activeProvider
-                ? `BYOK: ${byokStatus.activeProvider} (${byokStatus.activeModel})`
-                : "Configure BYOK Key"}
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  llmBadge.isConnected ? "bg-emerald-500" : "bg-sky-deep"
+                }`}
+              />
+              <span>{llmBadge.label}</span>
             </button>
 
             {showCloseButton && onClose && (
@@ -579,12 +610,12 @@ export function TailoringSessionWorkspace({
               {isTailoring ? (
                 <>
                   <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white border-t-transparent" />
-                  <span>Tailoring Resume…</span>
+                  <span>{getProgressStageMessage(TAILORING_PROGRESS_STAGES, progressStep)}</span>
                 </>
               ) : isByokConfigured ? (
                 <span>Tailor Resume</span>
               ) : (
-                <span>Configure BYOK Key to Tailor</span>
+                <span>Connect to your LLM</span>
               )}
             </button>
           </div>
@@ -601,7 +632,7 @@ export function TailoringSessionWorkspace({
                 onClick={() => setIsSettingsOpen(true)}
                 className="shrink-0 font-semibold underline hover:text-rose-950"
               >
-                BYOK Key Settings
+                Connect to your LLM
               </button>
             </div>
           )}
@@ -835,10 +866,12 @@ export function TailoringSessionWorkspace({
         </div>
       </div>
 
-      <LLMSettingsModal
-        isOpen={isSettingsOpen}
-        onClose={() => setIsSettingsOpen(false)}
-      />
+      {isSettingsOpen && (
+        <LLMSettingsModal
+          isOpen={true}
+          onClose={() => setIsSettingsOpen(false)}
+        />
+      )}
     </>
   );
 }
@@ -873,7 +906,7 @@ export function TailoringSessionModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/50 p-3 sm:p-4 backdrop-blur-sm animate-in fade-in duration-200"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/45 p-3 sm:p-4"
       onClick={onClose}
     >
       <div

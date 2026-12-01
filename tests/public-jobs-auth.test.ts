@@ -238,9 +238,9 @@ test("public job search filters active Job Postings from Supabase by role/title,
   assert.deepEqual(remoteJobs.jobs.map((j) => j.id), ["job-mid-remote"]);
   assert.equal(remoteJobs.jobs[0].remote, true);
 
-  // Filter by experience level
-  const entryJobs = await queryPublicJobs({ level: "entry" }, anon);
-  assert.deepEqual(entryJobs.jobs.map((j) => j.id), ["job-entry-cdmx"]);
+  // Filter by experience level (aligned with canonical 5-tier landing/dashboard tiers)
+  const juniorJobs = await queryPublicJobs({ level: "junior" }, anon);
+  assert.deepEqual(juniorJobs.jobs.map((j) => j.id), ["job-mid-remote", "job-entry-cdmx"]);
 
   const midJobs = await queryPublicJobs({ level: "mid" }, anon);
   assert.deepEqual(midJobs.jobs.map((j) => j.id), ["job-mid-remote"]);

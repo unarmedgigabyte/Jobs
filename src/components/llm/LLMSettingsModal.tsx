@@ -1,13 +1,13 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import { createPortal } from "react-dom";
 import {
   SUPPORTED_MODELS,
   getDefaultModelForProvider,
   type LLMProvider,
 } from "@/lib/llm/types";
 import { useByokStatus } from "@/lib/llm/byok-client";
-import { testLLMConnection } from "@/lib/llm/client";
 
 interface LLMSettingsModalProps {
   isOpen: boolean;
@@ -27,23 +27,23 @@ const PROVIDER_META: Record<
 > = {
   anthropic: {
     label: "Claude",
-    subtitle: "Anthropic API",
+    subtitle: "Anthropic",
     keyLabel: "Anthropic BYOK Key",
     placeholder: "sk-ant-api03-...",
     docsUrl: "https://console.anthropic.com/settings/keys",
     docsLabel: "Get Anthropic Key ↗",
   },
   openai: {
-    label: "ChatGPT",
-    subtitle: "OpenAI API",
+    label: "OpenAI",
+    subtitle: "GPT & Reasoning API",
     keyLabel: "OpenAI BYOK Key",
     placeholder: "sk-proj-...",
     docsUrl: "https://platform.openai.com/api-keys",
     docsLabel: "Get OpenAI Key ↗",
   },
   gemini: {
-    label: "Gemini",
-    subtitle: "Google API",
+    label: "Google Gemini",
+    subtitle: "Google AI Studio",
     keyLabel: "Google Gemini BYOK Key",
     placeholder: "AIzaSy...",
     docsUrl: "https://aistudio.google.com/app/apikey",
@@ -52,7 +52,9 @@ const PROVIDER_META: Record<
 };
 
 export function LLMSettingsModal({ isOpen, onClose }: LLMSettingsModalProps) {
-  const { status, isLoaded, refresh, save, clear } = useByokStatus();
+  const { status, isLoaded, save, clear, testConnection } = useByokStatus({
+    enabled: isOpen,
+  });
 
   const [selectedProvider, setSelectedProvider] = useState<LLMProvider>("anthropic");
   const [selectedModels, setSelectedModels] = useState<Record<LLMProvider, string>>({
@@ -72,7 +74,7 @@ export function LLMSettingsModal({ isOpen, onClose }: LLMSettingsModalProps) {
     message?: string;
   }>({ loading: false });
 
-  // Refresh encrypted status from Supabase when modal opens
+  // Reset form state whenever the modal opens
   useEffect(() => {
     if (!isOpen) return;
     setApiKeyDraft("");
@@ -80,10 +82,9 @@ export function LLMSettingsModal({ isOpen, onClose }: LLMSettingsModalProps) {
     setErrorMessage(null);
     setSaveSuccess(false);
     setTestStatus({ loading: false });
-    void refresh();
-  }, [isOpen, refresh]);
+  }, [isOpen]);
 
-  // Sync provider & allowlisted models from server status
+  // Sync active provider & allowlisted models from shared BYOK status cache
   useEffect(() => {
     if (!isOpen || !isLoaded) return;
     setSelectedProvider(status.activeProvider ?? "anthropic");
@@ -94,10 +95,12 @@ export function LLMSettingsModal({ isOpen, onClose }: LLMSettingsModalProps) {
     });
   }, [isOpen, isLoaded, status]);
 
-  // Handle ESC key
+  // Handle ESC key cleanly
   useEffect(() => {
+    if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && isOpen) {
+      if (e.key === "Escape") {
+        e.stopPropagation();
         onClose();
       }
     };
@@ -105,7 +108,7 @@ export function LLMSettingsModal({ isOpen, onClose }: LLMSettingsModalProps) {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [isOpen, onClose]);
 
-  if (!isOpen) return null;
+  if (!isOpen || typeof document === "undefined") return null;
 
   const providerStatus = status.providers[selectedProvider];
   const providerMeta = PROVIDER_META[selectedProvider];
@@ -118,56 +121,20 @@ export function LLMSettingsModal({ isOpen, onClose }: LLMSettingsModalProps) {
     setApiKeyDraft("");
     setShowKey(false);
     setErrorMessage(null);
-    setTestStatus({ loading: false });
-  };
-
-  const handleSave = async () => {
-    setErrorMessage(null);
     setSaveSuccess(false);
-    setIsSaving(true);
-    try {
-      await save({
-        provider: selectedProvider,
-        model: currentModelId,
-        ...(apiKeyDraft.trim() ? { apiKey: apiKeyDraft.trim() } : {}),
-      });
-      setApiKeyDraft("");
-      setSaveSuccess(true);
-      setTimeout(() => {
-        setSaveSuccess(false);
-        onClose();
-      }, 500);
-    } catch (err: unknown) {
-      setErrorMessage(
-        err instanceof Error ? err.message : "Failed to save encrypted BYOK Key."
-      );
-    } finally {
-      setIsSaving(false);
-    }
+    setTestStatus({ loading: false });
   };
 
   const handleTestConnection = async () => {
     setErrorMessage(null);
+    setSaveSuccess(false);
     setTestStatus({ loading: true });
 
     try {
-      // Save first if the user typed a new key or changed model so the server tests encrypted storage
-      if (
-        apiKeyDraft.trim() ||
-        status.activeProvider !== selectedProvider ||
-        providerStatus.model !== currentModelId
-      ) {
-        await save({
-          provider: selectedProvider,
-          model: currentModelId,
-          ...(apiKeyDraft.trim() ? { apiKey: apiKeyDraft.trim() } : {}),
-        });
-        setApiKeyDraft("");
-      }
-
-      const result = await testLLMConnection({
+      const result = await testConnection({
         provider: selectedProvider,
         model: currentModelId,
+        ...(apiKeyDraft.trim() ? { apiKey: apiKeyDraft.trim() } : {}),
       });
 
       setTestStatus({
@@ -182,8 +149,81 @@ export function LLMSettingsModal({ isOpen, onClose }: LLMSettingsModalProps) {
         message:
           err instanceof Error
             ? err.message
-            : "Failed to verify BYOK connection.",
+            : "Failed to verify LLM provider connection.",
       });
+    }
+  };
+
+  /**
+   * Verifies credentials against the live provider FIRST (`POST /api/byok/test`)
+   * and persists encrypted credentials (`PUT /api/byok`) only after verification succeeds.
+   */
+  const handleVerifyAndSave = async () => {
+    setErrorMessage(null);
+    setSaveSuccess(false);
+    setIsSaving(true);
+    setTestStatus({ loading: true, message: "Verifying provider connection…" });
+
+    try {
+      const trimmedDraft = apiKeyDraft.trim();
+      const verification = await testConnection({
+        provider: selectedProvider,
+        model: currentModelId,
+        ...(trimmedDraft ? { apiKey: trimmedDraft } : {}),
+      });
+
+      if (!verification.ok) {
+        setTestStatus({
+          loading: false,
+          success: false,
+          message: verification.message,
+        });
+        setErrorMessage(verification.message);
+        return;
+      }
+
+      setTestStatus({
+        loading: false,
+        success: true,
+        message: verification.message,
+      });
+
+      await save({
+        provider: selectedProvider,
+        model: currentModelId,
+        ...(trimmedDraft ? { apiKey: trimmedDraft } : {}),
+      });
+
+      setApiKeyDraft("");
+      setSaveSuccess(true);
+      setTimeout(() => {
+        setSaveSuccess(false);
+        onClose();
+      }, 450);
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error ? err.message : "Failed to save encrypted BYOK Key.";
+      setErrorMessage(msg);
+      setTestStatus({ loading: false, success: false, message: msg });
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleRemoveSelectedProvider = async () => {
+    if (!providerStatus.configured) return;
+    setIsClearing(true);
+    setErrorMessage(null);
+    setTestStatus({ loading: false });
+    try {
+      await clear(selectedProvider);
+      setApiKeyDraft("");
+    } catch (err: unknown) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Failed to remove provider BYOK Key."
+      );
+    } finally {
+      setIsClearing(false);
     }
   };
 
@@ -212,13 +252,16 @@ export function LLMSettingsModal({ isOpen, onClose }: LLMSettingsModalProps) {
     }
   };
 
-  return (
+  const modalContent = (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 p-4 backdrop-blur-sm animate-in fade-in duration-200"
+      className="fixed inset-0 z-[100] flex items-center justify-center bg-ink/45 p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="connect-llm-modal-title"
       onClick={onClose}
     >
       <div
-        className="relative flex max-h-[90vh] w-full max-w-2xl flex-col rounded-3xl bg-white shadow-2xl shadow-ink/20"
+        className="relative flex max-h-[90vh] w-full max-w-2xl flex-col rounded-3xl bg-white shadow-2xl shadow-ink/25 ring-1 ring-ink/10"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -235,17 +278,22 @@ export function LLMSettingsModal({ isOpen, onClose }: LLMSettingsModalProps) {
                   />
                 </svg>
               </span>
-              <h2 className="font-display text-xl text-ink">BYOK Key Settings</h2>
+              <h2
+                id="connect-llm-modal-title"
+                className="font-display text-xl text-ink"
+              >
+                Connect to your LLM
+              </h2>
             </div>
             <p className="mt-1 text-xs text-slate">
-              Configure your encrypted Anthropic, OpenAI, or Google Gemini BYOK Key for Tailoring Sessions.
+              Save one encrypted BYOK Key per provider (Claude, OpenAI, or Google Gemini) and verify connectivity before tailoring.
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
             className="rounded-full p-2 text-slate hover:bg-surface-raised hover:text-ink transition-colors"
-            aria-label="Close modal"
+            aria-label="Close Connect to your LLM modal"
           >
             <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path
@@ -326,12 +374,24 @@ export function LLMSettingsModal({ isOpen, onClose }: LLMSettingsModalProps) {
               </div>
 
               {providerStatus.configured && providerStatus.maskedKey && (
-                <div className="mb-2 flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-800">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-800">
                   <span>
                     Saved encrypted key:{" "}
                     <code className="font-mono font-semibold">{providerStatus.maskedKey}</code>
                   </span>
-                  <span className="text-[11px] text-emerald-700">Leave blank to keep current key</span>
+                  <div className="flex items-center gap-3">
+                    <span className="text-[11px] text-emerald-700">
+                      Leave blank to keep saved key
+                    </span>
+                    <button
+                      type="button"
+                      disabled={isClearing || isSaving}
+                      onClick={() => void handleRemoveSelectedProvider()}
+                      className="text-[11px] font-semibold text-rose-700 hover:underline disabled:opacity-50"
+                    >
+                      Remove
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -363,17 +423,18 @@ export function LLMSettingsModal({ isOpen, onClose }: LLMSettingsModalProps) {
             {/* Allowlisted Model Selection Dropdown */}
             <div>
               <label htmlFor="byok-model-select" className="block text-xs font-semibold text-ink mb-1.5">
-                Allowlisted Model
+                Model
               </label>
               <select
                 id="byok-model-select"
                 value={currentModelId}
-                onChange={(e) =>
+                onChange={(e) => {
                   setSelectedModels((prev) => ({
                     ...prev,
                     [selectedProvider]: e.target.value,
-                  }))
-                }
+                  }));
+                  setTestStatus({ loading: false });
+                }}
                 className="w-full rounded-xl border border-line bg-white px-3 py-2 text-sm text-ink outline-none focus:border-sky-deep"
               >
                 {currentModels.map((m) => (
@@ -395,10 +456,10 @@ export function LLMSettingsModal({ isOpen, onClose }: LLMSettingsModalProps) {
                 disabled={testStatus.loading || isSaving || !hasKeyAvailable}
                 className="inline-flex items-center gap-2 rounded-full border border-sky-deep/30 bg-white px-4 py-1.5 text-xs font-medium text-sky-deep transition-colors hover:bg-sky-soft disabled:opacity-50"
               >
-                {testStatus.loading ? (
+                {testStatus.loading && !isSaving ? (
                   <>
                     <span className="h-3 w-3 animate-spin rounded-full border-2 border-sky-deep border-t-transparent" />
-                    Testing Encrypted Key…
+                    Testing Connection…
                   </>
                 ) : (
                   <>
@@ -410,17 +471,20 @@ export function LLMSettingsModal({ isOpen, onClose }: LLMSettingsModalProps) {
                         d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"
                       />
                     </svg>
-                    Save &amp; Test Connection
+                    Test Connection
                   </>
                 )}
               </button>
 
               {testStatus.message && (
                 <div
+                  role="status"
                   className={`text-xs px-3 py-1 rounded-full ${
-                    testStatus.success
-                      ? "bg-emerald-50 text-emerald-700 font-medium"
-                      : "bg-rose-50 text-rose-700"
+                    testStatus.loading
+                      ? "bg-sky-soft text-sky-deep font-medium"
+                      : testStatus.success
+                        ? "bg-emerald-50 text-emerald-700 font-medium"
+                        : "bg-rose-50 text-rose-700"
                   }`}
                 >
                   {testStatus.message}
@@ -432,12 +496,14 @@ export function LLMSettingsModal({ isOpen, onClose }: LLMSettingsModalProps) {
           {/* Encrypted Cloud Security Callout */}
           <div className="rounded-2xl bg-sky-soft/30 border border-sky-deep/20 p-4">
             <div className="flex items-start gap-2.5">
-              <span className="text-sky-deep font-bold text-sm">🔒</span>
+              <span className="text-sky-deep font-bold text-sm" aria-hidden="true">
+                🔒
+              </span>
               <div className="text-xs text-slate leading-relaxed">
-                <strong className="text-ink">Encrypted Server-Side Storage:</strong> Your BYOK Key
-                is encrypted at rest with AES-256-GCM envelope encryption in your Supabase account
-                and decrypted only on the server during authenticated Tailoring Sessions. Keys are
-                never stored in browser localStorage and follow your account across devices.
+                <strong className="text-ink">Encrypted Server-Side Storage:</strong> You can store
+                one encrypted BYOK Key per provider (Claude, OpenAI, and Google Gemini) with
+                AES-256-GCM envelope encryption in your Supabase account. Switch providers anytime
+                without re-pasting keys; plaintext keys are never stored in browser localStorage.
               </div>
             </div>
           </div>
@@ -447,11 +513,11 @@ export function LLMSettingsModal({ isOpen, onClose }: LLMSettingsModalProps) {
         <div className="flex items-center justify-between border-t border-line px-6 py-4 md:px-8 bg-surface-raised/60 rounded-b-3xl">
           <button
             type="button"
-            disabled={isClearing || !status.configured}
+            disabled={isClearing || isSaving || !status.configured}
             onClick={() => void handleClearAll()}
             className="text-xs text-rose-600 hover:text-rose-800 disabled:opacity-40 transition-colors"
           >
-            {isClearing ? "Clearing…" : "Clear Stored Keys"}
+            {isClearing ? "Clearing…" : "Clear All Keys"}
           </button>
 
           <div className="flex items-center gap-3">
@@ -465,14 +531,25 @@ export function LLMSettingsModal({ isOpen, onClose }: LLMSettingsModalProps) {
             <button
               type="button"
               disabled={isSaving || !hasKeyAvailable}
-              onClick={() => void handleSave()}
-              className="rounded-full bg-sky-deep px-6 py-2 text-sm font-medium text-white shadow-sm hover:opacity-95 disabled:opacity-50 transition-all"
+              onClick={() => void handleVerifyAndSave()}
+              className="inline-flex items-center gap-2 rounded-full bg-sky-deep px-6 py-2 text-sm font-medium text-white shadow-sm hover:opacity-95 disabled:opacity-50 transition-all"
             >
-              {saveSuccess ? "✓ Saved!" : isSaving ? "Encrypting & Saving…" : "Save BYOK Key Settings"}
+              {isSaving && (
+                <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white border-t-transparent" />
+              )}
+              <span>
+                {saveSuccess
+                  ? "✓ Connected & Saved!"
+                  : isSaving
+                    ? "Testing & Saving…"
+                    : "Verify & Save"}
+              </span>
             </button>
           </div>
         </div>
       </div>
     </div>
   );
+
+  return createPortal(modalContent, document.body);
 }

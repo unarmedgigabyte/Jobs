@@ -82,6 +82,18 @@ Freelance Analytics Consultant (Jun 2022 - Jun 2024)
 Licenciatura en Economía, ITAM (2015 - 2019)
 `;
   assert.equal(extractCandidateYearsOfExperience(overlappingCv, referenceDate), 4);
+
+  // Academic Projects / Proyectos Académicos dates must not inflate work history years
+  const workPlusProjectsCv = `
+Work Experience
+Data Analyst | Clip (Jan 2024 - Jan 2026)
+- Built SQL models.
+
+Academic Projects
+Capstone ML Pipeline (Jan 2020 - Dec 2022)
+- Trained demand forecasting models.
+`;
+  assert.equal(extractCandidateYearsOfExperience(workPlusProjectsCv, referenceDate), 2);
 });
 
 test("Dynamic 4-axis Match Score scores Data & Analytics resumes accurately and reacts to Active Resume switches", () => {

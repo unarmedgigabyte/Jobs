@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { buildCompanyLogoUrl, resolveCompanyDomain } from "@/lib/company-logo";
 
 const SHADES = ["#1D5FA3", "#2E8FE0", "#5BA8EA", "#0F4A84"];
 
@@ -13,15 +14,11 @@ function shadeFor(name: string): string {
   return SHADES[Math.abs(hash) % SHADES.length];
 }
 
-export function companyDomain(company: string): string | null {
-  const normalized = company
-    .toLowerCase()
-    .replace(/&/g, "and")
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean);
-  return normalized.length ? `${normalized.join("")}.com` : null;
+export function companyDomain(
+  company: string,
+  sourceUrl?: string | null
+): string | null {
+  return resolveCompanyDomain(company, sourceUrl);
 }
 
 const SIZE_CLASSES = {
@@ -32,19 +29,28 @@ const SIZE_CLASSES = {
 
 export function CompanyBadge({
   company,
+  sourceUrl,
   size = "md",
 }: {
   company: string;
+  sourceUrl?: string | null;
   size?: "sm" | "md" | "lg";
 }) {
+  const domain = resolveCompanyDomain(company, sourceUrl);
+  const logoUrl = buildCompanyLogoUrl(domain);
   const [logoFailed, setLogoFailed] = useState(false);
+
+  // Reset image failure state whenever switching to a different company or domain
+  useEffect(() => {
+    setLogoFailed(false);
+  }, [logoUrl]);
+
   const initials = company
     .split(/\s+/)
     .filter(Boolean)
     .slice(0, 2)
     .map((word) => word[0]?.toUpperCase())
     .join("");
-  const domain = companyDomain(company);
 
   return (
     <div
@@ -52,12 +58,21 @@ export function CompanyBadge({
       style={{ backgroundColor: shadeFor(company) }}
       aria-label={`${company} logo`}
     >
-      {domain && !logoFailed ? (
+      {logoUrl && !logoFailed ? (
         <img
-          src={`https://logo.clearbit.com/${domain}`}
+          src={logoUrl}
           alt=""
+          loading="lazy"
+          decoding="async"
           className="h-full w-full bg-white object-contain p-1"
           onError={() => setLogoFailed(true)}
+          onLoad={(event) => {
+            // Google Favicons returns a generic 16x16 globe when a domain has no real favicon
+            const img = event.currentTarget;
+            if (img.naturalWidth <= 16 && img.naturalHeight <= 16) {
+              setLogoFailed(true);
+            }
+          }}
         />
       ) : (
         <span aria-hidden>{initials || "?"}</span>

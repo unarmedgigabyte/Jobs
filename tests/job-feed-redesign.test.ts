@@ -488,17 +488,38 @@ test("LinkedIn filter bar dimensions filter accurately across Date Posted, Compa
     ["month_intern_onsite", "old_untagged"]
   );
 
-  // Experience Level filter (aligned with landing tiers)
+  // Experience Level filter (aligned with landing tiers; unlisted roles rank below explicit matches when toggle is ON)
   assert.deepEqual(
     filterAndScoreDashboardJobs(jobs, { experienceLevel: "entry" }).map((j) => j.id),
+    ["month_intern_onsite", "old_untagged"]
+  );
+  assert.deepEqual(
+    filterAndScoreDashboardJobs(jobs, {
+      experienceLevel: "entry",
+      includeUnlistedExperience: false,
+    }).map((j) => j.id),
     ["month_intern_onsite"]
   );
   assert.deepEqual(
     filterAndScoreDashboardJobs(jobs, { experienceLevel: "junior" }).map((j) => j.id),
+    ["week_tech_remote", "old_untagged"]
+  );
+  assert.deepEqual(
+    filterAndScoreDashboardJobs(jobs, {
+      experienceLevel: "junior",
+      includeUnlistedExperience: false,
+    }).map((j) => j.id),
     ["week_tech_remote"]
   );
   assert.deepEqual(
     filterAndScoreDashboardJobs(jobs, { experienceLevel: "senior" }).map((j) => j.id),
+    ["recent_data_hybrid", "old_untagged"]
+  );
+  assert.deepEqual(
+    filterAndScoreDashboardJobs(jobs, {
+      experienceLevel: "senior",
+      includeUnlistedExperience: false,
+    }).map((j) => j.id),
     ["recent_data_hybrid"]
   );
 

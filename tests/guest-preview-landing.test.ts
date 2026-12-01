@@ -288,12 +288,13 @@ test("Guest Preview dashboard loads active jobs with isGuest=true and applies lo
     },
   ]);
 
+  // Default Mexico/regional Guest Preview load excludes foreign domestic rows at DB level
   const guestData = await loadDashboardData(
     store.asAnon() as unknown as Parameters<typeof loadDashboardData>[0]
   );
   assert.equal(guestData.isGuest, true);
   assert.equal(guestData.profiles.length, 0);
-  assert.equal(guestData.jobs.length, 3);
+  assert.equal(guestData.jobs.length, 2);
 
   const cdmxMid = filterAndScoreDashboardJobs(guestData.jobs as JobPosting[], {
     locationQuery: "Mexico City, CDMX, Mexico",
@@ -315,10 +316,17 @@ test("Guest Preview dashboard loads active jobs with isGuest=true and applies lo
     ["j-remote-lead"]
   );
 
-  const spainJunior = filterAndScoreDashboardJobs(guestData.jobs as JobPosting[], {
+  // Worldwide Guest Preview load includes international domestic postings (e.g. Spain)
+  const worldwideGuestData = await loadDashboardData(
+    store.asAnon() as unknown as Parameters<typeof loadDashboardData>[0],
+    { location: "Worldwide" }
+  );
+  assert.equal(worldwideGuestData.jobs.length, 3);
+
+  const spainJunior = filterAndScoreDashboardJobs(worldwideGuestData.jobs as JobPosting[], {
     locationQuery: "Madrid, Spain",
     experienceLevel: "junior",
-    candidate: guestData.candidate,
+    candidate: worldwideGuestData.candidate,
   });
   assert.deepEqual(
     spainJunior.map((j) => j.id),

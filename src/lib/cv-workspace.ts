@@ -10,6 +10,7 @@ import {
   parseResumeTextToStructured,
   resolveStructuredResumeContent,
   serializeStructuredResumeToMarkdown,
+  type StructuredCertificationEntry,
   type StructuredEducationEntry,
   type StructuredExperienceEntry,
   type StructuredProjectEntry,
@@ -140,6 +141,18 @@ export function createEmptyProjectEntry(index: number): StructuredProjectEntry {
   };
 }
 
+export function createEmptyCertificationEntry(index: number): StructuredCertificationEntry {
+  return {
+    id: `cert-${Date.now()}-${index}`,
+    name: "",
+    issuer: "",
+    issueDate: "",
+    expirationDate: "",
+    credentialId: "",
+    url: "",
+  };
+}
+
 /**
  * Serializes `StructuredResumeContent` into canonical Markdown for the live
  * click-to-edit paper canvas.
@@ -173,6 +186,10 @@ export function syncPaperToStructured(
     projects: parsed.projects.map((entry, idx) => ({
       ...entry,
       id: previous.projects[idx]?.id || entry.id,
+    })),
+    certifications: (parsed.certifications ?? []).map((entry, idx) => ({
+      ...entry,
+      id: previous.certifications?.[idx]?.id || entry.id,
     })),
   };
 }
@@ -210,7 +227,10 @@ export function buildCvPdfExport(
     resolvedStructured.skills.length > 0 ||
     resolvedStructured.experience.length > 0 ||
     resolvedStructured.education.length > 0 ||
-    resolvedStructured.projects.length > 0;
+    resolvedStructured.projects.length > 0 ||
+    (resolvedStructured.certifications?.length ?? 0) > 0 ||
+    (resolvedStructured.languages?.length ?? 0) > 0 ||
+    (options.candidateLanguages?.length ?? 0) > 0;
 
   const doc = generateAtsVectorPdf(
     hasStructuredFields ? resolvedStructured : profile.content,

@@ -136,6 +136,8 @@ test("buildParsedCvCreatePayload converts parsed PDF/DOCX structuredContent into
       },
     ],
     projectEntries: [],
+    certificationEntries: [],
+    languageProficiencies: [],
     structuredContent: {
       contact: {
         fullName: "Carlos Méndez",

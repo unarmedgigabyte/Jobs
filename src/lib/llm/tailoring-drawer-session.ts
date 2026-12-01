@@ -26,7 +26,77 @@ import {
   type KeywordChecklistSummary,
 } from "./tailoring-engine";
 import { callLLM } from "./client";
-import type { LLMProvider } from "./types";
+import {
+  SUPPORTED_MODELS,
+  type ByokStatusResponse,
+  type LLMProvider,
+} from "./types";
+
+export interface TailoringProgressStage {
+  delayMs: number;
+  label: string;
+}
+
+export const TAILORING_PROGRESS_STAGES: readonly TailoringProgressStage[] = [
+  { delayMs: 0, label: "Preparing verified keywords & section locks…" },
+  { delayMs: 700, label: "Sending resume to your connected LLM…" },
+  { delayMs: 2600, label: "Tailoring unlocked resume sections…" },
+  { delayMs: 7000, label: "Validating truthful output & Match Score…" },
+] as const;
+
+export const TWEAK_PROGRESS_STAGES: readonly TailoringProgressStage[] = [
+  { delayMs: 0, label: "Sending tweak to unlocked sections…" },
+  { delayMs: 1200, label: "Waiting for your connected LLM…" },
+  { delayMs: 4500, label: "Updating resume preview & Match Score…" },
+] as const;
+
+export function getProgressStageMessage(
+  stages: readonly TailoringProgressStage[],
+  stepIndex: number
+): string {
+  if (stages.length === 0) return "Processing…";
+  const clamped = Math.max(0, Math.min(stages.length - 1, stepIndex));
+  return stages[clamped].label;
+}
+
+const PROVIDER_DISPLAY_NAMES: Record<LLMProvider, string> = {
+  anthropic: "Claude",
+  openai: "OpenAI",
+  gemini: "Gemini",
+};
+
+export interface LlmConnectionBadge {
+  isConnected: boolean;
+  label: string;
+  providerLabel: string | null;
+  modelLabel: string | null;
+}
+
+export function formatLlmConnectionBadge(
+  status: Pick<ByokStatusResponse, "configured" | "activeProvider" | "activeModel">
+): LlmConnectionBadge {
+  if (!status.configured || !status.activeProvider) {
+    return {
+      isConnected: false,
+      label: "Connect to your LLM",
+      providerLabel: null,
+      modelLabel: null,
+    };
+  }
+
+  const providerLabel = PROVIDER_DISPLAY_NAMES[status.activeProvider];
+  const modelMeta = SUPPORTED_MODELS[status.activeProvider].find(
+    (m) => m.id === status.activeModel
+  );
+  const modelLabel = modelMeta?.name ?? status.activeModel ?? null;
+
+  return {
+    isConnected: true,
+    label: modelLabel ? `${providerLabel} · ${modelLabel}` : providerLabel,
+    providerLabel,
+    modelLabel,
+  };
+}
 
 export const TAILORABLE_SECTIONS = [
   "summary",
@@ -132,6 +202,12 @@ function cloneStructuredResume(
       ...entry,
       bullets: [...entry.bullets],
     })),
+    ...(structured.certifications
+      ? { certifications: structured.certifications.map((entry) => ({ ...entry })) }
+      : {}),
+    ...(structured.languages
+      ? { languages: structured.languages.map((entry) => ({ ...entry })) }
+      : {}),
   };
 }
 
