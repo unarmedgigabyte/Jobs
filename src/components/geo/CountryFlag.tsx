@@ -1,8 +1,7 @@
 "use client";
 
-import type { ComponentType, SVGProps } from "react";
-import * as FlagIcons from "country-flag-icons/react/3x2";
-import { resolveCountryFlag } from "@/lib/country-flag-resolver";
+import { memo } from "react";
+import { getCountryFlagUrl, resolveCountryFlag } from "@/lib/country-flag-resolver";
 
 export type CountryFlagSize = "xs" | "sm" | "md" | "lg";
 
@@ -23,10 +22,14 @@ const SIZE_CLASSES: Record<CountryFlagSize, string> = {
   lg: "h-5 w-[30px]",
 };
 
-type FlagSvgComponent = ComponentType<SVGProps<SVGSVGElement> & { title?: string }>;
-const FLAG_COMPONENT_MAP = FlagIcons as unknown as Record<string, FlagSvgComponent | undefined>;
+const SIZE_DIMS: Record<CountryFlagSize, { width: number; height: number }> = {
+  xs: { width: 18, height: 12 },
+  sm: { width: 21, height: 14 },
+  md: { width: 24, height: 16 },
+  lg: { width: 30, height: 20 },
+};
 
-export function CountryFlag({
+export const CountryFlag = memo(function CountryFlag({
   code,
   size = "sm",
   className = "",
@@ -37,16 +40,23 @@ export function CountryFlag({
   const baseClass = `inline-block shrink-0 rounded-[2px] ring-1 ring-ink/10 ${SIZE_CLASSES[size]} ${className}`.trim();
 
   if (resolved.kind === "country") {
-    const FlagSvg = FLAG_COMPONENT_MAP[resolved.code];
-    if (FlagSvg) {
+    const flagUrl = getCountryFlagUrl(resolved.code);
+    if (flagUrl) {
       const label = title ?? resolved.name;
+      const { width, height } = SIZE_DIMS[size];
       return (
-        <FlagSvg
-          className={baseClass}
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={flagUrl}
+          alt={decorative ? "" : label}
           title={decorative ? undefined : label}
+          width={width}
+          height={height}
+          loading="lazy"
+          decoding="async"
+          draggable={false}
           aria-hidden={decorative ? true : undefined}
-          aria-label={decorative ? undefined : label}
-          role={decorative ? undefined : "img"}
+          className={`${baseClass} object-cover`}
           data-flag={resolved.code}
         />
       );
@@ -73,4 +83,4 @@ export function CountryFlag({
       <line x1="7.8" y1="10.8" x2="16.2" y2="10.8" stroke="#1D5FA3" strokeWidth="0.9" />
     </svg>
   );
-}
+});

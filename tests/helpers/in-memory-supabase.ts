@@ -236,7 +236,7 @@ function applyRowDefaults(table: CanonicalTableName, input: AnyRow): AnyRow {
         experience_years: base.experience_years ?? null,
         raw_text: base.raw_text,
         status: base.status ?? "active",
-        posted_at: base.posted_at ?? now,
+        posted_at: base.posted_at === undefined ? null : base.posted_at,
         first_seen_at: base.first_seen_at ?? now,
         last_seen_at: base.last_seen_at ?? now,
         freshness_verdict: base.freshness_verdict ?? "fresh",
@@ -648,6 +648,40 @@ export class InMemoryQueryBuilder<
     return role === "authenticated" && userId !== null && row.submitted_by_user_id === userId;
   }
 
+  private validateForeignKeys(
+    table: CanonicalTableName,
+    row: AnyRow
+  ): PostgrestLikeError | null {
+    if (
+      table === "profiles" ||
+      table === "eeo_responses" ||
+      table === "resume_profiles" ||
+      table === "onboarding_drafts"
+    ) {
+      const uid = row.user_id;
+      const userExists =
+        typeof uid === "string" && this.store.tables.users.some((u) => u.id === uid);
+      if (!userExists) {
+        return makeError(
+          "23503",
+          `insert or update on table "${table}" violates foreign key constraint "${table}_user_id_fkey"`
+        );
+      }
+    }
+    if (table === "job_postings" && row.submitted_by_user_id != null) {
+      const uid = row.submitted_by_user_id;
+      const userExists =
+        typeof uid === "string" && this.store.tables.users.some((u) => u.id === uid);
+      if (!userExists) {
+        return makeError(
+          "23503",
+          'insert or update on table "job_postings" violates foreign key constraint "job_postings_submitted_by_user_id_fkey"'
+        );
+      }
+    }
+    return null;
+  }
+
   private checkResumeProfileCap(rows: AnyRow[], candidate: AnyRow): PostgrestLikeError | null {
     const existingCount = rows.filter(
       (r) => r.user_id === candidate.user_id && r.id !== candidate.id
@@ -759,6 +793,29 @@ export class InMemoryQueryBuilder<
       const uniqueKeys = getUniqueKeys(table);
       const affected: AnyRow[] = [];
 
+      // Simulate PostgREST batch key homogenization: when a multi-row payload mixes
+      // rows that specify `id` with rows that omit `id`, PostgREST pads missing keys
+      // with `id: null`, which Postgres rejects with 23502 NOT NULL violation.
+      const someHaveId = incoming.some(
+        (item) => Object.prototype.hasOwnProperty.call(item, "id") && item.id !== undefined
+      );
+      for (const rawInput of incoming) {
+        if (
+          rawInput.id === null ||
+          (incoming.length > 1 &&
+            someHaveId &&
+            (!Object.prototype.hasOwnProperty.call(rawInput, "id") || rawInput.id === undefined))
+        ) {
+          return {
+            data: null,
+            error: makeError(
+              "23502",
+              `null value in column "id" of relation "${table}" violates not-null constraint`
+            ),
+          };
+        }
+      }
+
       for (const rawInput of incoming) {
         const candidate = applyRowDefaults(table, rawInput);
         if (!this.canWriteRow(table, candidate, role, userId)) {
@@ -773,6 +830,8 @@ export class InMemoryQueryBuilder<
 
         const checkErr = validateCheckConstraints(table, candidate);
         if (checkErr) return { data: null, error: checkErr };
+        const fkErr = this.validateForeignKeys(table, candidate);
+        if (fkErr) return { data: null, error: fkErr };
 
         if (this.operation === "upsert") {
           const existingIdx = rows.findIndex((existing) =>
@@ -883,6 +942,8 @@ export class InMemoryQueryBuilder<
 
         const checkErr = validateCheckConstraints(table, updated);
         if (checkErr) return { data: null, error: checkErr };
+        const fkErr = this.validateForeignKeys(table, updated);
+        if (fkErr) return { data: null, error: fkErr };
 
         for (const key of uniqueKeys) {
           if (updated[key] !== undefined && updated[key] !== null) {

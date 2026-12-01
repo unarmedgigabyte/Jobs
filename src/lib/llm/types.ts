@@ -64,96 +64,130 @@ export interface LLMCompletionResponse {
 export const SUPPORTED_MODELS: Record<LLMProvider, LLMModelInfo[]> = {
   anthropic: [
     {
-      id: "claude-3-7-sonnet-20250219",
-      name: "Claude 3.7 Sonnet",
+      id: "claude-sonnet-4-5-20250929",
+      name: "Claude Sonnet 4.5",
       provider: "anthropic",
       description:
-        "Anthropic's most intelligent hybrid model with deep reasoning & synthesis.",
+        "Anthropic's flagship balanced model for nuanced resume tailoring and ATS precision.",
       contextWindow: "200k tokens",
       recommended: true,
     },
     {
-      id: "claude-3-5-sonnet-20241022",
-      name: "Claude 3.5 Sonnet",
+      id: "claude-haiku-4-5-20251001",
+      name: "Claude Haiku 4.5",
       provider: "anthropic",
       description:
-        "Industry benchmark for nuance, tone calibration, and ATS accuracy.",
+        "Ultra-fast, cost-effective model for snappy iterative tailoring and tweak chat.",
       contextWindow: "200k tokens",
     },
     {
-      id: "claude-3-5-haiku-20241022",
-      name: "Claude 3.5 Haiku",
+      id: "claude-opus-4-1-20250805",
+      name: "Claude Opus 4.1",
       provider: "anthropic",
       description:
-        "Ultra-fast, cost-effective model for quick tailoring iterations.",
+        "Deep executive reasoning and high-complexity career narrative synthesis.",
       contextWindow: "200k tokens",
     },
     {
-      id: "claude-3-opus-20240229",
-      name: "Claude 3 Opus",
+      id: "claude-3-7-sonnet-20250219",
+      name: "Claude 3.7 Sonnet",
       provider: "anthropic",
-      description: "High-complexity narrative writing and executive career coaching.",
+      description:
+        "Hybrid reasoning Sonnet generation retained for existing configurations.",
       contextWindow: "200k tokens",
     },
   ],
   openai: [
     {
+      id: "gpt-4.1",
+      name: "GPT-4.1",
+      provider: "openai",
+      description:
+        "High-precision instruction following and structured JSON reliability with 1M context.",
+      contextWindow: "1M tokens",
+      recommended: true,
+    },
+    {
+      id: "gpt-4.1-mini",
+      name: "GPT-4.1 Mini",
+      provider: "openai",
+      description:
+        "Fast, budget-friendly model ideal for quick resume iterations and tweak chat.",
+      contextWindow: "1M tokens",
+    },
+    {
+      id: "gpt-5",
+      name: "GPT-5",
+      provider: "openai",
+      description:
+        "OpenAI's flagship reasoning model for deep qualification-to-requirement mapping.",
+      contextWindow: "400k tokens",
+    },
+    {
+      id: "gpt-5-mini",
+      name: "GPT-5 Mini",
+      provider: "openai",
+      description:
+        "Compact GPT-5 model balancing reasoning quality, speed, and cost.",
+      contextWindow: "400k tokens",
+    },
+    {
+      id: "o4-mini",
+      name: "o4-mini",
+      provider: "openai",
+      description:
+        "Fast reasoning model tuned for structured analysis and precise edits.",
+      contextWindow: "200k tokens",
+    },
+    {
       id: "gpt-4o",
       name: "GPT-4o",
       provider: "openai",
       description:
-        "OpenAI's flagship omni model — fast, intelligent, and balanced.",
+        "Balanced omni model retained for existing configurations.",
       contextWindow: "128k tokens",
-      recommended: true,
     },
     {
       id: "gpt-4o-mini",
       name: "GPT-4o Mini",
       provider: "openai",
       description:
-        "Lightweight and ultra-low cost for quick resume tailoring iterations.",
-      contextWindow: "128k tokens",
-    },
-    {
-      id: "o3-mini",
-      name: "o3-mini",
-      provider: "openai",
-      description:
-        "Next-gen reasoning model for deep qualification-to-requirement mapping.",
-      contextWindow: "200k tokens",
-    },
-    {
-      id: "gpt-4-turbo",
-      name: "GPT-4 Turbo",
-      provider: "openai",
-      description:
-        "High-capacity GPT-4 model with strong structured output support.",
+        "Lightweight omni model for low-cost tailoring iterations.",
       contextWindow: "128k tokens",
     },
   ],
   gemini: [
     {
-      id: "gemini-2.0-flash",
-      name: "Gemini 2.0 Flash",
+      id: "gemini-2.5-flash",
+      name: "Gemini 2.5 Flash",
       provider: "gemini",
       description:
-        "Next-gen multimodal speed with near-instant tailoring response.",
+        "Google's fast, high-value reasoning model with 1M context for instant tailoring.",
       contextWindow: "1M tokens",
       recommended: true,
     },
     {
-      id: "gemini-1.5-pro",
-      name: "Gemini 1.5 Pro",
+      id: "gemini-2.5-pro",
+      name: "Gemini 2.5 Pro",
       provider: "gemini",
       description:
-        "Massive 2M context window for cross-referencing entire career histories.",
-      contextWindow: "2M tokens",
+        "Top-tier Gemini model for complex role alignment and deep resume synthesis.",
+      contextWindow: "1M tokens",
     },
     {
-      id: "gemini-1.5-flash",
-      name: "Gemini 1.5 Flash",
+      id: "gemini-2.5-flash-lite",
+      name: "Gemini 2.5 Flash-Lite",
       provider: "gemini",
-      description: "High-speed and budget-friendly workhorse model.",
+      description:
+        "Ultra-low-latency, economical model for rapid tailoring tweaks.",
+      contextWindow: "1M tokens",
+    },
+    {
+      id: "gemini-2.0-flash",
+      name: "Gemini 2.0 Flash",
+      provider: "gemini",
+      description:
+        "Previous-gen Flash model retained for existing configurations.",
       contextWindow: "1M tokens",
     },
   ],

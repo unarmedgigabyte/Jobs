@@ -9,10 +9,10 @@ import {
 import { selectPreferredApplyUrl, type ApplyOptionInput } from "../source-classification";
 import type { JobFilter, JobSourceKind } from "../types";
 
-// Layer 3 Ingest Pipeline adapters: broad Mexico aggregators & optional direct-ATS
-// free-tier APIs (ADR-0002). Each provider activates only when its API key env var
-// is present and enforces strict per-run query budgets so daily runs stay inside
-// free monthly tiers (<=150 calls/month, $0 cost).
+// Layer 3 Ingest Pipeline adapters: optional quota-capped Mexico aggregators &
+// direct-ATS free-tier APIs (ADR-0002). Truncated excerpt feeds (Jooble) are dropped.
+// Each remaining provider is off by default, activates only when its API key env var
+// is explicitly configured, and enforces strict per-run query budgets (<=150 calls/month).
 
 export const MAX_MONTHLY_FREE_API_CALLS = 150;
 export const DAILY_RUNS_PER_MONTH = 30;
@@ -134,39 +134,6 @@ export class AdzunaMxAdapter extends KeyedAggregatorAdapter {
           }),
       };
     });
-  }
-}
-
-/** Jooble Mexico. Jooble's API embeds the key in the URL path. */
-export class JoobleMxAdapter extends KeyedAggregatorAdapter {
-  readonly id = "jooble-mx";
-  readonly name = "Jooble Mexico";
-
-  get enabled(): boolean {
-    return Boolean(this.env_("JOOBLE_API_KEY"));
-  }
-
-  protected requests(filter: JobFilter): FeedRequest[] {
-    return this.queriesFor(filter).map((keywords) => ({
-      url: `https://jooble.org/api/${encodeURIComponent(this.env_("JOOBLE_API_KEY"))}`,
-      method: "POST",
-      body: { keywords, location: "Mexico" },
-      parse: (payload) =>
-        arr(obj(payload).jobs).map((item): FeedCandidate => {
-          const o = obj(item);
-          return {
-            id: str(o.id) || str(o.link),
-            title: str(o.title),
-            company: str(o.company),
-            location: str(o.location),
-            fallbackLocation: "Mexico",
-            url: str(o.link),
-            postedAt: toIsoDate(o.updated),
-            content: str(o.snippet),
-            employmentType: str(o.type) || null,
-          };
-        }),
-    }));
   }
 }
 
@@ -361,9 +328,6 @@ export class FantasticJobsMxAdapter extends KeyedAggregatorAdapter {
 export function createAdzunaMxAdapter(config?: Layer3AdapterConfig) {
   return new AdzunaMxAdapter(config);
 }
-export function createJoobleMxAdapter(config?: Layer3AdapterConfig) {
-  return new JoobleMxAdapter(config);
-}
 export function createGoogleJobsMxAdapter(config?: Layer3AdapterConfig) {
   return new GoogleJobsMxAdapter(config);
 }
@@ -374,7 +338,6 @@ export function createFantasticJobsMxAdapter(config?: Layer3AdapterConfig) {
 export function createLayer3Adapters(config?: Layer3AdapterConfig): FeedAdapter[] {
   return [
     createAdzunaMxAdapter(config),
-    createJoobleMxAdapter(config),
     createGoogleJobsMxAdapter(config),
     createFantasticJobsMxAdapter(config),
   ];

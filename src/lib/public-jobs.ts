@@ -163,7 +163,8 @@ export function mapJobPostingRow(row: TableRow<"job_postings">): JobPosting {
     workplaceType: row.workplace_type,
     employmentType: row.employment_type ?? undefined,
     source: row.source,
-    postedAt: row.posted_at,
+    postedAt: row.posted_at ?? null,
+    firstSeenAt: row.first_seen_at,
     matchScore: 0,
     keySkillsMatched: [],
     keySkillsMissing: requiredSkills,
@@ -223,7 +224,7 @@ export async function queryPublicJobs(
     }
   }
 
-  query = query.order("posted_at", { ascending: false });
+  query = query.order("posted_at", { ascending: false, nullsFirst: false });
 
   if (!level && isWorldwide) {
     query = query.range(offset, offset + limit - 1);

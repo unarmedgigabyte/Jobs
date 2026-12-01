@@ -3,6 +3,7 @@ import { OnboardingShell } from "@/components/onboarding/OnboardingShell";
 import { saveNameStep } from "@/lib/onboarding-actions";
 import { readOnboardingDraft } from "@/lib/onboarding-service";
 import { LocationAutocomplete } from "@/components/onboarding/LocationAutocomplete";
+import { SubmitButton } from "@/components/ui/SubmitButton";
 import { CTA_FULL } from "@/lib/cta-styles";
 
 export default async function NameStepPage({
@@ -45,9 +46,9 @@ export default async function NameStepPage({
           >
             Back
           </Link>
-          <button type="submit" className={CTA_FULL}>
-            Continue to Career & Preferences
-          </button>
+          <SubmitButton pendingText="Saving & continuing…" className={CTA_FULL}>
+            Continue to Career &amp; Preferences
+          </SubmitButton>
         </div>
       </form>
     </OnboardingShell>

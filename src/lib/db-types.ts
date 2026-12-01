@@ -260,7 +260,7 @@ export interface Database {
           experience_years: number | null;
           raw_text: string;
           status: JobPostingStatus;
-          posted_at: string;
+          posted_at: string | null;
           first_seen_at: string;
           last_seen_at: string;
           freshness_verdict: FreshnessVerdict;
@@ -286,7 +286,7 @@ export interface Database {
           experience_years?: number | null;
           raw_text: string;
           status?: JobPostingStatus;
-          posted_at?: string;
+          posted_at?: string | null;
           first_seen_at?: string;
           last_seen_at?: string;
           freshness_verdict?: FreshnessVerdict;
@@ -312,7 +312,7 @@ export interface Database {
           experience_years?: number | null;
           raw_text?: string;
           status?: JobPostingStatus;
-          posted_at?: string;
+          posted_at?: string | null;
           first_seen_at?: string;
           last_seen_at?: string;
           freshness_verdict?: FreshnessVerdict;

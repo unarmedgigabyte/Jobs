@@ -283,7 +283,7 @@ export class OpenJobsAdapter implements JobAdapter {
           const key = record.key ?? `${item.ats ?? "ats"}/${item.slug ?? "org"}#${rawId}`;
           const company =
             (item.company && item.company.trim()) || humanizeSlug(item.slug);
-          const postedAt = item.published_at ?? item.first_seen_at ?? null;
+          const postedAt = item.published_at ?? null;
           const firstSeenAt = item.first_seen_at ?? item.published_at ?? null;
           const freshnessVerdict = computeFreshnessVerdict({
             firstSeenAt,

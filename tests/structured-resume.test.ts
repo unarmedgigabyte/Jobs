@@ -34,7 +34,7 @@ test("additive language proficiency migration and setup-supabase-db.ts register 
     process.cwd(),
     "supabase",
     "migrations",
-    "20261130000001_language_proficiency.sql"
+    "20261130000002_language_proficiency.sql"
   );
   const sql = readFileSync(langMigrationPath, "utf8");
   assert.match(sql, /ALTER\s+TABLE\s+profiles\s+ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+languages_json\s+JSONB/i);
@@ -46,7 +46,8 @@ test("additive language proficiency migration and setup-supabase-db.ts register 
   assert.deepEqual(setupMod.SUPABASE_MIGRATION_FILES, [
     "supabase/migrations/20261126000001_canonical_schema.sql",
     "supabase/migrations/20261127000001_structured_resume_and_profile_sync.sql",
-    "supabase/migrations/20261130000001_language_proficiency.sql",
+    "supabase/migrations/20261130000001_nullable_job_posted_at.sql",
+    "supabase/migrations/20261130000002_language_proficiency.sql",
   ]);
 });
 

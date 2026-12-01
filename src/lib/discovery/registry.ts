@@ -7,6 +7,11 @@ import { createLeverAdapter, type LeverAdapterConfig } from "./adapters/lever";
 import { createSuccessFactorsAdapter, type SuccessFactorsAdapterConfig } from "./adapters/successfactors";
 // #33 Company Watchlist (Layer 4) imports -- begin
 import { createAshbyAdapter, type AshbyAdapterConfig } from "./adapters/ashby";
+import { createWorkableAdapter, type WorkableAdapterConfig } from "./adapters/workable";
+import {
+  createSmartRecruitersAdapter,
+  type SmartRecruitersAdapterConfig,
+} from "./adapters/smartrecruiters";
 import { registerCompanyWatchlist } from "./company-watchlist";
 // #33 -- end
 import { createLayer2Adapters } from "./adapters/latam-feeds";
@@ -20,6 +25,9 @@ export {
   createGreenhouseAdapter,
   createLeverAdapter,
   createSuccessFactorsAdapter,
+  createAshbyAdapter,
+  createWorkableAdapter,
+  createSmartRecruitersAdapter,
 };
 export type {
   OpenJobsAdapterConfig,
@@ -28,6 +36,9 @@ export type {
   GreenhouseAdapterConfig,
   LeverAdapterConfig,
   SuccessFactorsAdapterConfig,
+  AshbyAdapterConfig,
+  WorkableAdapterConfig,
+  SmartRecruitersAdapterConfig,
 };
 
 export type CompanyRegistrationOptions =
@@ -36,7 +47,9 @@ export type CompanyRegistrationOptions =
   | ({ type: "greenhouse" } & GreenhouseAdapterConfig)
   | ({ type: "lever" } & LeverAdapterConfig)
   | ({ type: "successfactors" } & SuccessFactorsAdapterConfig)
-  | ({ type: "ashby" } & AshbyAdapterConfig); // #33
+  | ({ type: "ashby" } & AshbyAdapterConfig)
+  | ({ type: "workable" } & WorkableAdapterConfig)
+  | ({ type: "smartrecruiters" } & SmartRecruitersAdapterConfig);
 
 export interface AdapterFilterCriteria {
   sector?: string;
@@ -158,6 +171,14 @@ export class AdapterRegistry {
     return this.register(createSuccessFactorsAdapter(config));
   }
 
+  registerWorkable(config: WorkableAdapterConfig): this {
+    return this.register(createWorkableAdapter(config));
+  }
+
+  registerSmartRecruiters(config: SmartRecruitersAdapterConfig): this {
+    return this.register(createSmartRecruitersAdapter(config));
+  }
+
   registerCompany(options: CompanyRegistrationOptions): JobAdapter {
     let adapter: JobAdapter;
     switch (options.type) {
@@ -176,8 +197,14 @@ export class AdapterRegistry {
       case "successfactors":
         adapter = createSuccessFactorsAdapter(options);
         break;
-      case "ashby": // #33
+      case "ashby":
         adapter = createAshbyAdapter(options);
+        break;
+      case "workable":
+        adapter = createWorkableAdapter(options);
+        break;
+      case "smartrecruiters":
+        adapter = createSmartRecruitersAdapter(options);
         break;
       default: {
         const _exhaustiveCheck: never = options;

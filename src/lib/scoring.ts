@@ -1,6 +1,11 @@
 import type { ResumeProfile, JobPosting, MultidimensionalScoreBreakdown } from "@/lib/types";
 import { serializeStructuredResumeToMarkdown } from "@/lib/structured-resume";
-import { hasSkillToken, stripDiacritics } from "@/lib/skill-match";
+import {
+  createSkillMatcher,
+  hasSkillToken,
+  stripDiacritics,
+  type SkillTextMatcher,
+} from "@/lib/skill-match";
 import { extractYearsOfExperience } from "@/lib/sectors";
 
 export { hasSkillToken } from "@/lib/skill-match";
@@ -419,6 +424,34 @@ const MONTH_NAMES_ALT = Object.keys(MONTH_MAP)
   .join("|");
 
 const PRESENT_ALT = "present|presente|current|now|actual|actualidad|hoy|date|ongoing";
+const PRESENT_RE = new RegExp(`^(?:${PRESENT_ALT})$`, "i");
+
+const EXPLICIT_JUNIOR_OR_INTERN_PATTERNS = [
+  "intern",
+  "internship",
+  "trainee",
+  "becario",
+  "practicante",
+  "junior",
+  "jr",
+  "entry",
+  "associate",
+].map((key) => ({
+  level: SENIORITY_LEVELS[key],
+  label: key.charAt(0).toUpperCase() + key.slice(1),
+  regex: new RegExp(`(?<![a-z0-9])${key}(?![a-z0-9])`, "i"),
+}));
+
+const SORTED_SENIORITY_PATTERNS = Object.entries(SENIORITY_LEVELS)
+  .sort((a, b) => {
+    if (b[1] !== a[1]) return b[1] - a[1];
+    return b[0].length - a[0].length;
+  })
+  .map(([key, level]) => ({
+    level,
+    label: key.charAt(0).toUpperCase() + key.slice(1),
+    regex: new RegExp(`(?<![a-z0-9])${key}(?![a-z0-9])`, "i"),
+  }));
 
 const DATE_ENDPOINT = `(?:(?:${MONTH_NAMES_ALT})\\.?\\s+(?:19|20)\\d{2}|(?:0?[1-9]|1[0-2])\\/(?:19|20)\\d{2}|(?:19|20)\\d{2}-(?:0?[1-9]|1[0-2])|(?:19|20)\\d{2})`;
 const END_ENDPOINT = `(?:${DATE_ENDPOINT}|${PRESENT_ALT})`;
@@ -442,7 +475,7 @@ function parseDateEndpoint(
   refMonth: number
 ): number | null {
   const cleaned = stripDiacritics(token).trim().toLowerCase();
-  if (new RegExp(`^(?:${PRESENT_ALT})$`, "i").test(cleaned)) {
+  if (PRESENT_RE.test(cleaned)) {
     return refYear * 12 + (refMonth - 1);
   }
 
@@ -614,28 +647,18 @@ export function extractCandidateYearsOfExperience(
 
 export function extractSeniorityLevel(text: string): { level: number; label: string } {
   const folded = stripDiacritics(text || "").toLowerCase();
-  const sortedEntries = Object.entries(SENIORITY_LEVELS).sort((a, b) => {
-    if (b[1] !== a[1]) return b[1] - a[1];
-    return b[0].length - a[0].length;
-  });
 
   // Check explicit junior/intern modifiers first if combined with generic role words
   // (e.g., "Engineering Intern" -> Intern (1), "Junior BI Analyst" -> Junior (2))
-  const explicitJuniorOrIntern = ["intern", "internship", "trainee", "becario", "practicante", "junior", "jr", "entry", "associate"];
-  for (const key of explicitJuniorOrIntern) {
-    const regex = new RegExp(`(?<![a-z0-9])${key}(?![a-z0-9])`, "i");
-    if (regex.test(folded)) {
-      return {
-        level: SENIORITY_LEVELS[key],
-        label: key.charAt(0).toUpperCase() + key.slice(1),
-      };
+  for (const entry of EXPLICIT_JUNIOR_OR_INTERN_PATTERNS) {
+    if (entry.regex.test(folded)) {
+      return { level: entry.level, label: entry.label };
     }
   }
 
-  for (const [key, level] of sortedEntries) {
-    const regex = new RegExp(`(?<![a-z0-9])${key}(?![a-z0-9])`, "i");
-    if (regex.test(folded)) {
-      return { level, label: key.charAt(0).toUpperCase() + key.slice(1) };
+  for (const entry of SORTED_SENIORITY_PATTERNS) {
+    if (entry.regex.test(folded)) {
+      return { level: entry.level, label: entry.label };
     }
   }
 
@@ -749,14 +772,14 @@ export function evaluateCandidateJobEligibility(
 
 function candidateHasSkill(
   skill: string,
-  resumeContent: string,
+  resumeMatcher: SkillTextMatcher,
   parsedSkillsSet: Set<string>,
-  parsedSkillsList: string[]
+  parsedSkillsMatcher: SkillTextMatcher
 ): boolean {
   const lower = skill.trim().toLowerCase();
   if (parsedSkillsSet.has(lower)) return true;
-  if (parsedSkillsList.some((ps) => hasSkillToken(ps, skill))) return true;
-  return hasSkillToken(resumeContent, skill);
+  if (parsedSkillsMatcher.has(skill)) return true;
+  return resumeMatcher.has(skill);
 }
 
 /**
@@ -790,6 +813,11 @@ export function computeMultidimensionalMatchScore(
   const jobDesc = job.description || "";
   const jobFullText = `${jobTitle}\n${jobDesc}`;
 
+  // Pre-fold diacritics once per document for fast catalog/keyword scanning
+  const jobMatcher = createSkillMatcher(jobFullText);
+  const resumeMatcher = createSkillMatcher(resumeContent);
+  const parsedSkillsMatcher = createSkillMatcher(parsedSkillsList.join("\n"));
+
   // -------------------------------------------------------------------------
   // 1. TITLE & SENIORITY (25% weight)
   // -------------------------------------------------------------------------
@@ -810,8 +838,10 @@ export function computeMultidimensionalMatchScore(
     );
   const titleWords = Array.from(new Set(rawTitleWords));
 
-  const titleSearchCorpus = `${targetRole}\n${resumeContent.slice(0, 1200)}`;
-  const matchedTitleWords = titleWords.filter((w) => hasSkillToken(titleSearchCorpus, w));
+  const titleSearchMatcher = createSkillMatcher(
+    `${targetRole}\n${resumeContent.slice(0, 1200)}`
+  );
+  const matchedTitleWords = titleWords.filter((w) => titleSearchMatcher.has(w));
   const wordOverlapRatio =
     titleWords.length > 0 ? matchedTitleWords.length / titleWords.length : 0.7;
 
@@ -843,7 +873,7 @@ export function computeMultidimensionalMatchScore(
   }
 
   for (const catalogSkill of TECHNICAL_SKILLS_CATALOG) {
-    if (hasSkillToken(jobFullText, catalogSkill)) {
+    if (jobMatcher.has(catalogSkill)) {
       const key = catalogSkill.toLowerCase();
       if (!requiredSkillMap.has(key)) {
         requiredSkillMap.set(key, catalogSkill);
@@ -854,7 +884,7 @@ export function computeMultidimensionalMatchScore(
   const matchedSkills: string[] = [];
   const missingSkills: string[] = [];
   for (const displaySkill of requiredSkillMap.values()) {
-    if (candidateHasSkill(displaySkill, resumeContent, parsedSkillsSet, parsedSkillsList)) {
+    if (candidateHasSkill(displaySkill, resumeMatcher, parsedSkillsSet, parsedSkillsMatcher)) {
       matchedSkills.push(displaySkill);
     } else {
       missingSkills.push(displaySkill);
@@ -864,9 +894,9 @@ export function computeMultidimensionalMatchScore(
   const coveredStandards: string[] = [];
   let requestedStandardsCount = 0;
   for (const std of DOMAIN_STANDARDS) {
-    if (hasSkillToken(jobFullText, std)) {
+    if (jobMatcher.has(std)) {
       requestedStandardsCount += 1;
-      if (candidateHasSkill(std, resumeContent, parsedSkillsSet, parsedSkillsList)) {
+      if (candidateHasSkill(std, resumeMatcher, parsedSkillsSet, parsedSkillsMatcher)) {
         coveredStandards.push(std.toUpperCase());
       }
     }
@@ -916,14 +946,14 @@ export function computeMultidimensionalMatchScore(
   const structuredCertCorpus = structuredCertifications
     .map((c) => [c.name, c.issuer, c.credentialId].filter(Boolean).join(" "))
     .join("\n");
-  const certSearchCorpus = structuredCertCorpus
-    ? `${resumeContent}\n${structuredCertCorpus}`
-    : resumeContent;
+  const structuredCertMatcher = structuredCertCorpus
+    ? createSkillMatcher(structuredCertCorpus)
+    : null;
 
   const matchedCerts: string[] = [];
   const matchedCertKeys = new Set<string>();
   for (const cert of CERTIFICATIONS) {
-    if (hasSkillToken(certSearchCorpus, cert)) {
+    if (resumeMatcher.has(cert) || (structuredCertMatcher !== null && structuredCertMatcher.has(cert))) {
       const upper = cert.toUpperCase();
       if (!matchedCertKeys.has(upper)) {
         matchedCertKeys.add(upper);
@@ -952,10 +982,10 @@ export function computeMultidimensionalMatchScore(
   let hasAlignedDegreeField = false;
   let hasAnyDegreeFieldInResume = false;
   for (const field of DEGREE_FIELDS) {
-    const inResume = hasSkillToken(resumeContent, field);
+    const inResume = resumeMatcher.has(field);
     if (inResume) {
       hasAnyDegreeFieldInResume = true;
-      if (hasSkillToken(jobFullText, field)) {
+      if (jobMatcher.has(field)) {
         hasAlignedDegreeField = true;
       }
     }

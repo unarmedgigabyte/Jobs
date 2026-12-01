@@ -19,6 +19,7 @@ import {
   type StructuredResumeContent,
 } from "@/lib/structured-resume";
 import { FIELD, LABEL } from "@/lib/field-styles";
+import { SubmitButton } from "@/components/ui/SubmitButton";
 import { CTA_FULL } from "@/lib/cta-styles";
 
 const MAX_RESUME_FILE_BYTES = 10 * 1024 * 1024;
@@ -1177,9 +1178,13 @@ export function ResumeStepForm({
         )}
 
         <div className="pt-2">
-          <button type="submit" disabled={parsing} className={CTA_FULL}>
+          <SubmitButton
+            disabled={parsing}
+            pendingText="Saving & continuing…"
+            className={CTA_FULL}
+          >
             {parsing ? "Parsing resume…" : "Continue to Contact & Location"}
-          </button>
+          </SubmitButton>
         </div>
       </form>
     </OnboardingShell>
