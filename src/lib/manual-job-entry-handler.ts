@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedUser, type SessionAuthSupabaseClient } from "@/lib/api-auth";
 import type { TableInsert, TableRow } from "@/lib/db-types";
-import { normalizeToDbJobPosting } from "@/lib/discovery/normalize";
+import { normalizeToDbJobPosting, parsePostedDateToIso } from "@/lib/discovery/normalize";
 import { canonicalizeSourceUrl } from "@/lib/discovery/url";
 import { mapJobPostingRow } from "@/lib/public-jobs";
 import { createClient } from "@/lib/supabase/server";
@@ -95,12 +95,15 @@ export async function handlePostManualJobEntry(
   const description = readField(body, "description", MAX_DESCRIPTION_LENGTH);
   const location = readField(body, "location", MAX_LOCATION_LENGTH);
   const sector = readField(body, "sector", 50);
+  const postedAtRaw = readField(body, "postedAt", 64);
 
   if (!title) return json({ success: false, error: "Title is required" }, 400);
   if (!company) return json({ success: false, error: "Company is required" }, 400);
   if (!description) return json({ success: false, error: "Description is required" }, 400);
   if (location === null) return json({ success: false, error: "Location is invalid" }, 400);
   if (sector === null) return json({ success: false, error: "Sector is invalid" }, 400);
+  if (postedAtRaw === null) return json({ success: false, error: "Posted date is invalid" }, 400);
+  const postedAt = postedAtRaw ? parsePostedDateToIso(postedAtRaw) : null;
   if (!url || !isHttpUrl(url)) {
     return json({ success: false, error: "A valid http(s) job URL is required" }, 400);
   }
@@ -128,7 +131,7 @@ export async function handlePostManualJobEntry(
       location: location || null,
       url: sourceUrl,
       departments: [],
-      postedAt: null,
+      postedAt,
       content: description,
       source: "manual",
       sector: sector || undefined,
