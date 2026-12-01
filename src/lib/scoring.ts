@@ -464,7 +464,7 @@ const WORK_SECTION_HEADER_RE =
   /^(?:work\s+experience|professional\s+experience|experience|employment(?:\s+history)?|work\s+history|career\s+history|experiencia(?:\s+laboral|\s+profesional)?|historial\s+laboral)\b/i;
 
 const NON_WORK_SECTION_HEADER_RE =
-  /^(?:education|academic(?:\s+background)?|educacion|formacion(?:\s+academica)?|certifications?|certificaciones|licenses?|licencias|skills|technical\s+skills|habilidades|competencias|projects?|proyectos|awards?|honors?|publications?|languages?|idiomas|volunteer|voluntariado|references?|referencias|summary|profile|resumen|perfil|objective|about\s+me)\b/i;
+  /^(?:education|academic(?:\s+(?:background|projects?))?|educacion|formacion(?:\s+academica)?|certifications?|certificaciones|licenses?|licencias|skills|technical\s+(?:skills|projects?)|engineering\s+projects?|research\s+projects?|relevant\s+projects?|project\s+experience|habilidades|competencias|projects?|proyectos(?:\s+(?:academicos|tecnicos|destacados|personales))?|awards?|honors?|publications?|languages?|idiomas|volunteer|voluntariado|references?|referencias|summary|profile|resumen|perfil|objective|about\s+me)\b/i;
 
 const NON_WORK_LINE_RE =
   /\b(university|universidad|college|instituto|tecnol[oó]gico|unam|itam|ipn|b\.?s\.?c?|b\.?a\.?|bachelor|master|m\.?s\.?c?|mba|ph\.?d|licenciatura|graduated|graduation|diploma|gpa|coursework|iso\s+\d+|iatf\s+\d+|as910\d|iec\s+\d+|ieee\s+\d+|ansi\s+\d+)\b/i;
@@ -940,10 +940,42 @@ export function computeMultidimensionalMatchScore(
   // -------------------------------------------------------------------------
   // 4. EDUCATION & CERTIFICATIONS (15% weight)
   // -------------------------------------------------------------------------
+  const structuredCertifications = Array.isArray(profile.structuredContent?.certifications)
+    ? profile.structuredContent.certifications
+    : [];
+  const structuredCertCorpus = structuredCertifications
+    .map((c) => [c.name, c.issuer, c.credentialId].filter(Boolean).join(" "))
+    .join("\n");
+  const structuredCertMatcher = structuredCertCorpus
+    ? createSkillMatcher(structuredCertCorpus)
+    : null;
+
   const matchedCerts: string[] = [];
+  const matchedCertKeys = new Set<string>();
   for (const cert of CERTIFICATIONS) {
-    if (resumeMatcher.has(cert)) {
-      matchedCerts.push(cert.toUpperCase());
+    if (resumeMatcher.has(cert) || (structuredCertMatcher !== null && structuredCertMatcher.has(cert))) {
+      const upper = cert.toUpperCase();
+      if (!matchedCertKeys.has(upper)) {
+        matchedCertKeys.add(upper);
+        matchedCerts.push(upper);
+      }
+    }
+  }
+
+  // Credit structured Resume Profile certifications not already represented by a catalog match
+  for (const entry of structuredCertifications) {
+    const cleanName = entry.name?.trim();
+    if (!cleanName) continue;
+    const upperName = cleanName.toUpperCase();
+    const alreadyCovered = matchedCerts.some(
+      (existing) =>
+        existing === upperName ||
+        upperName.includes(existing) ||
+        existing.includes(upperName)
+    );
+    if (!alreadyCovered) {
+      matchedCertKeys.add(upperName);
+      matchedCerts.push(upperName);
     }
   }
 

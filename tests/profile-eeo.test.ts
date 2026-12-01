@@ -252,6 +252,7 @@ test("loadCandidateProfileAndEeo returns synced autofill career preview and upda
       phone_encrypted: null,
       address_encrypted: null,
       synced_resume_id: "res-active-1",
+      languages_json: [],
       synced_career_json: {
         headline: "Senior Data Analyst",
         summary: "Analytics engineer with 5 years SQL & dbt.",

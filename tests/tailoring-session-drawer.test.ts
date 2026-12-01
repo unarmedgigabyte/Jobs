@@ -703,6 +703,7 @@ test("Slice 4: planUseTailoredCv & commitUseTailoredCv handle <5 save, 5/5 overr
     employment_types: ["Full-time"],
     synced_resume_id: null,
     synced_career_json: null,
+    languages_json: [],
     created_at: "2026-11-20T00:00:00.000Z",
     updated_at: "2026-11-20T00:00:00.000Z",
   });

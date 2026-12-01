@@ -80,6 +80,55 @@ test("POST /api/cv/parse returns explicit HTTP errors for unsupported and corrup
     { supabase }
   );
   assert.equal(corruptPdfRes.status, 422);
+
+  const corruptDocxRes = await parseResumeUploadRequest(
+    makeUploadRequest(
+      new File([Buffer.from("not-a-docx-zip")], "corrupt.docx", {
+        type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      })
+    ),
+    { supabase }
+  );
+  assert.equal(corruptDocxRes.status, 422);
+  const corruptDocxBody = (await corruptDocxRes.json()) as { error?: string };
+  assert.match(corruptDocxBody.error ?? "", /docx|word/i);
+
+  const emptyPdfRes = await parseResumeUploadRequest(
+    makeUploadRequest(new File([], "empty.pdf", { type: "application/pdf" })),
+    { supabase }
+  );
+  assert.equal(emptyPdfRes.status, 400);
+  const emptyPdfBody = (await emptyPdfRes.json()) as { error?: string };
+  assert.match(emptyPdfBody.error ?? "", /empty/i);
+});
+
+test("next.config.mjs externalizes mammoth alongside pdf-parse on the server", async () => {
+  const configMod = (await import("../next.config.mjs")) as {
+    default: { serverExternalPackages?: string[] };
+  };
+  const externals = configMod.default.serverExternalPackages ?? [];
+  assert.ok(externals.includes("pdf-parse"), "Expected pdf-parse in serverExternalPackages");
+  assert.ok(externals.includes("mammoth"), "Expected mammoth in serverExternalPackages");
+});
+
+test("POST /api/cv/parse maps PDF parser initialization errors and encrypted PDFs to user-safe HTTP 422", async () => {
+  const store = createInMemorySupabaseStore();
+  const user = seedAuthUser(store, { email: "maria@example.com", createPublicUser: true });
+  const supabase = store.asUser(user.id);
+
+  // Minimal PDF header referencing an /Encrypt dictionary triggers pdfjs PasswordException / invalid encrypted PDF error
+  const encryptedLikePdf = Buffer.from(
+    "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [] /Count 0 >> endobj\n3 0 obj << /Filter /Standard /V 2 /R 3 /O (12345678901234567890123456789012) /U (12345678901234567890123456789012) /P -4 >> endobj\ntrailer << /Root 1 0 R /Encrypt 3 0 R >>\n%%EOF",
+    "utf-8"
+  );
+  const res = await parseResumeUploadRequest(
+    makeUploadRequest(new File([encryptedLikePdf], "locked.pdf", { type: "application/pdf" })),
+    { supabase }
+  );
+  assert.equal(res.status, 422);
+  const body = (await res.json()) as { error?: string };
+  assert.ok(body.error && body.error.length > 10);
+  assert.doesNotMatch(body.error, /TypeError|stack|undefined/i);
 });
 
 test("POST /api/cv/parse parses real PDF and DOCX fixtures and discards raw upload binaries", async () => {

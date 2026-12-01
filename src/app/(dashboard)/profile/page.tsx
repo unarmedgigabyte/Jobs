@@ -38,6 +38,7 @@ export default async function ProfilePage({
     applyCountries: ["MX"],
     hideRestrictedCitizenshipJobs: false,
     employmentTypes: [],
+    languageProficiencies: [],
     syncedResumeId: null,
     syncedCareer: null,
   };
