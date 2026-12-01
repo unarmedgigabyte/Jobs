@@ -488,3 +488,15 @@ export function filterAndScoreDashboardJobs(
 
   return results;
 }
+
+/**
+ * Prepends a newly saved Manual Job Entry to the dashboard feed (or replaces an
+ * existing posting with the same ID and moves it to the top) without mutating input.
+ */
+export function upsertJobPostingInFeed(
+  currentJobs: JobPosting[],
+  savedJob: JobPosting
+): JobPosting[] {
+  const remaining = currentJobs.filter((job) => job.id !== savedJob.id);
+  return [savedJob, ...remaining];
+}
