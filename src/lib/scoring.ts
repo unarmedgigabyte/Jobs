@@ -476,47 +476,6 @@ const CERTIFICATIONS = [
   "Lean Silver",
 ];
 
-const DEGREE_FIELDS = [
-  // Data, Analytics & Tech fields (English + Spanish)
-  "data science",
-  "ciencia de datos",
-  "analytics",
-  "analitica",
-  "statistics",
-  "estadistica",
-  "mathematics",
-  "applied mathematics",
-  "matematicas",
-  "actuarial",
-  "actuaria",
-  "computer science",
-  "ciencias de la computacion",
-  "software engineering",
-  "ingenieria de software",
-  "information systems",
-  "sistemas computacionales",
-  "computer engineering",
-  "economics",
-  "economia",
-  "finance",
-  "finanzas",
-  "business intelligence",
-  "physics",
-  "fisica",
-
-  // Engineering & Dormant Sector fields
-  "aerospace",
-  "aeronautical",
-  "mechanical",
-  "mechatronics",
-  "industrial",
-  "manufacturing",
-  "electrical",
-  "electronics",
-  "materials",
-  "metallurgical",
-];
-
 const DEGREE_LEVEL_PATTERNS = [
   /\b(b\.?s\.?c?|b\.?a\.?|b\.?eng\.?|bachelor'?s?|licenciatura|ingenier[ií]a)\b/i,
   /\b(m\.?s\.?c?|m\.?a\.?|mba|master'?s?|maestr[ií]a)\b/i,
@@ -1151,16 +1110,7 @@ export function computeMultidimensionalMatchScore(
       hasAnyDegreeFieldInResume = true;
       if (group.some((field) => jobMatcher.has(field))) {
         hasAlignedDegreeField = true;
-      }
-    }
-  }
-  if (!hasAnyDegreeFieldInResume) {
-    for (const field of DEGREE_FIELDS) {
-      if (resumeMatcher.has(field)) {
-        hasAnyDegreeFieldInResume = true;
-        if (jobMatcher.has(field)) {
-          hasAlignedDegreeField = true;
-        }
+        break;
       }
     }
   }
