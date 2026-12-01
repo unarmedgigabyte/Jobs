@@ -59,6 +59,7 @@ export interface SyncedCareerSummary {
   experienceCount: number;
   educationCount: number;
   projectsCount: number;
+  certificationsCount: number;
 }
 
 export function summarizeSyncedCareer(
@@ -71,6 +72,7 @@ export function summarizeSyncedCareer(
       experienceCount: 0,
       educationCount: 0,
       projectsCount: 0,
+      certificationsCount: 0,
     };
   }
 
@@ -78,13 +80,15 @@ export function summarizeSyncedCareer(
   const experienceCount = syncedCareer.experience.length;
   const educationCount = syncedCareer.education.length;
   const projectsCount = syncedCareer.projects.length;
+  const certificationsCount = syncedCareer.certifications?.length ?? 0;
   const hasContent =
     Boolean(syncedCareer.headline.trim()) ||
     Boolean(syncedCareer.summary.trim()) ||
     skillsCount > 0 ||
     experienceCount > 0 ||
     educationCount > 0 ||
-    projectsCount > 0;
+    projectsCount > 0 ||
+    certificationsCount > 0;
 
   return {
     hasContent,
@@ -92,5 +96,6 @@ export function summarizeSyncedCareer(
     experienceCount,
     educationCount,
     projectsCount,
+    certificationsCount,
   };
 }

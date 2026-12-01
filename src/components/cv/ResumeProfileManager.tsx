@@ -8,6 +8,7 @@ import type {
   ResumeProfile,
   StructuredResumeContent,
 } from "@/lib/types";
+import type { LanguageProficiencyEntry } from "@/lib/structured-resume";
 import {
   MAX_RESUME_PROFILES,
   ResumeProfileApiError,
@@ -34,6 +35,7 @@ export interface ResumeProfileManagerProps {
   diffEntries?: CvDiffEntry[];
   jobTitle?: string;
   targetJob?: JobPosting;
+  candidateLanguages?: readonly LanguageProficiencyEntry[];
 }
 
 type WorkspaceView = "table" | "editor" | "tailor";
@@ -56,6 +58,7 @@ export function ResumeProfileManager({
   diffEntries = [],
   jobTitle,
   targetJob,
+  candidateLanguages,
 }: ResumeProfileManagerProps) {
   const [profiles, setProfiles] = useState<CloudResumeProfile[]>(initialProfiles ?? []);
   const [activeProfileId, setActiveProfileId] = useState<string | null>(
@@ -349,7 +352,7 @@ export function ResumeProfileManager({
   };
 
   const handleExportPdf = (profile: CloudResumeProfile) => {
-    const { doc, fileName } = buildCvPdfExport(profile);
+    const { doc, fileName } = buildCvPdfExport(profile, { candidateLanguages });
     doc.save(fileName);
   };
 
@@ -628,6 +631,7 @@ export function ResumeProfileManager({
           isMutating={isMutating}
           isSyncingProfile={syncingProfileId === selectedProfile.id}
           diffEntries={diffEntries}
+          candidateLanguages={candidateLanguages}
           onBack={() => void handleBackToTable()}
           onTitleChange={handleTitleChange}
           onTargetRoleChange={handleTargetRoleChange}

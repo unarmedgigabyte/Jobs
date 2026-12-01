@@ -63,6 +63,9 @@ export function SyncedAutofillPreviewCard({
                     `${summary.experienceCount} ${summary.experienceCount === 1 ? "role" : "roles"}`,
                     `${summary.educationCount} education`,
                     summary.projectsCount > 0 ? `${summary.projectsCount} projects` : null,
+                    summary.certificationsCount > 0
+                      ? `${summary.certificationsCount} ${summary.certificationsCount === 1 ? "certification" : "certifications"}`
+                      : null,
                     syncedDateLabel ? `Synced ${syncedDateLabel}` : null,
                   ]
                     .filter(Boolean)
@@ -276,6 +279,41 @@ export function SyncedAutofillPreviewCard({
                               ))}
                             </ul>
                           )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Certifications */}
+              {(syncedCareer.certifications?.length ?? 0) > 0 && (
+                <div>
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-slate">
+                    Certifications
+                  </h3>
+                  <div className="mt-2.5 grid gap-3 sm:grid-cols-2">
+                    {(syncedCareer.certifications ?? []).map((entry, idx) => {
+                      const dates = [entry.issueDate, entry.expirationDate]
+                        .filter(Boolean)
+                        .join(" – ");
+                      return (
+                        <div
+                          key={entry.id || `sync-cert-${idx}`}
+                          className="rounded-2xl border border-line bg-surface-raised/40 p-4"
+                        >
+                          <div className="text-sm font-semibold text-ink">
+                            {entry.name}
+                          </div>
+                          {entry.issuer && (
+                            <div className="mt-0.5 text-xs text-slate">{entry.issuer}</div>
+                          )}
+                          <div className="mt-1 flex flex-wrap gap-2 text-xs text-slate">
+                            {dates && <span>{dates}</span>}
+                            {entry.credentialId && (
+                              <span>· ID: {entry.credentialId}</span>
+                            )}
+                          </div>
                         </div>
                       );
                     })}

@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import type { ResumeProfile } from "@/lib/types";
+import type { LanguageProficiencyEntry } from "@/lib/structured-resume";
 import { buildCvPdfExport } from "@/lib/cv-workspace";
 import { formatPdfFilename } from "@/lib/pdf/vector-pdf";
 
@@ -10,6 +11,7 @@ export interface PdfExportBarProps {
   company?: string;
   jobTitle?: string;
   compact?: boolean;
+  candidateLanguages?: readonly LanguageProficiencyEntry[];
 }
 
 export function PdfExportBar({
@@ -17,6 +19,7 @@ export function PdfExportBar({
   company,
   jobTitle,
   compact = false,
+  candidateLanguages,
 }: PdfExportBarProps) {
   const [template, setTemplate] = useState<
     "name-company-role" | "name-role" | "name-resume" | "custom"
@@ -39,6 +42,7 @@ export function PdfExportBar({
       jobTitle: resolvedRole,
       templateFormat: template,
       fileName: filename,
+      candidateLanguages,
     });
     doc.save(fileName);
   }

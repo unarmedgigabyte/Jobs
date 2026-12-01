@@ -5,6 +5,7 @@ import {
   createEmptyStructuredResume,
   normalizeStructuredResume,
   parseResumeTextToStructured,
+  projectLanguagesForResume,
   serializeStructuredResumeToMarkdown,
   type LanguageProficiencyEntry,
   type StructuredEducationEntry,
@@ -227,6 +228,11 @@ export function buildStructuredResumeFromDraft(
     ? normalizeStructuredResume(draft.structuredResume)
     : null;
 
+  const projectedLanguages =
+    draft.languageProficiencies && draft.languageProficiencies.length > 0
+      ? projectLanguagesForResume(draft.languageProficiencies)
+      : undefined;
+
   if (baseStructured) {
     const mergedContact = {
       fullName: draft.fullName?.trim() || baseStructured.contact.fullName || "Candidate",
@@ -241,6 +247,12 @@ export function buildStructuredResumeFromDraft(
         : {}),
     };
 
+    const resolvedLanguages =
+      projectedLanguages ??
+      (baseStructured.languages && baseStructured.languages.length > 0
+        ? baseStructured.languages
+        : undefined);
+
     return {
       ...baseStructured,
       contact: mergedContact,
@@ -249,12 +261,16 @@ export function buildStructuredResumeFromDraft(
         draft.skills && draft.skills.length > 0
           ? draft.skills.map((s) => s.trim()).filter(Boolean)
           : baseStructured.skills,
+      ...(resolvedLanguages ? { languages: resolvedLanguages } : {}),
     };
   }
 
   const legacyMarkdown = buildLegacyResumeMarkdownFromDraft(draft);
   const parsed = parseResumeTextToStructured(legacyMarkdown);
   const skills = (draft.skills ?? []).map((s) => s.trim()).filter(Boolean);
+  const resolvedLanguages =
+    projectedLanguages ??
+    (parsed.languages && parsed.languages.length > 0 ? parsed.languages : undefined);
 
   return createEmptyStructuredResume({
     contact: {
@@ -269,11 +285,15 @@ export function buildStructuredResumeFromDraft(
     experience: parsed.experience,
     education: parsed.education,
     projects: parsed.projects,
+    ...(parsed.certifications && parsed.certifications.length > 0
+      ? { certifications: parsed.certifications }
+      : {}),
+    ...(resolvedLanguages ? { languages: resolvedLanguages } : {}),
   });
 }
 
 export function buildResumeMarkdownFromDraft(draft: OnboardingDraft): string {
-  if (draft.structuredResume) {
+  if (draft.structuredResume || (draft.languageProficiencies?.length ?? 0) > 0) {
     return serializeStructuredResumeToMarkdown(buildStructuredResumeFromDraft(draft));
   }
   return buildLegacyResumeMarkdownFromDraft(draft);

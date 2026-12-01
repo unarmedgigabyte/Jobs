@@ -2,7 +2,11 @@
 
 import { useMemo } from "react";
 import type { CloudResumeProfile, CvDiffEntry, StructuredResumeContent } from "@/lib/types";
-import { resolveStructuredResumeContent } from "@/lib/structured-resume";
+import {
+  projectLanguagesForResume,
+  resolveStructuredResumeContent,
+  type LanguageProficiencyEntry,
+} from "@/lib/structured-resume";
 import {
   buildCvPdfExport,
   syncPaperToStructured,
@@ -19,6 +23,7 @@ export interface CvSplitEditorProps {
   isMutating: boolean;
   isSyncingProfile: boolean;
   diffEntries?: CvDiffEntry[];
+  candidateLanguages?: readonly LanguageProficiencyEntry[];
   onBack: () => void;
   onTitleChange: (name: string) => void;
   onTargetRoleChange: (targetRole: string) => void;
@@ -39,6 +44,7 @@ export function CvSplitEditor({
   isMutating,
   isSyncingProfile,
   diffEntries = [],
+  candidateLanguages,
   onBack,
   onTitleChange,
   onTargetRoleChange,
@@ -58,6 +64,14 @@ export function CvSplitEditor({
     [profile.content, profile.structuredContent, profile.parsedSkills]
   );
 
+  const projectedLanguages = useMemo(
+    () =>
+      candidateLanguages && candidateLanguages.length > 0
+        ? projectLanguagesForResume(candidateLanguages)
+        : projectLanguagesForResume(structuredContent.languages ?? []),
+    [candidateLanguages, structuredContent.languages]
+  );
+
   const handleStructuredChange = (nextStructured: StructuredResumeContent) => {
     const nextMarkdown = syncStructuredToPaper(nextStructured);
     onDocumentChange({
@@ -75,10 +89,13 @@ export function CvSplitEditor({
   };
 
   const handleQuickDownloadPdf = () => {
-    const { doc, fileName } = buildCvPdfExport({
-      ...profile,
-      structuredContent,
-    });
+    const { doc, fileName } = buildCvPdfExport(
+      {
+        ...profile,
+        structuredContent,
+      },
+      { candidateLanguages }
+    );
     doc.save(fileName);
   };
 
@@ -182,7 +199,7 @@ export function CvSplitEditor({
       </div>
 
       {/* Split-Screen Editor & Live Paper Preview */}
-      <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(0,0.95fr)_minmax(0,1.05fr)]">
+      <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(0,0.88fr)_minmax(0,1.12fr)]">
         {/* Left Pane: Structured Section Cards */}
         <div className="no-print space-y-4">
           <div className="rounded-2xl border border-line bg-white p-5 shadow-sm">
@@ -231,12 +248,13 @@ export function CvSplitEditor({
           <StructuredResumeForm
             value={structuredContent}
             onChange={handleStructuredChange}
+            candidateLanguages={candidateLanguages}
           />
         </div>
 
-        {/* Right Pane: Editable Title Header, PDF Export & Live Click-to-Edit Paper Preview */}
-        <div className="space-y-4 xl:sticky xl:top-6">
-          <div className="no-print space-y-3 rounded-2xl border border-line bg-white p-4 shadow-sm">
+        {/* Right Pane: Viewport-Bounded Sticky Container with Independent Vertical Scroller */}
+        <div className="flex flex-col gap-3 xl:sticky xl:top-6 xl:max-h-[calc(100vh-3rem)]">
+          <div className="no-print shrink-0 space-y-3 rounded-2xl border border-line bg-white p-4 shadow-sm">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0 flex-1">
                 <input
@@ -255,14 +273,19 @@ export function CvSplitEditor({
             <PdfExportBar
               profile={{ ...profile, structuredContent }}
               jobTitle={profile.targetRole}
+              candidateLanguages={candidateLanguages}
               compact
             />
           </div>
 
-          <div className="print-only-container overflow-hidden rounded-2xl border border-line bg-surface-raised/60 p-4 sm:p-6">
+          <div
+            data-testid="cv-preview-scroll-container"
+            className="print-only-container min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-2xl border border-line bg-surface-raised/60 p-4 sm:p-6"
+          >
             <PaperResumeCanvas
               content={profile.content}
               diffEntries={diffEntries}
+              projectedLanguages={projectedLanguages}
               onChange={handlePaperChange}
             />
           </div>
