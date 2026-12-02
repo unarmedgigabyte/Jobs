@@ -11,7 +11,10 @@ import {
 } from "react";
 import Link from "next/link";
 import { AnimatePresence, motion } from "framer-motion";
-import type { CareerMemoryRecord } from "@/lib/career-memory-types";
+import {
+  mergeCareerMemories,
+  type CareerMemoryRecord,
+} from "@/lib/career-memory-types";
 import type {
   CloudResumeProfile,
   JobPosting,
@@ -75,11 +78,7 @@ export interface TailoringSessionDrawerProps {
   candidateLanguages?: readonly LanguageProficiencyEntry[];
   onClose: () => void;
   onProfilesUpdated?: (payload: ResumeProfilesPayload) => void;
-  /** Integration seam for #61 (Contextual Career Interview launch inside Tailoring Session). */
-  onLaunchCareerInterview?: (context: {
-    job: JobPosting;
-    weakBulletPaths: string[];
-  }) => void;
+  onCareerMemoriesUpdated?: (memories: CareerMemoryRecord[]) => void;
 }
 
 const QUICK_TWEAK_PROMPTS = [
@@ -366,7 +365,7 @@ export function TailoringSessionDrawer({
   candidateLanguages,
   onClose,
   onProfilesUpdated,
-  onLaunchCareerInterview,
+  onCareerMemoriesUpdated,
 }: TailoringSessionDrawerProps) {
   const {
     status: byokStatus,
@@ -426,6 +425,22 @@ export function TailoringSessionDrawer({
   const [showByokCtaInError, setShowByokCtaInError] = useState(false);
   const [isByokModalOpen, setIsByokModalOpen] = useState(false);
   const [isCareerInterviewOpen, setIsCareerInterviewOpen] = useState(false);
+  const [liveCareerMemories, setLiveCareerMemories] =
+    useState<CareerMemoryRecord[]>(careerMemories);
+
+  useEffect(() => {
+    setLiveCareerMemories(careerMemories);
+  }, [careerMemories]);
+
+  const handleInterviewMemoriesChanged = useCallback(
+    (changedMemories: CareerMemoryRecord[]) => {
+      if (changedMemories.length === 0) return;
+      const next = mergeCareerMemories(liveCareerMemories, changedMemories);
+      setLiveCareerMemories(next);
+      onCareerMemoriesUpdated?.(next);
+    },
+    [liveCareerMemories, onCareerMemoriesUpdated]
+  );
 
   // 5-CV Override Picker & apply success banner
   const [showOverridePicker, setShowOverridePicker] = useState(false);
@@ -591,15 +606,15 @@ export function TailoringSessionDrawer({
   }, [beforeDiagnostics]);
 
   const careerMemoryCoveredSet = useMemo(() => {
-    if (!beforeDiagnostics || careerMemories.length === 0) {
+    if (!beforeDiagnostics || liveCareerMemories.length === 0) {
       return new Set<string>();
     }
     const { coveredSkills } = findCareerMemoryCoveredKeywords(
       beforeDiagnostics.checklist.missingKeywords,
-      careerMemories
+      liveCareerMemories
     );
     return new Set(coveredSkills.map((s) => s.toLowerCase()));
-  }, [beforeDiagnostics, careerMemories]);
+  }, [beforeDiagnostics, liveCareerMemories]);
 
   // Debounced After snapshot (Generated stage — immediate on AI turn, debounced on manual typing)
   const afterDiagnostics = useMemo(() => {
@@ -1215,7 +1230,7 @@ export function TailoringSessionDrawer({
                               Verified Career Memory
                             </span>
                             <span className="mt-0.5 block font-display text-base font-bold text-ink tabular-nums">
-                              {careerMemories.filter((m) => m.status === "verified").length} ready
+                              {liveCareerMemories.filter((m) => m.status === "verified").length} ready
                             </span>
                             <span className="text-[11px] text-slate">
                               {careerMemoryCoveredSet.size > 0
@@ -1244,17 +1259,7 @@ export function TailoringSessionDrawer({
                             </span>
                             <button
                               type="button"
-                              onClick={() => {
-                                if (onLaunchCareerInterview) {
-                                  onLaunchCareerInterview({
-                                    job,
-                                    weakBulletPaths:
-                                      beforeDiagnostics.writingReport.interviewCandidatePaths,
-                                  });
-                                } else {
-                                  setIsCareerInterviewOpen(true);
-                                }
-                              }}
+                              onClick={() => setIsCareerInterviewOpen(true)}
                               className="shrink-0 rounded-full bg-white px-3 py-1 text-[11px] font-semibold text-sky-deep shadow-2xs ring-1 ring-sky-deep/25 transition-colors hover:bg-sky-deep hover:text-white"
                             >
                               Deepen with Career Interview →
@@ -2101,6 +2106,7 @@ export function TailoringSessionDrawer({
         <CareerInterviewModal
           open={true}
           onClose={() => setIsCareerInterviewOpen(false)}
+          onMemoriesChanged={handleInterviewMemoriesChanged}
           jobContext={{
             jobPostingId: job.id,
             jobTitle: job.title,

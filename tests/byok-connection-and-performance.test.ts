@@ -217,7 +217,7 @@ test("Slice 2: POST /api/byok/test enforces auth, validates provider/model, and 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           provider: "anthropic",
-          model: "claude-nonexistent-999",
+          model: "gpt-6.2-sol",
           apiKey: candidateKey,
         }),
       }),

@@ -1,19 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { EncryptionConfigError } from "@/lib/encryption";
 import {
-  ALLOWED_LLM_MODELS,
-  ALLOWED_LLM_PROVIDERS,
-  isAllowedModel,
-  isAllowedProvider,
   type LLMCompletionResponse,
   type LLMMessage,
   type LLMProvider,
 } from "@/lib/llm/types";
 import {
   ByokAuthError,
+  ByokNotConfiguredError,
   ByokPersistenceError,
-  loadDecryptedByokCredentialsForUser,
+  ByokValidationError,
   requireByokUser,
+  resolveAuthorizedByokProvider,
   resolveByokSupabase,
   type ByokSupabaseClient,
 } from "@/lib/llm/byok-service";
@@ -124,53 +122,25 @@ export async function handleGenerateLlm(
     );
   }
 
-  // Validate explicit provider early if caller provided one (never accept "manual" or unknown providers)
-  const requestedProviderRaw = body.provider;
-  if (
-    requestedProviderRaw !== undefined &&
-    requestedProviderRaw !== null &&
-    requestedProviderRaw !== "" &&
-    !isAllowedProvider(requestedProviderRaw)
-  ) {
-    return NextResponse.json(
-      {
-        error: `Unsupported LLM provider. Allowed providers: ${ALLOWED_LLM_PROVIDERS.join(", ")}.`,
-      },
-      { status: 400 }
-    );
-  }
-
-  const requestedProvider: LLMProvider | undefined = isAllowedProvider(
-    requestedProviderRaw
-  )
-    ? requestedProviderRaw
-    : undefined;
-
-  const requestedModelRaw = body.model;
-  if (
-    requestedProvider &&
-    requestedModelRaw !== undefined &&
-    requestedModelRaw !== null &&
-    requestedModelRaw !== "" &&
-    !isAllowedModel(requestedProvider, requestedModelRaw)
-  ) {
-    return NextResponse.json(
-      {
-        error: `Model is not in the allowlist for ${requestedProvider}. Allowed models: ${ALLOWED_LLM_MODELS[requestedProvider].join(", ")}.`,
-      },
-      { status: 400 }
-    );
-  }
-
-  // Strictly decrypt the user's server-stored BYOK Key — NEVER trust plaintext apiKey from request body
-  let stored;
+  let resolvedByok;
   try {
-    stored = await loadDecryptedByokCredentialsForUser(supabase, user.id);
+    resolvedByok = await resolveAuthorizedByokProvider({
+      supabase,
+      userId: user.id,
+      requestedProvider: body.provider,
+      requestedModel: body.model,
+    });
   } catch (error) {
-    if (error instanceof EncryptionConfigError) {
-      return NextResponse.json({ error: error.message }, { status: 500 });
+    if (error instanceof ByokValidationError) {
+      return NextResponse.json({ error: error.message }, { status: 400 });
     }
-    if (error instanceof ByokPersistenceError) {
+    if (error instanceof ByokNotConfiguredError) {
+      return NextResponse.json({ error: error.message }, { status: 422 });
+    }
+    if (
+      error instanceof EncryptionConfigError ||
+      error instanceof ByokPersistenceError
+    ) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
     return NextResponse.json(
@@ -179,43 +149,7 @@ export async function handleGenerateLlm(
     );
   }
 
-  if (!stored) {
-    return NextResponse.json(
-      {
-        error:
-          "No BYOK Key configured on your account. Click Connect to your LLM inside Customize Resume to save an encrypted Anthropic, OpenAI, or Google Gemini API key.",
-      },
-      { status: 422 }
-    );
-  }
-
-  const provider: LLMProvider = requestedProvider ?? stored.activeProvider;
-  const providerCreds = stored.providers[provider];
-
-  if (!providerCreds?.apiKey) {
-    return NextResponse.json(
-      {
-        error: `No BYOK Key configured for ${provider}. Click Connect to your LLM inside Customize Resume to save your encrypted ${provider} API key.`,
-      },
-      { status: 422 }
-    );
-  }
-
-  const model =
-    requestedModelRaw !== undefined &&
-    requestedModelRaw !== null &&
-    requestedModelRaw !== ""
-      ? requestedModelRaw
-      : providerCreds.model;
-
-  if (!isAllowedModel(provider, model)) {
-    return NextResponse.json(
-      {
-        error: `Model is not in the allowlist for ${provider}. Allowed models: ${ALLOWED_LLM_MODELS[provider].join(", ")}.`,
-      },
-      { status: 400 }
-    );
-  }
+  const { provider, model, apiKey } = resolvedByok;
 
   const rawMessages = Array.isArray(body.messages) ? body.messages : [];
   const messages: LLMMessage[] = rawMessages
@@ -257,7 +191,7 @@ export async function handleGenerateLlm(
 
     const result = await invokeProviderCompletion({
       provider,
-      apiKey: providerCreds.apiKey,
+      apiKey,
       model,
       messages: payloadMessages,
       systemPrompt,

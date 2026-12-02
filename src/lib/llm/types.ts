@@ -207,6 +207,71 @@ export const ALLOWED_LLM_MODELS: Record<LLMProvider, readonly string[]> = {
   gemini: SUPPORTED_MODELS.gemini.map((m) => m.id),
 };
 
+/**
+ * Explicit mapping for retired/EOL model IDs so saved legacy accounts migrate
+ * cleanly to current 2026 recommended defaults without hitting upstream 404s.
+ */
+export const LEGACY_MODEL_MIGRATIONS: Record<
+  LLMProvider,
+  Readonly<Record<string, string>>
+> = {
+  anthropic: {
+    "claude-sonnet-4-5-20250929": "claude-sonnet-5-5",
+    "claude-sonnet-4-20250514": "claude-sonnet-5-5",
+    "claude-opus-4-20250514": "claude-opus-5-5",
+    "claude-3-7-sonnet-20250219": "claude-sonnet-5-5",
+    "claude-3-5-sonnet-20241022": "claude-sonnet-5-5",
+    "claude-3-5-haiku-20241022": "claude-haiku-5-5",
+    "claude-3-opus-20240229": "claude-opus-5-5",
+  },
+  openai: {
+    "gpt-5": "gpt-6.2-sol",
+    "gpt-5-mini": "gpt-6.2-sol",
+    "gpt-5-nano": "gpt-6.2-sol",
+    "gpt-4.1": "gpt-6.2-sol",
+    "gpt-4.1-mini": "gpt-6.2-sol",
+    "gpt-4.1-nano": "gpt-6.2-sol",
+    "gpt-4o": "gpt-6.2-sol",
+    "gpt-4o-mini": "gpt-6.2-sol",
+    "gpt-4-turbo": "gpt-6.2-sol",
+    "gpt-4": "gpt-6.2-sol",
+    "gpt-3.5-turbo": "gpt-6.2-sol",
+  },
+  gemini: {
+    "gemini-2.5-pro": "gemini-4-hydrogen",
+    "gemini-2.5-flash": "gemini-4-hydrogen",
+    "gemini-2.5-flash-lite": "gemini-4-hydrogen",
+    "gemini-2.0-flash": "gemini-4-hydrogen",
+    "gemini-2.0-flash-lite": "gemini-4-hydrogen",
+    "gemini-1.5-pro": "gemini-4-hydrogen",
+    "gemini-1.5-flash": "gemini-4-hydrogen",
+  },
+};
+
+const RETIRED_MODEL_PATTERNS: Record<LLMProvider, RegExp> = {
+  anthropic: /^claude-(?:2|3|instant|(?:sonnet|opus|haiku)-4)(?:$|[.-])/,
+  openai: /^gpt-(?:3\.5|4|5)(?:$|[.-]|o)/,
+  gemini: /^gemini-(?:1\.|2\.|pro(?:$|[-]))/,
+};
+
+const LIVE_CHAT_MODEL_PATTERNS: Record<LLMProvider, RegExp> = {
+  anthropic: /^claude-[a-z0-9][a-z0-9._-]{1,63}$/,
+  openai: /^(?:gpt-|o[1-9]|chatgpt-)[a-z0-9._-]{1,63}$/,
+  gemini: /^gemini-[a-z0-9][a-z0-9._-]{1,63}$/,
+};
+
+const EXCLUDED_NON_CHAT_PATTERNS: Partial<Record<LLMProvider, RegExp>> = {
+  openai: /(?:audio|realtime|image|tts|whisper|embedding|moderation|transcribe|search)/,
+  gemini: /(?:embedding|imagen|veo|aqa|tts|audio)/,
+};
+
+function isLegacyOrRetiredModel(provider: LLMProvider, model: string): boolean {
+  return (
+    Object.prototype.hasOwnProperty.call(LEGACY_MODEL_MIGRATIONS[provider], model) ||
+    RETIRED_MODEL_PATTERNS[provider].test(model)
+  );
+}
+
 export function isAllowedProvider(value: unknown): value is LLMProvider {
   return (
     typeof value === "string" &&
@@ -214,8 +279,21 @@ export function isAllowedProvider(value: unknown): value is LLMProvider {
   );
 }
 
+/**
+ * Provider-scoped allowlist gate accepting:
+ * 1. Curated 2026 models in `ALLOWED_LLM_MODELS[provider]`, OR
+ * 2. Valid live-discovered chat model IDs strictly matching that provider's
+ *    canonical safe chat-model pattern (excluding non-chat, cross-provider,
+ *    retired/EOL, and path-unsafe IDs).
+ */
 export function isAllowedModel(provider: LLMProvider, model: unknown): model is string {
-  return typeof model === "string" && ALLOWED_LLM_MODELS[provider].includes(model);
+  if (typeof model !== "string") return false;
+  if (ALLOWED_LLM_MODELS[provider].includes(model)) return true;
+  if (isLegacyOrRetiredModel(provider, model)) return false;
+  if (!LIVE_CHAT_MODEL_PATTERNS[provider].test(model)) return false;
+  const excluded = EXCLUDED_NON_CHAT_PATTERNS[provider];
+  if (excluded && excluded.test(model)) return false;
+  return true;
 }
 
 export function getDefaultModelForProvider(provider: LLMProvider): string {
@@ -225,9 +303,9 @@ export function getDefaultModelForProvider(provider: LLMProvider): string {
 
 /**
  * Resolves any saved model ID for a provider to a valid current-generation model.
- * Any retired/legacy model ID (e.g. `claude-sonnet-4-5-20250929`, `gpt-4.1`,
- * `gpt-4o`, `gemini-2.5-flash`) is migrated cleanly to the provider's current
- * recommended default so existing accounts never hit upstream 404 errors.
+ * Known retired/EOL model IDs (`LEGACY_MODEL_MIGRATIONS`) migrate cleanly to
+ * current defaults, valid live-discovered allowlisted IDs are preserved verbatim,
+ * and invalid/disallowed IDs fall back to the provider's recommended default.
  */
 export function resolveCurrentModelId(
   provider: LLMProvider,
@@ -235,6 +313,10 @@ export function resolveCurrentModelId(
 ): string {
   if (typeof savedModel === "string") {
     const trimmed = savedModel.trim();
+    const migrated = LEGACY_MODEL_MIGRATIONS[provider][trimmed];
+    if (migrated) {
+      return migrated;
+    }
     if (isAllowedModel(provider, trimmed)) {
       return trimmed;
     }

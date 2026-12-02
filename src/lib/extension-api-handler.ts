@@ -26,8 +26,10 @@ import {
   type ExtensionAuthSupabaseClient,
 } from "@/lib/extension-auth";
 import {
+  ByokNotConfiguredError,
   ByokPersistenceError,
-  loadDecryptedByokCredentialsForUser,
+  ByokValidationError,
+  resolveAuthorizedByokProvider,
   type ByokSupabaseClient,
 } from "@/lib/llm/byok-service";
 import {
@@ -35,13 +37,6 @@ import {
   isTimeoutError,
   LLM_REQUEST_TIMEOUT_MS,
 } from "@/lib/llm/generate-handler";
-import {
-  ALLOWED_LLM_MODELS,
-  ALLOWED_LLM_PROVIDERS,
-  isAllowedModel,
-  isAllowedProvider,
-  type LLMProvider,
-} from "@/lib/llm/types";
 import {
   formatPdfFilename,
   generateStructuredAtsVectorPdf,
@@ -945,37 +940,29 @@ export async function handlePostExtensionDraftAnswer(
       ? Math.min(1000, Math.round(body.wordLimit))
       : undefined;
 
-  // Validate optional provider/model override against allowlists
-  const requestedProviderRaw = body.provider;
-  if (
-    requestedProviderRaw !== undefined &&
-    requestedProviderRaw !== null &&
-    requestedProviderRaw !== "" &&
-    !isAllowedProvider(requestedProviderRaw)
-  ) {
-    return extensionJson(
-      request,
-      {
-        error: `Unsupported LLM provider. Allowed providers: ${ALLOWED_LLM_PROVIDERS.join(", ")}.`,
-      },
-      400
-    );
-  }
-  const requestedProvider: LLMProvider | undefined = isAllowedProvider(
-    requestedProviderRaw
-  )
-    ? requestedProviderRaw
-    : undefined;
-
-  // Strictly decrypt server-stored BYOK Key — NEVER trust plaintext apiKey from request body
-  let storedByok;
+  // Validate optional provider/model override & decrypt server-stored BYOK Key
+  let resolvedByok;
   try {
-    storedByok = await loadDecryptedByokCredentialsForUser(
-      supabase as unknown as ByokSupabaseClient,
-      auth.userId
-    );
+    resolvedByok = await resolveAuthorizedByokProvider({
+      supabase: supabase as unknown as ByokSupabaseClient,
+      userId: auth.userId,
+      requestedProvider: body.provider,
+      requestedModel: body.model,
+      missingAccountMessage:
+        "No BYOK Key configured on your FlowFRU account. Configure an encrypted Anthropic, OpenAI, or Google Gemini BYOK Key in FlowFRU first.",
+      missingProviderMessage: (p) => `No BYOK Key configured for ${p}.`,
+    });
   } catch (err) {
-    if (err instanceof EncryptionConfigError || err instanceof ByokPersistenceError) {
+    if (err instanceof ByokValidationError) {
+      return extensionJson(request, { error: err.message }, 400);
+    }
+    if (err instanceof ByokNotConfiguredError) {
+      return extensionJson(request, { error: err.message }, 422);
+    }
+    if (
+      err instanceof EncryptionConfigError ||
+      err instanceof ByokPersistenceError
+    ) {
       return extensionJson(request, { error: err.message }, 500);
     }
     return extensionJson(
@@ -985,42 +972,7 @@ export async function handlePostExtensionDraftAnswer(
     );
   }
 
-  if (!storedByok) {
-    return extensionJson(
-      request,
-      {
-        error:
-          "No BYOK Key configured on your FlowFRU account. Configure an encrypted Anthropic, OpenAI, or Google Gemini BYOK Key in FlowFRU first.",
-      },
-      422
-    );
-  }
-
-  const provider: LLMProvider = requestedProvider ?? storedByok.activeProvider;
-  const providerCreds = storedByok.providers[provider];
-  if (!providerCreds?.apiKey) {
-    return extensionJson(
-      request,
-      { error: `No BYOK Key configured for ${provider}.` },
-      422
-    );
-  }
-
-  const requestedModelRaw = body.model;
-  const model =
-    typeof requestedModelRaw === "string" && requestedModelRaw.trim()
-      ? requestedModelRaw.trim()
-      : providerCreds.model;
-
-  if (!isAllowedModel(provider, model)) {
-    return extensionJson(
-      request,
-      {
-        error: `Model is not in the allowlist for ${provider}. Allowed models: ${ALLOWED_LLM_MODELS[provider].join(", ")}.`,
-      },
-      400
-    );
-  }
+  const { provider, model, apiKey } = resolvedByok;
 
   // Load ONLY verified Career Memories and read-only Active Resume summary
   const [memoriesRes, activeResume] = await Promise.all([
@@ -1150,7 +1102,7 @@ export async function handlePostExtensionDraftAnswer(
     const signal = AbortSignal.timeout(timeoutMs);
     const completion = await invokeProviderCompletion({
       provider,
-      apiKey: providerCreds.apiKey,
+      apiKey,
       model,
       messages: [{ role: "user", content: userSections.join("\n\n") }],
       systemPrompt,

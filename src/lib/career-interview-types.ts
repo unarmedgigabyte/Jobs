@@ -4,6 +4,7 @@ import type {
   TableRow,
 } from "@/lib/db-types";
 import type { LLMProvider } from "@/lib/llm/types";
+import { extractJsonObject } from "@/lib/llm/structured-helpers";
 import type { StructuredResumeContent } from "@/lib/structured-resume";
 import {
   validateCareerMemoryPayload,
@@ -342,7 +343,7 @@ export function buildCareerInterviewSystemPrompt(
     );
   }
   if (params.activeResumeSummary) {
-    lines.push(`ACTIVE RESUME SNAPSHOT:\n${params.activeResumeSummary}`);
+    lines.push(`ACTIVE RESUME:\n${params.activeResumeSummary}`);
   }
   if (params.existingMemoryTitles && params.existingMemoryTitles.length > 0) {
     lines.push(
@@ -383,34 +384,6 @@ export function buildCareerInterviewSystemPrompt(
   );
 
   return lines.join("\n");
-}
-
-function extractJsonObjectString(rawText: string): string | null {
-  const trimmed = rawText.trim();
-  if (!trimmed) return null;
-
-  // 1. Markdown fenced JSON block
-  const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fenceMatch && fenceMatch[1]) {
-    const candidate = fenceMatch[1].trim();
-    if (candidate.startsWith("{") && candidate.endsWith("}")) {
-      return candidate;
-    }
-  }
-
-  // 2. Direct JSON object
-  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
-    return trimmed;
-  }
-
-  // 3. First balanced-ish {...} span
-  const firstBrace = trimmed.indexOf("{");
-  const lastBrace = trimmed.lastIndexOf("}");
-  if (firstBrace !== -1 && lastBrace > firstBrace) {
-    return trimmed.slice(firstBrace, lastBrace + 1);
-  }
-
-  return null;
 }
 
 function sanitizeExtractedMemories(
@@ -483,40 +456,35 @@ export function parseCareerInterviewTurnResponse(
   currentPhase: CareerInterviewPhase,
   defaults?: { linkedCompany?: string | null; linkedRole?: string | null }
 ): ParsedCareerInterviewTurn {
-  const jsonSlice = extractJsonObjectString(rawText);
-  if (jsonSlice) {
-    try {
-      const parsed = JSON.parse(jsonSlice) as Record<string, unknown>;
-      const phase = isCareerInterviewPhase(parsed.phase)
-        ? parsed.phase
-        : nextInterviewPhase(currentPhase);
-      const rawMessage =
-        typeof parsed.assistantMessage === "string" && parsed.assistantMessage.trim()
-          ? parsed.assistantMessage
-          : typeof parsed.question === "string" && parsed.question.trim()
-            ? parsed.question
-            : "";
+  const parsed = extractJsonObject(rawText);
+  if (parsed) {
+    const phase = isCareerInterviewPhase(parsed.phase)
+      ? parsed.phase
+      : nextInterviewPhase(currentPhase);
+    const rawMessage =
+      typeof parsed.assistantMessage === "string" && parsed.assistantMessage.trim()
+        ? parsed.assistantMessage
+        : typeof parsed.question === "string" && parsed.question.trim()
+          ? parsed.question
+          : "";
 
-      const assistantMessage = enforceSingleFocusedQuestion(
-        rawMessage ||
-          "Thanks for those details. What measurable outcome or metric best demonstrates the impact of that work?"
-      );
+    const assistantMessage = enforceSingleFocusedQuestion(
+      rawMessage ||
+        "Thanks for those details. What measurable outcome or metric best demonstrates the impact of that work?"
+    );
 
-      const extractedMemories = sanitizeExtractedMemories(
-        parsed.extractedMemories ?? parsed.extracted_memories,
-        defaults?.linkedCompany,
-        defaults?.linkedRole
-      );
+    const extractedMemories = sanitizeExtractedMemories(
+      parsed.extractedMemories ?? parsed.extracted_memories,
+      defaults?.linkedCompany,
+      defaults?.linkedRole
+    );
 
-      return {
-        phase,
-        assistantMessage,
-        extractedMemories,
-        sessionCompleteSuggested: Boolean(parsed.sessionCompleteSuggested),
-      };
-    } catch {
-      // Fall through to plain-text graceful fallback
-    }
+    return {
+      phase,
+      assistantMessage,
+      extractedMemories,
+      sessionCompleteSuggested: Boolean(parsed.sessionCompleteSuggested),
+    };
   }
 
   const cleanedPlain = rawText.replace(/```[\s\S]*?```/g, "").trim();

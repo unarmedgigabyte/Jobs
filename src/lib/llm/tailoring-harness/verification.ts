@@ -15,6 +15,7 @@ import type {
   StructuredResumeContent,
 } from "@/lib/types";
 import { buildKeywordChecklist } from "../tailoring-engine";
+import { cloneStructuredResume } from "../structured-helpers";
 import {
   sanitizeSelectedSections,
   type TailorableSectionKey,
@@ -365,23 +366,6 @@ function sameText(a: unknown, b: unknown): boolean {
   return normalizeText(a) === normalizeText(b);
 }
 
-function cloneStructured(s: StructuredResumeContent): StructuredResumeContent {
-  return {
-    contact: { ...s.contact },
-    summary: s.summary,
-    skills: [...s.skills],
-    experience: s.experience.map((e) => ({ ...e, bullets: [...e.bullets] })),
-    education: s.education.map((e) => ({ ...e })),
-    projects: s.projects.map((p) => ({ ...p, bullets: [...p.bullets] })),
-    ...(s.certifications
-      ? { certifications: s.certifications.map((c) => ({ ...c })) }
-      : {}),
-    ...(s.languages
-      ? { languages: s.languages.map((l) => ({ ...l })) }
-      : {}),
-  };
-}
-
 /**
  * Programmatically locks ALL immutable biographical fields (`contact`, `education`,
  * `experience` identity including `title`, `company`, `location`, `startDate`,
@@ -396,8 +380,6 @@ export function enforceLockedFieldsAndVerify(params: {
   selectedSections: readonly TailorableSectionKey[];
   selectedKeywords: readonly string[];
   verifiedMemories?: readonly CareerMemoryRecord[];
-  /** Optional extra memories (including draft) only used to catch leaked draft skills if any. */
-  allMemoriesForGuardTest?: readonly CareerMemoryRecord[];
   job?: Partial<JobPosting>;
   /** When true (default), offending bullets with hard hallucinations revert to safe original text. */
   revertHardViolations?: boolean;
@@ -422,7 +404,7 @@ export function enforceLockedFieldsAndVerify(params: {
   const bulletWarnings: BulletVerificationWarning[] = [];
   const violations: string[] = [];
 
-  const sanitized = cloneStructured(baseStructured);
+  const sanitized = cloneStructuredResume(baseStructured);
 
   // 1. Detect mutations to hard-locked contact fields
   if (
@@ -478,7 +460,7 @@ export function enforceLockedFieldsAndVerify(params: {
         job
       )
     : null;
-  const draftMemorySkills = (params.allMemoriesForGuardTest ?? [])
+  const draftMemorySkills = (params.verifiedMemories ?? [])
     .filter((m) => m.status !== "verified")
     .flatMap((m) => m.skills);
   const trackedSkills = Array.from(
@@ -490,10 +472,6 @@ export function enforceLockedFieldsAndVerify(params: {
       ...verifiedMemorySkills,
       ...draftMemorySkills,
     ])
-  );
-
-  const allowedAddedSkills = Array.from(
-    new Set([...tickedKeywords, ...verifiedMemorySkills])
   );
 
   // Helper to check a single rewritten text unit (summary or bullet)
@@ -648,40 +626,35 @@ export function enforceLockedFieldsAndVerify(params: {
           return { ...baseEntry, bullets: [...baseEntry.bullets] };
         }
 
-        // Detect and record any attempted locked-field mutation
-        if (candEntry.title && !sameText(candEntry.title, baseEntry.title)) {
+        // Detect and record any attempted locked-field mutation (including blanking or toggling `current`)
+        if (!sameText(candEntry.title, baseEntry.title)) {
           lockedFieldViolations.push(
-            `experience[${idx}].title: locked job title "${baseEntry.title}" cannot be changed to "${candEntry.title}"`
+            `experience[${idx}].title: locked job title "${baseEntry.title}" cannot be changed to "${candEntry.title ?? ""}"`
           );
         }
-        if (candEntry.company && !sameText(candEntry.company, baseEntry.company)) {
+        if (!sameText(candEntry.company, baseEntry.company)) {
           lockedFieldViolations.push(
-            `experience[${idx}].company: locked employer "${baseEntry.company}" cannot be changed to "${candEntry.company}"`
+            `experience[${idx}].company: locked employer "${baseEntry.company}" cannot be changed to "${candEntry.company ?? ""}"`
           );
         }
-        if (
-          candEntry.location &&
-          baseEntry.location &&
-          !sameText(candEntry.location, baseEntry.location)
-        ) {
+        if (!sameText(candEntry.location, baseEntry.location)) {
           lockedFieldViolations.push(
-            `experience[${idx}].location: locked location "${baseEntry.location}" cannot be changed`
+            `experience[${idx}].location: locked location "${baseEntry.location ?? ""}" cannot be changed`
           );
         }
-        if (
-          candEntry.startDate &&
-          !sameText(candEntry.startDate, baseEntry.startDate)
-        ) {
+        if (!sameText(candEntry.startDate, baseEntry.startDate)) {
           lockedFieldViolations.push(
             `experience[${idx}].startDate: locked start date "${baseEntry.startDate}" cannot be changed`
           );
         }
-        if (
-          candEntry.endDate &&
-          !sameText(candEntry.endDate, baseEntry.endDate)
-        ) {
+        if (!sameText(candEntry.endDate, baseEntry.endDate)) {
           lockedFieldViolations.push(
             `experience[${idx}].endDate: locked end date "${baseEntry.endDate}" cannot be changed`
+          );
+        }
+        if (Boolean(candEntry.current) !== Boolean(baseEntry.current)) {
+          lockedFieldViolations.push(
+            `experience[${idx}].current: locked current-role flag (${Boolean(baseEntry.current)}) cannot be changed`
           );
         }
 
@@ -731,17 +704,27 @@ export function enforceLockedFieldsAndVerify(params: {
           return { ...baseProj, bullets: [...baseProj.bullets] };
         }
 
-        if (candProj.name && !sameText(candProj.name, baseProj.name)) {
+        if (!sameText(candProj.name, baseProj.name)) {
           lockedFieldViolations.push(
             `projects[${idx}].name: locked project name "${baseProj.name}" cannot be changed`
           );
         }
-        if (candProj.role && baseProj.role && !sameText(candProj.role, baseProj.role)) {
+        if (!sameText(candProj.role, baseProj.role)) {
           lockedFieldViolations.push(
             `projects[${idx}].role: locked project role cannot be changed`
           );
         }
-        if (candProj.url && baseProj.url && !sameText(candProj.url, baseProj.url)) {
+        if (!sameText(candProj.startDate, baseProj.startDate)) {
+          lockedFieldViolations.push(
+            `projects[${idx}].startDate: locked project start date "${baseProj.startDate ?? ""}" cannot be changed`
+          );
+        }
+        if (!sameText(candProj.endDate, baseProj.endDate)) {
+          lockedFieldViolations.push(
+            `projects[${idx}].endDate: locked project end date "${baseProj.endDate ?? ""}" cannot be changed`
+          );
+        }
+        if (!sameText(candProj.url, baseProj.url)) {
           lockedFieldViolations.push(
             `projects[${idx}].url: locked project URL cannot be changed`
           );
@@ -774,8 +757,6 @@ export function enforceLockedFieldsAndVerify(params: {
   const hasHardErrors =
     lockedFieldViolations.length > 0 ||
     bulletWarnings.some((w) => w.severity === "error");
-
-  void allowedAddedSkills;
 
   return {
     passed: !hasHardErrors,

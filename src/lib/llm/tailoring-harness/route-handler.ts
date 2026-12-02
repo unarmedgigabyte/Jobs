@@ -8,20 +8,16 @@ import {
 import { normalizeStructuredResume } from "@/lib/structured-resume";
 import type { JobPosting, ResumeProfile } from "@/lib/types";
 import {
-  ALLOWED_LLM_MODELS,
-  ALLOWED_LLM_PROVIDERS,
-  isAllowedModel,
-  isAllowedProvider,
-  resolveCurrentModelId,
   type LLMCompletionRequest,
   type LLMCompletionResponse,
-  type LLMProvider,
 } from "../types";
 import {
   ByokAuthError,
+  ByokNotConfiguredError,
   ByokPersistenceError,
-  loadDecryptedByokCredentialsForUser,
+  ByokValidationError,
   requireByokUser,
+  resolveAuthorizedByokProvider,
   resolveByokSupabase,
   type ByokSupabaseClient,
 } from "../byok-service";
@@ -157,29 +153,22 @@ export async function handleRunTailoringHarness(
       ? (body.job as Partial<JobPosting>)
       : {};
 
-  // Validate optional provider/model override (never accept plaintext apiKey from client)
-  const requestedProviderRaw = body.provider;
-  if (
-    requestedProviderRaw !== undefined &&
-    requestedProviderRaw !== null &&
-    requestedProviderRaw !== "" &&
-    !isAllowedProvider(requestedProviderRaw)
-  ) {
-    return NextResponse.json(
-      {
-        error: `Unsupported LLM provider. Allowed providers: ${ALLOWED_LLM_PROVIDERS.join(", ")}.`,
-      },
-      { status: 400 }
-    );
-  }
-  const requestedProvider = isAllowedProvider(requestedProviderRaw)
-    ? requestedProviderRaw
-    : undefined;
-
-  let stored;
+  // Validate optional provider/model override & decrypt server-stored BYOK Key
+  let resolvedByok;
   try {
-    stored = await loadDecryptedByokCredentialsForUser(supabase, user.id);
+    resolvedByok = await resolveAuthorizedByokProvider({
+      supabase,
+      userId: user.id,
+      requestedProvider: body.provider,
+      requestedModel: body.model,
+    });
   } catch (error) {
+    if (error instanceof ByokValidationError) {
+      return NextResponse.json({ error: error.message }, { status: 400 });
+    }
+    if (error instanceof ByokNotConfiguredError) {
+      return NextResponse.json({ error: error.message }, { status: 422 });
+    }
     if (
       error instanceof EncryptionConfigError ||
       error instanceof ByokPersistenceError
@@ -192,46 +181,7 @@ export async function handleRunTailoringHarness(
     );
   }
 
-  if (!stored) {
-    return NextResponse.json(
-      {
-        error:
-          "No BYOK Key configured on your account. Click Connect to your LLM inside Customize Resume to save an encrypted Anthropic, OpenAI, or Google Gemini API key.",
-      },
-      { status: 422 }
-    );
-  }
-
-  const provider: LLMProvider = requestedProvider ?? stored.activeProvider;
-  const providerCreds = stored.providers[provider];
-  if (!providerCreds?.apiKey) {
-    return NextResponse.json(
-      {
-        error: `No BYOK Key configured for ${provider}. Click Connect to your LLM inside Customize Resume to save your encrypted ${provider} API key.`,
-      },
-      { status: 422 }
-    );
-  }
-
-  const requestedModelRaw = body.model;
-  let model: string;
-  if (
-    requestedModelRaw !== undefined &&
-    requestedModelRaw !== null &&
-    requestedModelRaw !== ""
-  ) {
-    if (!isAllowedModel(provider, requestedModelRaw)) {
-      return NextResponse.json(
-        {
-          error: `Model is not in the allowlist for ${provider}. Allowed models: ${ALLOWED_LLM_MODELS[provider].join(", ")}.`,
-        },
-        { status: 400 }
-      );
-    }
-    model = requestedModelRaw;
-  } else {
-    model = resolveCurrentModelId(provider, providerCreds.model);
-  }
+  const { provider, model, apiKey } = resolvedByok;
 
   // Strictly load verified Career Memories server-side (RLS-scoped to user.id)
   const verifiedMemories = await loadVerifiedCareerMemoriesSafe(supabase);
@@ -258,7 +208,7 @@ export async function handleRunTailoringHarness(
     const signal = AbortSignal.timeout(timeoutMs);
     const result = await invokeProviderCompletion({
       provider,
-      apiKey: providerCreds.apiKey,
+      apiKey,
       model,
       messages: llmReq.messages,
       systemPrompt: llmReq.systemPrompt,

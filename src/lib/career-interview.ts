@@ -8,16 +8,14 @@ import { EncryptionConfigError } from "@/lib/encryption";
 import { createClient, getRequestAuthUser } from "@/lib/supabase/server";
 import { runWithMissingUserRowFallback } from "@/lib/supabase/user-row-fallback";
 import {
-  ALLOWED_LLM_MODELS,
-  ALLOWED_LLM_PROVIDERS,
-  isAllowedModel,
-  isAllowedProvider,
   type LLMMessage,
   type LLMProvider,
 } from "@/lib/llm/types";
 import {
+  ByokNotConfiguredError,
   ByokPersistenceError,
-  loadDecryptedByokCredentialsForUser,
+  ByokValidationError,
+  resolveAuthorizedByokProvider,
   type ByokSupabaseClient,
 } from "@/lib/llm/byok-service";
 import {
@@ -801,32 +799,26 @@ export async function executeCareerInterviewTurn(
     );
   }
 
-  // Validate optional provider/model overrides
-  const requestedProviderRaw = input.provider;
-  if (
-    requestedProviderRaw !== undefined &&
-    requestedProviderRaw !== null &&
-    requestedProviderRaw !== "" &&
-    !isAllowedProvider(requestedProviderRaw)
-  ) {
-    throw new CareerInterviewValidationError(
-      `Unsupported LLM provider. Allowed providers: ${ALLOWED_LLM_PROVIDERS.join(", ")}.`
-    );
-  }
-  const requestedProvider: LLMProvider | undefined = isAllowedProvider(
-    requestedProviderRaw
-  )
-    ? requestedProviderRaw
-    : undefined;
-
-  // Strictly decrypt the user's server-side BYOK Key (ADR-0003)
-  let storedByok;
+  // Validate optional provider/model overrides & decrypt server-side BYOK Key (ADR-0003)
+  let resolvedByok;
   try {
-    storedByok = await loadDecryptedByokCredentialsForUser(
-      supabase as unknown as ByokSupabaseClient,
-      user.id
-    );
+    resolvedByok = await resolveAuthorizedByokProvider({
+      supabase: supabase as unknown as ByokSupabaseClient,
+      userId: user.id,
+      requestedProvider: input.provider,
+      requestedModel: input.model,
+      missingAccountMessage:
+        "No BYOK Key configured on your account. Connect your Anthropic, OpenAI, or Google Gemini API key to run a Career Interview.",
+      missingProviderMessage: (p) =>
+        `No BYOK Key configured for ${p}. Save an encrypted ${p} API key first.`,
+    });
   } catch (error) {
+    if (error instanceof ByokValidationError) {
+      throw new CareerInterviewValidationError(error.message);
+    }
+    if (error instanceof ByokNotConfiguredError) {
+      throw new CareerInterviewByokError(error.message);
+    }
     if (
       error instanceof EncryptionConfigError ||
       error instanceof ByokPersistenceError
@@ -839,33 +831,7 @@ export async function executeCareerInterviewTurn(
     );
   }
 
-  if (!storedByok) {
-    throw new CareerInterviewByokError(
-      "No BYOK Key configured on your account. Connect your Anthropic, OpenAI, or Google Gemini API key to run a Career Interview."
-    );
-  }
-
-  const provider: LLMProvider = requestedProvider ?? storedByok.activeProvider;
-  const providerCreds = storedByok.providers[provider];
-  if (!providerCreds?.apiKey) {
-    throw new CareerInterviewByokError(
-      `No BYOK Key configured for ${provider}. Save an encrypted ${provider} API key first.`
-    );
-  }
-
-  const requestedModelRaw = input.model;
-  const model =
-    requestedModelRaw !== undefined &&
-    requestedModelRaw !== null &&
-    requestedModelRaw !== ""
-      ? requestedModelRaw
-      : providerCreds.model;
-
-  if (!isAllowedModel(provider, model)) {
-    throw new CareerInterviewValidationError(
-      `Model is not in the allowlist for ${provider}. Allowed models: ${ALLOWED_LLM_MODELS[provider].join(", ")}.`
-    );
-  }
+  const { provider, model, apiKey } = resolvedByok;
 
   // Load grounding context (Active Resume + existing Career Memory titles)
   const [activeResume, existingMemoriesRes] = await Promise.all([
@@ -921,7 +887,7 @@ export async function executeCareerInterviewTurn(
     const signal = AbortSignal.timeout(timeoutMs);
     providerResult = await invokeProviderCompletion({
       provider,
-      apiKey: providerCreds.apiKey,
+      apiKey,
       model,
       messages: transcriptForLlm,
       systemPrompt,

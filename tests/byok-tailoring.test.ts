@@ -192,7 +192,7 @@ test("PUT /api/byok rejects invalid providers/models and fails loudly when ENCRY
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         provider: "openai",
-        model: "gpt-99-unapproved",
+        model: "whisper-1",
         apiKey: "sk-proj-testkey1234",
       }),
     }),

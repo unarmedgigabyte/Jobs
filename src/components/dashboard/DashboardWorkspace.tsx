@@ -54,6 +54,8 @@ export function DashboardWorkspace({
 }: DashboardWorkspaceProps) {
   const [feedJobs, setFeedJobs] = useState<JobPosting[]>(jobs);
   const [profiles, setProfiles] = useState<CloudResumeProfile[]>(initialProfiles);
+  const [liveCareerMemories, setLiveCareerMemories] =
+    useState<CareerMemoryRecord[]>(careerMemories);
   const [activeProfileId, setActiveProfileId] = useState<string | null>(
     initialActiveProfileId ??
       initialProfiles.find((profile) => profile.isActive)?.id ??
@@ -72,6 +74,10 @@ export function DashboardWorkspace({
   useEffect(() => {
     setFeedJobs(jobs);
   }, [jobs]);
+
+  useEffect(() => {
+    setLiveCareerMemories(careerMemories);
+  }, [careerMemories]);
 
   useEffect(() => {
     if (isGuest) return;
@@ -167,7 +173,7 @@ export function DashboardWorkspace({
           jobs={feedJobs}
           profiles={profiles}
           activeProfile={activeProfile}
-          careerMemories={careerMemories}
+          careerMemories={liveCareerMemories}
           candidate={candidate}
           isGuest={isGuest}
           initialSearchQuery={initialRole}
@@ -238,11 +244,12 @@ export function DashboardWorkspace({
           job={tailoringJob}
           profiles={profiles}
           activeProfile={activeProfile}
-          careerMemories={careerMemories}
+          careerMemories={liveCareerMemories}
           candidate={candidate}
           candidateLanguages={candidateLanguages}
           onClose={() => setTailoringJob(null)}
           onProfilesUpdated={handleProfilesUpdated}
+          onCareerMemoriesUpdated={setLiveCareerMemories}
         />
       )}
     </>

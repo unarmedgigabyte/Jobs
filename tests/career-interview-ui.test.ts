@@ -184,7 +184,7 @@ test("Slice 4: CareerMemoryWorkspace renders Start Career Interview CTA and Resu
   assert.ok(html.includes("Paused"));
 });
 
-test("Slice 4: TailoringSessionDrawer exposes the Deepen with Career Interview entry point wired to CareerInterviewModal", () => {
+test("Slice 4: TailoringSessionDrawer exposes the Deepen with Career Interview entry point wired to CareerInterviewModal with live onMemoriesChanged refresh and no unused onLaunchCareerInterview prop", async () => {
   const drawerSource = readFileSync(
     path.resolve("src/components/cv/TailoringSessionDrawer.tsx"),
     "utf8"
@@ -197,4 +197,43 @@ test("Slice 4: TailoringSessionDrawer exposes the Deepen with Career Interview e
     drawerSource.includes("CareerInterviewModal"),
     "TailoringSessionDrawer must mount CareerInterviewModal"
   );
+  assert.match(
+    drawerSource,
+    /<CareerInterviewModal[\s\S]*?onMemoriesChanged=\{/,
+    "TailoringSessionDrawer must wire onMemoriesChanged on CareerInterviewModal for live Career Memory refresh"
+  );
+  assert.equal(
+    drawerSource.includes("onLaunchCareerInterview"),
+    false,
+    "TailoringSessionDrawer must not retain unused onLaunchCareerInterview prop"
+  );
+
+  // Verify live Career Memory merge updates verified count and Keyword Checklist Memory coverage immediately
+  const memoryTypes = await import("../src/lib/career-memory-types");
+  const { findCareerMemoryCoveredKeywords } = await import(
+    "../src/lib/tailoring-potential"
+  );
+  assert.equal(typeof memoryTypes.mergeCareerMemories, "function");
+
+  const beforeCovered = findCareerMemoryCoveredKeywords(
+    ["dbt", "Spark"],
+    SAMPLE_DRAFTS // draft-only memories must NOT count yet
+  );
+  assert.deepEqual(beforeCovered.coveredSkills, []);
+
+  const verifiedFromInterview: CareerMemoryRecord = {
+    ...SAMPLE_DRAFTS[0],
+    status: "verified",
+    updatedAt: "2026-12-01T10:05:00.000Z",
+  };
+  const refreshed = memoryTypes.mergeCareerMemories(SAMPLE_DRAFTS, [
+    verifiedFromInterview,
+  ]);
+  assert.equal(
+    refreshed.filter((m) => m.status === "verified").length,
+    1,
+    "Verified Career Memory count must update immediately after Career Interview verification"
+  );
+  const afterCovered = findCareerMemoryCoveredKeywords(["dbt", "Spark"], refreshed);
+  assert.deepEqual(afterCovered.coveredSkills, ["dbt"]);
 });

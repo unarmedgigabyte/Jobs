@@ -209,7 +209,7 @@ export function computeAtsDiagnostics(
   }
   if (keywordMatch < 60 && checklist.missingKeywords.length > 0) {
     recommendations.push(
-      `Tick only genuine missing keywords in the Keyword Checklist: ${checklist.missingKeywords.slice(0, 5).join(", ")}.`
+      `Tick only genuine keyword gaps in the Keyword Checklist: ${checklist.missingKeywords.slice(0, 5).join(", ")}.`
     );
   }
   if (sectionCompleteness < 100) {
