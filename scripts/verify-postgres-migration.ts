@@ -27,6 +27,9 @@ const CANONICAL_TABLES = [
   "resume_profiles",
   "onboarding_drafts",
   "job_postings",
+  "career_memories",
+  "career_interview_sessions",
+  "extension_tokens",
 ] as const;
 
 async function withRole<T>(
@@ -192,6 +195,9 @@ export async function verifyPostgresMigration(
       assert.equal(colSet.has("profiles.synced_resume_id"), true);
       assert.equal(colSet.has("profiles.synced_career_json"), true);
       assert.equal(colSet.has("profiles.languages_json"), true);
+      assert.equal(colSet.has("career_memories.verified_metrics"), true);
+      assert.equal(colSet.has("career_interview_sessions.messages_json"), true);
+      assert.equal(colSet.has("extension_tokens.token_hash"), true);
 
       // Seed auth.users test identities
       await setupClient.query(
@@ -227,6 +233,18 @@ export async function verifyPostgresMigration(
         `INSERT INTO onboarding_drafts (user_id, draft_json) VALUES ($1, '{"step":1}'::jsonb)`,
         [aliceId]
       );
+      await client.query(
+        `INSERT INTO career_memories (user_id, kind, title, context, status) VALUES ($1, 'experience_story', 'Built ETL', 'Legacy pipeline', 'draft')`,
+        [aliceId]
+      );
+      await client.query(
+        `INSERT INTO career_interview_sessions (user_id, target_role_or_project) VALUES ($1, 'Data Engineer')`,
+        [aliceId]
+      );
+      await client.query(
+        `INSERT INTO extension_tokens (user_id, label, token_hash, token_prefix) VALUES ($1, 'Chrome', $2, 'ff_ext_test')`,
+        [aliceId, `hash-${scratchSchema}-alice`]
+      );
     });
 
     await withRole(pool, scratchSchema, "authenticated", bobId, async (client) => {
@@ -234,7 +252,15 @@ export async function verifyPostgresMigration(
         bobId,
         `bob-${scratchSchema}@flowfru.test`,
       ]);
-      for (const tbl of ["profiles", "eeo_responses", "onboarding_drafts", "resume_profiles"]) {
+      for (const tbl of [
+        "profiles",
+        "eeo_responses",
+        "onboarding_drafts",
+        "resume_profiles",
+        "career_memories",
+        "career_interview_sessions",
+        "extension_tokens",
+      ]) {
         const res = await client.query(`SELECT * FROM ${tbl}`);
         assert.equal(res.rowCount, 0, `Bob must not see Alice rows in ${tbl}`);
       }

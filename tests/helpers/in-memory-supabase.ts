@@ -82,6 +82,9 @@ const CANONICAL_TABLES = new Set<string>([
   "resume_profiles",
   "onboarding_drafts",
   "job_postings",
+  "career_memories",
+  "career_interview_sessions",
+  "extension_tokens",
 ]);
 
 const USER_OWNED_TABLES = new Set<CanonicalTableName>([
@@ -90,6 +93,9 @@ const USER_OWNED_TABLES = new Set<CanonicalTableName>([
   "eeo_responses",
   "resume_profiles",
   "onboarding_drafts",
+  "career_memories",
+  "career_interview_sessions",
+  "extension_tokens",
 ]);
 
 const ISO2_RE = /^[A-Z]{2}$/;
@@ -244,6 +250,49 @@ function applyRowDefaults(table: CanonicalTableName, input: AnyRow): AnyRow {
         created_at: base.created_at ?? now,
         updated_at: base.updated_at ?? now,
       };
+    case "career_memories":
+      return {
+        id: base.id ?? randomUUID(),
+        user_id: base.user_id,
+        kind: base.kind,
+        title: base.title ?? null,
+        linked_company: base.linked_company ?? null,
+        linked_role: base.linked_role ?? null,
+        context: base.context ?? null,
+        actions_and_decisions: base.actions_and_decisions ?? null,
+        question_prompt: base.question_prompt ?? null,
+        answer: base.answer ?? null,
+        verified_metrics: base.verified_metrics ?? [],
+        skills: base.skills ?? [],
+        provenance: base.provenance ?? "manual",
+        status: base.status ?? "draft",
+        created_at: base.created_at ?? now,
+        updated_at: base.updated_at ?? now,
+      };
+    case "career_interview_sessions":
+      return {
+        id: base.id ?? randomUUID(),
+        user_id: base.user_id,
+        job_posting_id: base.job_posting_id ?? null,
+        target_role_or_project: base.target_role_or_project ?? null,
+        status: base.status ?? "active",
+        messages_json: base.messages_json ?? [],
+        draft_memory_ids: base.draft_memory_ids ?? [],
+        token_usage_json: base.token_usage_json ?? {},
+        created_at: base.created_at ?? now,
+        updated_at: base.updated_at ?? now,
+      };
+    case "extension_tokens":
+      return {
+        id: base.id ?? randomUUID(),
+        user_id: base.user_id,
+        label: base.label ?? "Browser Extension",
+        token_hash: base.token_hash,
+        token_prefix: base.token_prefix,
+        last_used_at: base.last_used_at ?? null,
+        revoked_at: base.revoked_at ?? null,
+        created_at: base.created_at ?? now,
+      };
   }
 }
 
@@ -308,6 +357,64 @@ function validateCheckConstraints(
       );
     }
   }
+  if (table === "career_memories") {
+    if (row.kind !== "experience_story" && row.kind !== "reusable_answer") {
+      return makeError(
+        "23514",
+        'new row for relation "career_memories" violates check constraint "career_memories_kind_check"'
+      );
+    }
+    if (
+      row.provenance !== "career_interview" &&
+      row.provenance !== "manual" &&
+      row.provenance !== "autofill_learned"
+    ) {
+      return makeError(
+        "23514",
+        'new row for relation "career_memories" violates check constraint "career_memories_provenance_check"'
+      );
+    }
+    if (row.status !== "draft" && row.status !== "verified") {
+      return makeError(
+        "23514",
+        'new row for relation "career_memories" violates check constraint "career_memories_status_check"'
+      );
+    }
+    if (!Array.isArray(row.verified_metrics)) {
+      return makeError(
+        "23514",
+        'new row for relation "career_memories" violates check constraint "career_memories_verified_metrics_array_check"'
+      );
+    }
+  }
+  if (table === "career_interview_sessions") {
+    if (
+      row.status !== "active" &&
+      row.status !== "paused" &&
+      row.status !== "completed"
+    ) {
+      return makeError(
+        "23514",
+        'new row for relation "career_interview_sessions" violates check constraint "career_interview_sessions_status_check"'
+      );
+    }
+    if (!Array.isArray(row.messages_json)) {
+      return makeError(
+        "23514",
+        'new row for relation "career_interview_sessions" violates check constraint "career_interview_sessions_messages_array_check"'
+      );
+    }
+    if (
+      row.token_usage_json === null ||
+      typeof row.token_usage_json !== "object" ||
+      Array.isArray(row.token_usage_json)
+    ) {
+      return makeError(
+        "23514",
+        'new row for relation "career_interview_sessions" violates check constraint "career_interview_sessions_token_usage_object_check"'
+      );
+    }
+  }
   return null;
 }
 
@@ -320,7 +427,11 @@ function getUniqueKeys(table: CanonicalTableName): string[] {
     case "onboarding_drafts":
       return ["id", "user_id"];
     case "resume_profiles":
+    case "career_memories":
+    case "career_interview_sessions":
       return ["id"];
+    case "extension_tokens":
+      return ["id", "token_hash"];
     case "job_postings":
       return ["id", "source_url"];
   }
@@ -695,7 +806,10 @@ export class InMemoryQueryBuilder<
       table === "profiles" ||
       table === "eeo_responses" ||
       table === "resume_profiles" ||
-      table === "onboarding_drafts"
+      table === "onboarding_drafts" ||
+      table === "career_memories" ||
+      table === "career_interview_sessions" ||
+      table === "extension_tokens"
     ) {
       const uid = row.user_id;
       const userExists =
@@ -704,6 +818,17 @@ export class InMemoryQueryBuilder<
         return makeError(
           "23503",
           `insert or update on table "${table}" violates foreign key constraint "${table}_user_id_fkey"`
+        );
+      }
+    }
+    if (table === "career_interview_sessions" && row.job_posting_id != null) {
+      const jid = row.job_posting_id;
+      const jobExists =
+        typeof jid === "string" && this.store.tables.job_postings.some((j) => j.id === jid);
+      if (!jobExists) {
+        return makeError(
+          "23503",
+          'insert or update on table "career_interview_sessions" violates foreign key constraint "career_interview_sessions_job_posting_id_fkey"'
         );
       }
     }
@@ -966,7 +1091,7 @@ export class InMemoryQueryBuilder<
         const updated: AnyRow = {
           ...existing,
           ...patch,
-          updated_at: new Date().toISOString(),
+          ...("updated_at" in existing ? { updated_at: new Date().toISOString() } : {}),
         };
 
         if (!this.canWriteRow(table, updated, role, userId)) {
@@ -1030,12 +1155,25 @@ export class InMemoryQueryBuilder<
         }
       }
 
+      if (table === "job_postings" && typeof existing.id === "string") {
+        const deletedJobId = existing.id;
+        for (const session of this.store.tables.career_interview_sessions) {
+          if (session.job_posting_id === deletedJobId) {
+            session.job_posting_id = null;
+          }
+        }
+      }
+
       if (table === "users" && typeof existing.id === "string") {
         const uid = existing.id;
         this.store.tables.profiles = this.store.tables.profiles.filter((r) => r.user_id !== uid);
         this.store.tables.eeo_responses = this.store.tables.eeo_responses.filter((r) => r.user_id !== uid);
         this.store.tables.resume_profiles = this.store.tables.resume_profiles.filter((r) => r.user_id !== uid);
         this.store.tables.onboarding_drafts = this.store.tables.onboarding_drafts.filter((r) => r.user_id !== uid);
+        this.store.tables.career_memories = this.store.tables.career_memories.filter((r) => r.user_id !== uid);
+        this.store.tables.career_interview_sessions =
+          this.store.tables.career_interview_sessions.filter((r) => r.user_id !== uid);
+        this.store.tables.extension_tokens = this.store.tables.extension_tokens.filter((r) => r.user_id !== uid);
         for (const job of this.store.tables.job_postings) {
           if (job.submitted_by_user_id === uid) {
             job.submitted_by_user_id = null;
@@ -1146,6 +1284,9 @@ export class InMemorySupabaseStore {
     resume_profiles: [],
     onboarding_drafts: [],
     job_postings: [],
+    career_memories: [],
+    career_interview_sessions: [],
+    extension_tokens: [],
   };
 
   createClient(options?: {
