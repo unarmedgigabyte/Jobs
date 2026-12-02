@@ -14,9 +14,15 @@ import {
   CareerMemoryModal,
   type CareerMemoryFormValues,
 } from "./CareerMemoryModal";
+import { CareerInterviewModal } from "./CareerInterviewModal";
+import {
+  CAREER_INTERVIEW_PHASE_LABELS,
+  type CareerInterviewSessionRecord,
+} from "@/lib/career-interview-types";
 
 export interface CareerMemoryWorkspaceProps {
   initialMemories: CareerMemoryRecord[];
+  initialInterviewSessions?: CareerInterviewSessionRecord[];
   roleOptions: LinkedRoleOption[];
   activeResumeName?: string | null;
   initialLoadError?: string | null;
@@ -30,11 +36,19 @@ const PROVENANCE_LABELS: Record<CareerMemoryProvenance, string> = {
 
 export function CareerMemoryWorkspace({
   initialMemories,
+  initialInterviewSessions = [],
   roleOptions,
   activeResumeName = null,
   initialLoadError = null,
 }: CareerMemoryWorkspaceProps) {
   const [memories, setMemories] = useState<CareerMemoryRecord[]>(initialMemories);
+  const [interviewSessions, setInterviewSessions] = useState<
+    CareerInterviewSessionRecord[]
+  >(initialInterviewSessions);
+  const [interviewModalOpen, setInterviewModalOpen] = useState(false);
+  const [activeInterviewSessionId, setActiveInterviewSessionId] = useState<
+    string | null
+  >(null);
   const [kindFilter, setKindFilter] = useState<"all" | CareerMemoryKind>("all");
   const [statusFilter, setStatusFilter] = useState<"all" | CareerMemoryStatus>(
     "all"
@@ -118,6 +132,45 @@ export function CareerMemoryWorkspace({
     setModalError(null);
     setModalOpen(true);
   };
+
+  const openCareerInterview = (sessionId: string | null = null) => {
+    setActiveInterviewSessionId(sessionId);
+    setInterviewModalOpen(true);
+  };
+
+  const handleInterviewSessionChanged = (
+    updatedSession: CareerInterviewSessionRecord
+  ) => {
+    setInterviewSessions((prev) => {
+      const exists = prev.some((s) => s.id === updatedSession.id);
+      if (exists) {
+        return prev.map((s) =>
+          s.id === updatedSession.id ? updatedSession : s
+        );
+      }
+      return [updatedSession, ...prev];
+    });
+  };
+
+  const handleInterviewMemoriesChanged = (
+    changedMemories: CareerMemoryRecord[]
+  ) => {
+    if (changedMemories.length === 0) return;
+    setMemories((prev) => {
+      const byId = new Map(prev.map((m) => [m.id, m]));
+      for (const mem of changedMemories) {
+        byId.set(mem.id, mem);
+      }
+      const next = Array.from(byId.values());
+      next.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      return next;
+    });
+  };
+
+  const resumableInterviewSessions = useMemo(
+    () => interviewSessions.filter((s) => s.status !== "completed"),
+    [interviewSessions]
+  );
 
   const openEditModal = (memory: CareerMemoryRecord) => {
     setEditingMemory(memory);
@@ -361,6 +414,14 @@ export function CareerMemoryWorkspace({
 
           <button
             type="button"
+            onClick={() => openCareerInterview(null)}
+            className="inline-flex items-center gap-1.5 rounded-full border border-sky-deep/30 bg-sky-soft/70 px-4 py-2.5 text-sm font-semibold text-sky-deep shadow-2xs transition-colors hover:bg-sky-soft"
+          >
+            <span>Start Career Interview</span>
+          </button>
+
+          <button
+            type="button"
             onClick={openCreateModal}
             className="inline-flex items-center gap-1.5 rounded-full bg-sky-deep px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-sky"
           >
@@ -369,6 +430,65 @@ export function CareerMemoryWorkspace({
           </button>
         </div>
       </div>
+
+      {/* Resumable Career Interviews Strip */}
+      {resumableInterviewSessions.length > 0 && (
+        <section
+          aria-label="Resume Career Interview sessions"
+          className="rounded-3xl border border-sky-deep/20 bg-sky-soft/30 p-4 shadow-2xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="font-display text-sm font-bold text-ink">
+                Resume Interview ({resumableInterviewSessions.length})
+              </h2>
+              <p className="text-xs text-slate">
+                Pick up right where you left off — your transcript and Draft
+                Career Memories are preserved.
+              </p>
+            </div>
+          </div>
+          <div className="mt-3 grid gap-2.5 sm:grid-cols-2">
+            {resumableInterviewSessions.slice(0, 4).map((sess) => (
+              <div
+                key={sess.id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-white px-4 py-3"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-sm font-semibold text-ink">
+                    {sess.targetRoleOrProject || "Career Interview"}
+                  </div>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-slate">
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        sess.status === "paused"
+                          ? "bg-amber-100 text-amber-800"
+                          : "bg-sky-soft text-sky-deep"
+                      }`}
+                    >
+                      {sess.status === "paused" ? "Paused" : "Active"}
+                    </span>
+                    <span>
+                      {CAREER_INTERVIEW_PHASE_LABELS[sess.currentPhase]}
+                    </span>
+                    <span>
+                      {sess.draftMemoryIds.length}{" "}
+                      {sess.draftMemoryIds.length === 1 ? "card" : "cards"}
+                    </span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openCareerInterview(sess.id)}
+                  className="shrink-0 rounded-full bg-sky-deep px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-sky"
+                >
+                  Resume Interview
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Summary Metrics Strip */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -739,6 +859,21 @@ export function CareerMemoryWorkspace({
           })}
         </div>
       )}
+
+      {/* Career Interview Modal */}
+      <CareerInterviewModal
+        open={interviewModalOpen}
+        onClose={() => {
+          setInterviewModalOpen(false);
+          setActiveInterviewSessionId(null);
+        }}
+        roleOptions={roleOptions}
+        activeResumeName={activeResumeName}
+        initialSessionId={activeInterviewSessionId}
+        existingSessions={interviewSessions}
+        onSessionChanged={handleInterviewSessionChanged}
+        onMemoriesChanged={handleInterviewMemoriesChanged}
+      />
 
       {/* Create / Edit Modal */}
       <CareerMemoryModal
