@@ -5,6 +5,7 @@ import type { SessionAuthSupabaseClient } from "@/lib/api-auth";
 const PROTECTED_PREFIXES = [
   "/dashboard/",
   "/cv-customizer",
+  "/memory",
   "/onboarding",
   "/profile",
 ];
