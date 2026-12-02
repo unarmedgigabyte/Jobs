@@ -1,0 +1,175 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import path from "node:path";
+
+const EXTENSION_DIR = path.join(process.cwd(), "extension");
+
+function listFilesRecursive(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+  const entries = readdirSync(dir);
+  const out: string[] = [];
+  for (const name of entries) {
+    const full = path.join(dir, name);
+    if (statSync(full).isDirectory()) {
+      out.push(...listFilesRecursive(full));
+    } else {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+test("Slice 5: manifest.json is valid MV3 with minimal permissions, scoped origins, keyboard shortcut, and valid PNG icons", () => {
+  const manifestPath = path.join(EXTENSION_DIR, "manifest.json");
+  assert.ok(existsSync(manifestPath), "extension/manifest.json must exist");
+
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<
+    string,
+    any
+  >;
+
+  assert.equal(manifest.manifest_version, 3);
+  assert.equal(manifest.background?.service_worker, "background.js");
+  assert.equal(manifest.background?.type, "module");
+  assert.equal(manifest.action?.default_popup, "popup.html");
+
+  // Minimal permissions only
+  assert.deepEqual(
+    [...(manifest.permissions ?? [])].sort(),
+    ["activeTab", "scripting", "storage"]
+  );
+
+  // Host permissions scoped strictly to FlowFRU origins (never <all_urls> or job boards)
+  const hostPerms: string[] = manifest.host_permissions ?? [];
+  assert.ok(hostPerms.length >= 2, "Expected scoped FlowFRU host_permissions");
+  for (const perm of hostPerms) {
+    assert.ok(!perm.includes("<all_urls>"), `Forbidden broad host permission: ${perm}`);
+    assert.ok(!perm.includes("*://*/*"), `Forbidden wildcard host permission: ${perm}`);
+    assert.ok(!/linkedin|indeed|glassdoor|occ|computrabajo/i.test(perm));
+  }
+
+  // Content scripts strictly limited to FlowFRU /profile connect bridge
+  const contentScripts: Array<{ matches: string[]; js: string[] }> =
+    manifest.content_scripts ?? [];
+  for (const cs of contentScripts) {
+    for (const match of cs.matches) {
+      assert.ok(
+        match.includes("/profile"),
+        `Content script match must stay scoped to /profile, found: ${match}`
+      );
+      assert.ok(!match.includes("<all_urls>"));
+    }
+    for (const jsFile of cs.js) {
+      assert.ok(existsSync(path.join(EXTENSION_DIR, jsFile)));
+    }
+  }
+
+  // Keyboard shortcut command defined
+  assert.ok(
+    manifest.commands && Object.keys(manifest.commands).length > 0,
+    "manifest.json must declare a keyboard shortcut command"
+  );
+
+  // Icons exist and are valid PNGs
+  const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  for (const size of ["16", "48", "128"]) {
+    const iconRel = manifest.icons?.[size];
+    assert.ok(iconRel, `Missing icon size ${size}`);
+    const iconAbs = path.join(EXTENSION_DIR, iconRel);
+    assert.ok(existsSync(iconAbs), `Icon file missing: ${iconRel}`);
+    const bytes = readFileSync(iconAbs);
+    assert.ok(
+      bytes.subarray(0, 8).equals(PNG_MAGIC),
+      `Icon ${iconRel} is not a valid PNG file`
+    );
+  }
+
+  // All referenced entry files exist
+  assert.ok(existsSync(path.join(EXTENSION_DIR, "background.js")));
+  assert.ok(existsSync(path.join(EXTENSION_DIR, "popup.html")));
+  assert.ok(existsSync(path.join(EXTENSION_DIR, "popup.js")));
+  assert.ok(existsSync(path.join(EXTENSION_DIR, "popup.css")));
+  assert.ok(existsSync(path.join(EXTENSION_DIR, "README.md")));
+});
+
+test("Slice 5: popup UI honors first-open consent (EEO OFF by default), Job Clipper preview, Open & Tailor handoff, and strict web-only tailoring boundary", () => {
+  const popupHtml = readFileSync(
+    path.join(EXTENSION_DIR, "popup.html"),
+    "utf8"
+  );
+  const popupJs = readFileSync(path.join(EXTENSION_DIR, "popup.js"), "utf8");
+
+  // First-open privacy consent & EEO opt-in unchecked by default
+  assert.ok(popupHtml.includes("EEO Response"), "Must use canonical term EEO Response");
+  const eeoCheckboxMatch = popupHtml.match(
+    /<input[^>]*id="consent-eeo-opt-in"[^>]*>/i
+  );
+  assert.ok(eeoCheckboxMatch, "Missing consent-eeo-opt-in checkbox");
+  assert.ok(
+    !/\bchecked\b/i.test(eeoCheckboxMatch[0]),
+    "EEO Response opt-in checkbox must be OFF (unchecked) by default"
+  );
+
+  // Required controls & labels
+  assert.ok(popupHtml.includes("Disconnect &amp; Wipe RAM") || popupHtml.includes("Disconnect & Wipe RAM"));
+  assert.ok(popupHtml.includes("Save to FlowFRU"));
+  assert.ok(
+    popupHtml.includes("Open &amp; Tailor in FlowFRU") ||
+      popupHtml.includes("Open & Tailor in FlowFRU")
+  );
+  assert.ok(popupHtml.includes('id="clip-title"'));
+  assert.ok(popupHtml.includes('id="clip-company"'));
+  assert.ok(popupHtml.includes('id="clip-location"'));
+  assert.ok(popupHtml.includes('id="clip-posted-at"'));
+  assert.ok(popupHtml.includes('id="clip-url"'));
+  assert.ok(popupHtml.includes('id="clip-description"'));
+
+  // On-demand executeScript clipping
+  assert.ok(popupJs.includes("chrome.scripting.executeScript"));
+
+  // Strict web-only tailoring boundary: no CV editor or tailoring UI in extension
+  assert.ok(!/edit\s+resume|tailor\s+bullets|generate\s+pdf|jsPDF/i.test(popupHtml));
+  assert.ok(!/generateStructuredAtsVectorPdf|jsPDF/i.test(popupJs));
+});
+
+function stripJsComments(source: string): string {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/(^|[^:])\/\/.*$/gm, "$1");
+}
+
+test("Slice 5: static privacy audit confirms zero console logging, zero page localStorage writes, TRUSTED_CONTEXTS enforcement, and tsconfig exclusion", () => {
+  const allFiles = listFilesRecursive(EXTENSION_DIR);
+  const jsFiles = allFiles.filter((f) => f.endsWith(".js"));
+  assert.ok(jsFiles.length >= 5, "Expected extension JS modules");
+
+  for (const file of jsFiles) {
+    const content = stripJsComments(readFileSync(file, "utf8"));
+    const rel = path.relative(process.cwd(), file);
+    assert.ok(
+      !/\bconsole\.(log|debug|info|warn|error)\s*\(/.test(content),
+      `Forbidden console logging found in ${rel} (ADR-0007)`
+    );
+    assert.ok(
+      !/\b(window\.)?(localStorage|sessionStorage)\b/.test(content),
+      `Forbidden page Web Storage access found in ${rel} (ADR-0007)`
+    );
+  }
+
+  const storageSrc = readFileSync(
+    path.join(EXTENSION_DIR, "lib", "storage.js"),
+    "utf8"
+  );
+  const bgSrc = readFileSync(path.join(EXTENSION_DIR, "background.js"), "utf8");
+  assert.ok(storageSrc.includes('accessLevel: "TRUSTED_CONTEXTS"'));
+  assert.ok(bgSrc.includes("ensureTrustedSessionAccessLevel"));
+
+  const tsconfig = JSON.parse(
+    readFileSync(path.join(process.cwd(), "tsconfig.json"), "utf8")
+  ) as { exclude?: string[] };
+  assert.ok(
+    Array.isArray(tsconfig.exclude) && tsconfig.exclude.includes("extension"),
+    'tsconfig.json must exclude "extension"'
+  );
+});
