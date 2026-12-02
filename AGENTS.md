@@ -3,7 +3,7 @@
 ## Domain Documentation
 
 - Canonical domain glossary: `GLOSSARY.md` (use these exact terms in specs, issues, code, and UI).
-- Architecture Decision Records: `docs/adr/` (`0001`–`0004`).
+- Architecture Decision Records: `docs/adr/` (`0001`–`0007`).
 - Current codebase audit baseline: `docs/audit.md`.
 
 ## Issue Tracker & Triage Labels
