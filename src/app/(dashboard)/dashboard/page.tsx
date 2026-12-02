@@ -24,6 +24,7 @@ export default async function DashboardPage({
     fullName,
     profiles,
     activeProfileId,
+    careerMemories,
     candidate,
     candidateLanguages,
     isGuest,
@@ -35,6 +36,7 @@ export default async function DashboardPage({
       fullName={fullName}
       initialProfiles={profiles}
       initialActiveProfileId={activeProfileId}
+      careerMemories={careerMemories}
       candidate={candidate}
       candidateLanguages={candidateLanguages}
       isGuest={isGuest}

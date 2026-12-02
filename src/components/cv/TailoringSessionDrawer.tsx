@@ -11,12 +11,20 @@ import {
 } from "react";
 import Link from "next/link";
 import { AnimatePresence, motion } from "framer-motion";
+import type { CareerMemoryRecord } from "@/lib/career-memory-types";
 import type {
   CloudResumeProfile,
   JobPosting,
   StructuredResumeContent,
 } from "@/lib/types";
 import type { CandidateDashboardContext } from "@/lib/dashboard-jobs";
+import { findCareerMemoryCoveredKeywords } from "@/lib/tailoring-potential";
+import { computeHarnessDiagnosticsSnapshot } from "@/lib/llm/tailoring-harness/ats-diagnostics";
+import type {
+  BulletVerificationWarning,
+  TailoringDepth,
+  TailoringHarnessUsage,
+} from "@/lib/llm/tailoring-harness/types";
 import {
   projectLanguagesForResume,
   resolveStructuredResumeContent,
@@ -42,12 +50,10 @@ import {
   TAILORING_PROGRESS_STAGES,
   TWEAK_PROGRESS_STAGES,
   commitUseTailoredCv,
-  evaluateTailoredResumeScore,
   formatLlmConnectionBadge,
   getProgressStageMessage,
   planUseTailoredCv,
-  runStructuredTailoring,
-  runTweakChatTurn,
+  runTailoringHarnessClient,
   type TailorableSectionKey,
   type TailoringChatMessage,
   type TailoringProgressStage,
@@ -64,10 +70,16 @@ export interface TailoringSessionDrawerProps {
   job: JobPosting | null;
   profiles: CloudResumeProfile[];
   activeProfile: CloudResumeProfile | null;
+  careerMemories?: CareerMemoryRecord[];
   candidate?: CandidateDashboardContext | null;
   candidateLanguages?: readonly LanguageProficiencyEntry[];
   onClose: () => void;
   onProfilesUpdated?: (payload: ResumeProfilesPayload) => void;
+  /** Integration seam for #61 (Contextual Career Interview launch inside Tailoring Session). */
+  onLaunchCareerInterview?: (context: {
+    job: JobPosting;
+    weakBulletPaths: string[];
+  }) => void;
 }
 
 const QUICK_TWEAK_PROMPTS = [
@@ -349,10 +361,12 @@ export function TailoringSessionDrawer({
   job,
   profiles,
   activeProfile,
+  careerMemories = [],
   candidate = null,
   candidateLanguages,
   onClose,
   onProfilesUpdated,
+  onLaunchCareerInterview,
 }: TailoringSessionDrawerProps) {
   const {
     status: byokStatus,
@@ -366,11 +380,24 @@ export function TailoringSessionDrawer({
   );
 
   const [stage, setStage] = useState<"configure" | "generated">("configure");
+  const [tailoringDepth, setTailoringDepth] = useState<TailoringDepth>("quick");
   const [selectedBaseProfileId, setSelectedBaseProfileId] = useState<string>("");
   const [selectedKeywords, setSelectedKeywords] = useState<string[]>([]);
   const [selectedSections, setSelectedSections] = useState<TailorableSectionKey[]>([
     ...TAILORABLE_SECTIONS,
   ]);
+  const [harnessUsage, setHarnessUsage] = useState<TailoringHarnessUsage | null>(
+    null
+  );
+  const [verificationWarnings, setVerificationWarnings] = useState<
+    BulletVerificationWarning[]
+  >([]);
+  const [lockedFieldWarnings, setLockedFieldWarnings] = useState<string[]>([]);
+  const [beforeKeywordCoverageFixed, setBeforeKeywordCoverageFixed] =
+    useState<number>(0);
+  const [beforeWritingScoreFixed, setBeforeWritingScoreFixed] = useState<
+    number | null
+  >(null);
 
   // Ref-isolated text inputs (zero parent re-renders while typing)
   const focusNotesRef = useRef("");
@@ -485,12 +512,16 @@ export function TailoringSessionDrawer({
     setInitialCvTitle("");
     setSessionResetKey(`${job.id}_${Date.now()}`);
     setStage("configure");
+    setTailoringDepth("quick");
     setSelectedBaseProfileId(defaultProfileId);
     setSelectedKeywords([]);
     setSelectedSections([...TAILORABLE_SECTIONS]);
     setTailoredStructured(null);
     setTailoredMarkdown("");
     setScoreDocInput(null);
+    setHarnessUsage(null);
+    setVerificationWarnings([]);
+    setLockedFieldWarnings([]);
     setEditorView("paper");
     setChatMessages([]);
     setErrorMessage(null);
@@ -538,33 +569,62 @@ export function TailoringSessionDrawer({
     }
   }, [stage, chatMessages.length]);
 
-  // Live Before snapshot (Configure stage)
-  const beforeSnapshot = useMemo(() => {
+  // Live Before snapshot (Configure stage) — includes $0-LLM Writing & Keyword diagnostics
+  const beforeDiagnostics = useMemo(() => {
     if (!job || !baseProfile || !baseStructured) return null;
-    return evaluateTailoredResumeScore(
-      baseStructured,
-      baseMarkdown,
-      baseProfile,
+    return computeHarnessDiagnosticsSnapshot({
+      structured: baseStructured,
+      markdown: baseMarkdown,
+      profileMeta: baseProfile,
       job,
-      scoringOptions
-    );
+      scoringOptions,
+    });
   }, [job, baseProfile, baseStructured, baseMarkdown, scoringOptions]);
 
+  const beforeSnapshot = useMemo(() => {
+    if (!beforeDiagnostics) return null;
+    return {
+      score: beforeDiagnostics.matchScore,
+      breakdown: beforeDiagnostics.breakdown,
+      checklist: beforeDiagnostics.checklist,
+    };
+  }, [beforeDiagnostics]);
+
+  const careerMemoryCoveredSet = useMemo(() => {
+    if (!beforeDiagnostics || careerMemories.length === 0) {
+      return new Set<string>();
+    }
+    const { coveredSkills } = findCareerMemoryCoveredKeywords(
+      beforeDiagnostics.checklist.missingKeywords,
+      careerMemories
+    );
+    return new Set(coveredSkills.map((s) => s.toLowerCase()));
+  }, [beforeDiagnostics, careerMemories]);
+
   // Debounced After snapshot (Generated stage — immediate on AI turn, debounced on manual typing)
-  const afterSnapshot = useMemo(() => {
+  const afterDiagnostics = useMemo(() => {
     if (!job || !baseProfile || !scoreDocInput) return null;
-    return evaluateTailoredResumeScore(
-      scoreDocInput.structured,
-      scoreDocInput.markdown,
-      {
+    return computeHarnessDiagnosticsSnapshot({
+      structured: scoreDocInput.structured,
+      markdown: scoreDocInput.markdown,
+      profileMeta: {
         id: baseProfile.id,
         name: baseProfile.name,
         targetRole: job.title || baseProfile.targetRole,
       },
       job,
-      scoringOptions
-    );
+      scoringOptions,
+    });
   }, [job, baseProfile, scoreDocInput, scoringOptions]);
+
+  const afterSnapshot = useMemo(() => {
+    if (!afterDiagnostics) return null;
+    return {
+      score: afterDiagnostics.matchScore,
+      breakdown: afterDiagnostics.breakdown,
+      checklist: afterDiagnostics.checklist,
+    };
+  }, [afterDiagnostics]);
 
   const scheduleDebouncedScoreUpdate = useCallback(
     (structured: StructuredResumeContent, markdown: string) => {
@@ -654,30 +714,26 @@ export function TailoringSessionDrawer({
     setShowOverridePicker(false);
 
     try {
-      const result = await runStructuredTailoring({
+      const result = await runTailoringHarnessClient({
+        mode: tailoringDepth,
         baseProfile,
         baseStructured,
         job,
         selectedKeywords,
         selectedSections,
         additionalNotes: focusNotesRef.current.trim() || undefined,
+        scoringOptions,
       });
 
       const plan = planUseTailoredCv({ profiles, baseProfile, job });
-      const initialAfter = evaluateTailoredResumeScore(
-        result.structuredContent,
-        result.content,
-        {
-          id: baseProfile.id,
-          name: plan.defaultCvTitle,
-          targetRole: job.title || baseProfile.targetRole,
-        },
-        job,
-        scoringOptions
-      );
 
-      setBeforeScoreFixed(beforeSnapshot.score);
-      setBeforeMissingFixed(beforeSnapshot.checklist.missingKeywords);
+      setBeforeScoreFixed(result.beforeDiagnostics.matchScore);
+      setBeforeKeywordCoverageFixed(result.beforeDiagnostics.keywordCoveragePct);
+      setBeforeWritingScoreFixed(result.beforeDiagnostics.writingReport.score);
+      setBeforeMissingFixed(result.beforeDiagnostics.checklist.missingKeywords);
+      setHarnessUsage(result.usage);
+      setVerificationWarnings(result.verification.bulletWarnings);
+      setLockedFieldWarnings(result.verification.lockedFieldViolations);
       cvTitleRef.current = plan.defaultCvTitle;
       setInitialCvTitle(plan.defaultCvTitle);
       setOverrideTargetId(plan.defaultOverrideProfileId ?? baseProfile.id);
@@ -692,7 +748,7 @@ export function TailoringSessionDrawer({
           content: result.assistantReply,
           createdAt: new Date().toISOString(),
           updatedSections: result.modifiedSections,
-          scoreAfter: initialAfter.score,
+          scoreAfter: result.afterDiagnostics.matchScore,
         },
       ]);
       setStage("generated");
@@ -740,29 +796,41 @@ export function TailoringSessionDrawer({
       setApplySuccessMessage(null);
 
       try {
-        const result = await runTweakChatTurn({
-          currentStructured: tailoredStructured,
-          currentContent: tailoredMarkdown,
-          baseProfile,
+        const result = await runTailoringHarnessClient({
+          mode: "quick",
+          baseProfile: {
+            ...baseProfile,
+            content: tailoredMarkdown,
+            parsedSkills: tailoredStructured.skills,
+          },
+          baseStructured: tailoredStructured,
           job,
           selectedKeywords,
           selectedSections,
-          history: chatMessages,
-          instruction,
+          tweakHistory: chatMessages,
+          tweakInstruction: instruction,
+          scoringOptions,
         });
 
-        const updatedScore = evaluateTailoredResumeScore(
-          result.structuredContent,
-          result.content,
-          {
-            id: baseProfile.id,
-            name: cvTitleRef.current.trim() || baseProfile.name,
-            targetRole: job.title || baseProfile.targetRole,
-          },
-          job,
-          scoringOptions
+        setHarnessUsage((prev) =>
+          prev
+            ? {
+                ...result.usage,
+                turnsUsed: prev.turnsUsed + result.usage.turnsUsed,
+                repairTurnsUsed: prev.repairTurnsUsed + result.usage.repairTurnsUsed,
+                promptTokens: prev.promptTokens + result.usage.promptTokens,
+                completionTokens:
+                  prev.completionTokens + result.usage.completionTokens,
+                totalTokens: prev.totalTokens + result.usage.totalTokens,
+                cacheReadTokens:
+                  prev.cacheReadTokens + result.usage.cacheReadTokens,
+                cacheCreationTokens:
+                  prev.cacheCreationTokens + result.usage.cacheCreationTokens,
+              }
+            : result.usage
         );
-
+        setVerificationWarnings(result.verification.bulletWarnings);
+        setLockedFieldWarnings(result.verification.lockedFieldViolations);
         setTailoredStructured(result.structuredContent);
         setTailoredMarkdown(result.content);
         flushImmediateScoreUpdate(result.structuredContent, result.content);
@@ -774,7 +842,7 @@ export function TailoringSessionDrawer({
             content: result.assistantReply,
             createdAt: new Date().toISOString(),
             updatedSections: result.modifiedSections,
-            scoreAfter: updatedScore.score,
+            scoreAfter: result.afterDiagnostics.matchScore,
           },
         ]);
       } catch (err) {
@@ -1106,6 +1174,152 @@ export function TailoringSessionDrawer({
                           </p>
                         </div>
                       </div>
+
+                      {/* Always-On $0-LLM Deterministic Pre-Flight Diagnostics */}
+                      {beforeDiagnostics && (
+                        <div className="mt-4 grid grid-cols-1 gap-2.5 border-t border-line/70 pt-4 sm:grid-cols-3">
+                          <div className="rounded-xl border border-line bg-[#F8FBFE] px-3 py-2.5">
+                            <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate">
+                              JD Keyword Coverage
+                            </span>
+                            <span className="mt-0.5 block font-display text-base font-bold text-ink tabular-nums">
+                              {beforeDiagnostics.keywordCoveragePct}%
+                            </span>
+                            <span className="text-[11px] text-slate">
+                              {beforeDiagnostics.checklist.presentKeywords.length} /{" "}
+                              {beforeDiagnostics.checklist.allKeywords.length} terms
+                            </span>
+                          </div>
+
+                          <div className="rounded-xl border border-line bg-[#F8FBFE] px-3 py-2.5">
+                            <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate">
+                              Writing &amp; Impact Quality
+                            </span>
+                            <span className="mt-0.5 block font-display text-base font-bold text-ink tabular-nums">
+                              {beforeDiagnostics.writingReport.score ?? "—"}
+                              {beforeDiagnostics.writingReport.score !== null ? " / 100" : ""}
+                            </span>
+                            <span className="text-[11px] text-slate">
+                              {beforeDiagnostics.writingReport.findings.length === 0
+                                ? "Clean bullets & strong verbs"
+                                : `${beforeDiagnostics.writingReport.findings.length} rule ${
+                                    beforeDiagnostics.writingReport.findings.length === 1
+                                      ? "finding"
+                                      : "findings"
+                                  }`}
+                            </span>
+                          </div>
+
+                          <div className="rounded-xl border border-line bg-[#F8FBFE] px-3 py-2.5">
+                            <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate">
+                              Verified Career Memory
+                            </span>
+                            <span className="mt-0.5 block font-display text-base font-bold text-ink tabular-nums">
+                              {careerMemories.filter((m) => m.status === "verified").length} ready
+                            </span>
+                            <span className="text-[11px] text-slate">
+                              {careerMemoryCoveredSet.size > 0
+                                ? `Covers ${careerMemoryCoveredSet.size} missing ${
+                                    careerMemoryCoveredSet.size === 1 ? "skill" : "skills"
+                                  }`
+                                : "Grounded facts & metrics"}
+                            </span>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Inline Deepen with Career Interview CTA when weak/unquantified bullets exist */}
+                      {beforeDiagnostics &&
+                        beforeDiagnostics.writingReport.interviewCandidatePaths.length > 0 && (
+                          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-deep/20 bg-sky-soft/35 px-3.5 py-2.5 text-xs">
+                            <span className="text-ink/90">
+                              <strong className="text-sky-deep">
+                                {beforeDiagnostics.writingReport.interviewCandidatePaths.length}{" "}
+                                {beforeDiagnostics.writingReport.interviewCandidatePaths.length === 1
+                                  ? "bullet lacks"
+                                  : "bullets lack"}{" "}
+                                concrete metrics or strong verbs.
+                              </strong>{" "}
+                              Capture verified outcomes before tailoring.
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (onLaunchCareerInterview) {
+                                  onLaunchCareerInterview({
+                                    job,
+                                    weakBulletPaths:
+                                      beforeDiagnostics.writingReport.interviewCandidatePaths,
+                                  });
+                                } else {
+                                  setIsCareerInterviewOpen(true);
+                                }
+                              }}
+                              className="shrink-0 rounded-full bg-white px-3 py-1 text-[11px] font-semibold text-sky-deep shadow-2xs ring-1 ring-sky-deep/25 transition-colors hover:bg-sky-deep hover:text-white"
+                            >
+                              Deepen with Career Interview →
+                            </button>
+                          </div>
+                        )}
+                    </section>
+
+                    {/* Tailoring Depth Selector: Quick Rewrite (maxTurns=1) vs Deep Tailor (maxTurns<=4) */}
+                    <section className="space-y-2.5 rounded-2xl border border-line bg-white p-5 shadow-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-ink">
+                          Tailoring Harness Depth
+                        </h3>
+                        <span className="text-[11px] text-slate">
+                          Locked fields &amp; fact gate always on
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                        <button
+                          type="button"
+                          onClick={() => setTailoringDepth("quick")}
+                          className={`rounded-xl border p-3.5 text-left transition-all ${
+                            tailoringDepth === "quick"
+                              ? "border-sky-deep bg-sky-soft/40 ring-1 ring-sky-deep/20"
+                              : "border-line bg-surface-raised/35 hover:border-ink/20"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-ink">
+                              Quick Rewrite
+                            </span>
+                            <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-sky-deep">
+                              1 turn · Fast
+                            </span>
+                          </div>
+                          <p className="mt-1 text-[11px] leading-snug text-slate">
+                            Single grounded pass using Active Resume, top verified Career Memory,
+                            and ticked keywords.
+                          </p>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setTailoringDepth("deep")}
+                          className={`rounded-xl border p-3.5 text-left transition-all ${
+                            tailoringDepth === "deep"
+                              ? "border-sky-deep bg-sky-soft/40 ring-1 ring-sky-deep/20"
+                              : "border-line bg-surface-raised/35 hover:border-ink/20"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-ink">
+                              Deep Tailor
+                            </span>
+                            <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                              Up to 4 turns · Self-repair
+                            </span>
+                          </div>
+                          <p className="mt-1 text-[11px] leading-snug text-slate">
+                            Gap plan + XYZ/CAR bullet restructuring citing verified Career Memory +
+                            max 1 automatic critic self-repair turn.
+                          </p>
+                        </button>
+                      </div>
                     </section>
 
                     {/* Missing Keyword Checklist (Truthful Opt-In) */}
@@ -1150,21 +1364,50 @@ export function TailoringSessionDrawer({
                       )}
 
                       <div>
-                        <p className="text-[11px] font-semibold text-amber-900">
-                          Missing Keywords to Add ({beforeSnapshot.checklist.missingKeywords.length}) —{" "}
-                          <span className="text-sky-deep">{selectedKeywords.length} ticked</span>
-                        </p>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="text-[11px] font-semibold text-amber-900">
+                            Missing Keywords to Add ({beforeSnapshot.checklist.missingKeywords.length}) —{" "}
+                            <span className="text-sky-deep">{selectedKeywords.length} ticked</span>
+                          </p>
+                          {careerMemoryCoveredSet.size > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const memoryBacked =
+                                  beforeSnapshot.checklist.missingKeywords.filter((kw) =>
+                                    careerMemoryCoveredSet.has(kw.toLowerCase())
+                                  );
+                                setSelectedKeywords((prev) =>
+                                  Array.from(new Set([...prev, ...memoryBacked]))
+                                );
+                              }}
+                              className="text-[11px] font-semibold text-sky-deep hover:underline"
+                            >
+                              Select {careerMemoryCoveredSet.size} from Career Memory
+                            </button>
+                          )}
+                        </div>
                         {beforeSnapshot.checklist.missingKeywords.length > 0 ? (
                           <div className="mt-2 flex flex-wrap gap-2">
                             {beforeSnapshot.checklist.missingKeywords.map((kw) => {
                               const checked = selectedKeywords.includes(kw);
+                              const inCareerMemory = careerMemoryCoveredSet.has(
+                                kw.toLowerCase()
+                              );
                               return (
                                 <label
                                   key={kw}
+                                  title={
+                                    inCareerMemory
+                                      ? "Suggested from your verified Career Memory"
+                                      : undefined
+                                  }
                                   className={`inline-flex cursor-pointer select-none items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-all ${
                                     checked
                                       ? "border-sky-deep bg-sky-soft text-sky-deep shadow-2xs"
-                                      : "border-amber-200 bg-amber-50/40 text-ink hover:border-sky-deep/45 hover:bg-white"
+                                      : inCareerMemory
+                                        ? "border-sky-deep/40 bg-sky-soft/45 text-sky-deep hover:border-sky-deep hover:bg-sky-soft/70"
+                                        : "border-amber-200 bg-amber-50/40 text-ink hover:border-sky-deep/45 hover:bg-white"
                                   }`}
                                 >
                                   <input
@@ -1174,6 +1417,11 @@ export function TailoringSessionDrawer({
                                     className="h-3.5 w-3.5 rounded border-line accent-sky-deep"
                                   />
                                   <span>{kw}</span>
+                                  {inCareerMemory && (
+                                    <span className="rounded-full bg-white/90 px-1.5 py-0.2 text-[10px] font-semibold text-sky-deep">
+                                      Memory
+                                    </span>
+                                  )}
                                 </label>
                               );
                             })}
@@ -1399,6 +1647,87 @@ export function TailoringSessionDrawer({
                           delta={scoreDelta}
                         />
                       </div>
+
+                      {/* Before → After JD Keyword Coverage & Writing Quality + BYOK Turn/Token Readout */}
+                      {afterDiagnostics && (
+                        <div className="grid grid-cols-2 gap-2">
+                          <div className="rounded-xl border border-line bg-[#F8FBFE] px-3 py-2">
+                            <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate">
+                              JD Coverage
+                            </span>
+                            <span className="mt-0.5 block text-xs font-bold text-ink tabular-nums">
+                              {beforeKeywordCoverageFixed}% → {afterDiagnostics.keywordCoveragePct}%
+                            </span>
+                          </div>
+                          <div className="rounded-xl border border-line bg-[#F8FBFE] px-3 py-2">
+                            <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate">
+                              Writing Quality
+                            </span>
+                            <span className="mt-0.5 block text-xs font-bold text-ink tabular-nums">
+                              {beforeWritingScoreFixed ?? "—"} →{" "}
+                              {afterDiagnostics.writingReport.score ?? "—"}/100
+                            </span>
+                          </div>
+                        </div>
+                      )}
+
+                      {harnessUsage && (
+                        <div
+                          aria-label="Tailoring Harness usage readout"
+                          className="flex flex-wrap items-center gap-1.5 text-[10px] font-semibold text-slate"
+                        >
+                          <span className="rounded-full bg-sky-soft/75 px-2 py-0.5 text-sky-deep">
+                            {harnessUsage.mode === "deep" ? "Deep Tailor" : "Quick Rewrite"}
+                          </span>
+                          <span className="rounded-full bg-surface-raised px-2 py-0.5 tabular-nums">
+                            {harnessUsage.turnsUsed}/{harnessUsage.maxTurns} turns
+                          </span>
+                          {harnessUsage.repairTurnsUsed > 0 && (
+                            <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-emerald-700">
+                              {harnessUsage.repairTurnsUsed} auto-repair
+                            </span>
+                          )}
+                          <span className="rounded-full bg-surface-raised px-2 py-0.5 tabular-nums">
+                            {harnessUsage.totalTokens.toLocaleString()} tokens
+                          </span>
+                          {harnessUsage.cacheReadTokens > 0 && (
+                            <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-emerald-700 tabular-nums">
+                              {harnessUsage.cacheReadTokens.toLocaleString()} cached
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Inline Verification Warning Badges */}
+                      {(verificationWarnings.length > 0 || lockedFieldWarnings.length > 0) && (
+                        <div
+                          role="status"
+                          className="space-y-1.5 rounded-xl border border-amber-300 bg-amber-50/80 p-3 text-[11px] text-amber-950"
+                        >
+                          <p className="font-bold">
+                            Verification Gate Notices (
+                            {verificationWarnings.length + lockedFieldWarnings.length})
+                          </p>
+                          <ul className="space-y-1">
+                            {lockedFieldWarnings.slice(0, 3).map((msg, idx) => (
+                              <li key={`lock-${idx}`} className="leading-snug">
+                                • <span className="font-semibold">Locked field preserved:</span>{" "}
+                                {msg}
+                              </li>
+                            ))}
+                            {verificationWarnings.slice(0, 4).map((w, idx) => (
+                              <li key={`warn-${idx}`} className="leading-snug">
+                                •{" "}
+                                <span className="font-mono text-[10px] font-semibold">
+                                  {w.path}
+                                </span>
+                                : {w.reasons[0]}
+                                {w.reverted ? " (reverted to safe original)" : ""}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
 
                       {/* Newly Covered & Remaining Missing Keywords */}
                       {newlyCoveredKeywords.length > 0 && (

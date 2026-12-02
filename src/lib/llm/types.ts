@@ -9,6 +9,8 @@ export interface LLMModelInfo {
   description: string;
   contextWindow: string;
   recommended?: boolean;
+  /** True when discovered dynamically from the provider API rather than only curated. */
+  liveDiscovered?: boolean;
 }
 
 export interface StoredProviderCredentials {
@@ -35,6 +37,14 @@ export interface ByokStatusResponse {
   providers: Record<LLMProvider, ByokProviderStatus>;
 }
 
+export interface ByokModelsResponse {
+  provider: LLMProvider;
+  source: "live" | "fallback";
+  cached: boolean;
+  models: LLMModelInfo[];
+  fallbackReason?: string;
+}
+
 export interface LLMMessage {
   role: "system" | "user" | "assistant";
   content: string;
@@ -47,147 +57,145 @@ export interface LLMCompletionRequest {
   systemPrompt?: string;
   temperature?: number;
   maxTokens?: number;
+  /** When true, attaches provider-native prompt caching breakpoints (e.g. Anthropic ephemeral cache_control). */
+  cacheSystemPrompt?: boolean;
   testOnly?: boolean;
+}
+
+export interface LLMCompletionUsage {
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
+  cacheReadTokens?: number;
+  cacheCreationTokens?: number;
 }
 
 export interface LLMCompletionResponse {
   content: string;
   provider: LLMProvider;
   model: string;
-  usage?: {
-    promptTokens?: number;
-    completionTokens?: number;
-    totalTokens?: number;
-  };
+  usage?: LLMCompletionUsage;
 }
 
 export const SUPPORTED_MODELS: Record<LLMProvider, LLMModelInfo[]> = {
   anthropic: [
     {
-      id: "claude-sonnet-4-5-20250929",
-      name: "Claude Sonnet 4.5",
+      id: "claude-sonnet-5-5",
+      name: "Claude Sonnet 5.5",
       provider: "anthropic",
       description:
-        "Anthropic's flagship balanced model for nuanced resume tailoring and ATS precision.",
+        "Anthropic's flagship balanced model for grounded resume tailoring, Career Interviews, and ATS precision.",
       contextWindow: "200k tokens",
       recommended: true,
     },
     {
-      id: "claude-haiku-4-5-20251001",
-      name: "Claude Haiku 4.5",
+      id: "claude-haiku-5-5",
+      name: "Claude Haiku 5.5",
       provider: "anthropic",
       description:
-        "Ultra-fast, cost-effective model for snappy iterative tailoring and tweak chat.",
+        "Ultra-fast, cost-effective Claude model ideal for Quick Rewrite and interactive tweak chat.",
       contextWindow: "200k tokens",
     },
     {
-      id: "claude-opus-4-1-20250805",
-      name: "Claude Opus 4.1",
+      id: "claude-opus-5-5",
+      name: "Claude Opus 5.5",
       provider: "anthropic",
       description:
-        "Deep executive reasoning and high-complexity career narrative synthesis.",
+        "Deep executive reasoning for high-complexity career synthesis and Deep Tailor sessions.",
       contextWindow: "200k tokens",
     },
     {
-      id: "claude-3-7-sonnet-20250219",
-      name: "Claude 3.7 Sonnet",
+      id: "claude-fable-5-2",
+      name: "Claude Fable 5.2",
       provider: "anthropic",
       description:
-        "Hybrid reasoning Sonnet generation retained for existing configurations.",
+        "High-clarity narrative specialist tuned for crisp executive summaries and career stories.",
       contextWindow: "200k tokens",
     },
   ],
   openai: [
     {
-      id: "gpt-4.1",
-      name: "GPT-4.1",
+      id: "gpt-6.2-sol",
+      name: "GPT-6.2 Sol",
       provider: "openai",
       description:
-        "High-precision instruction following and structured JSON reliability with 1M context.",
+        "OpenAI's flagship balanced model with strong structured JSON compliance and grounded tailoring.",
       contextWindow: "1M tokens",
       recommended: true,
     },
     {
-      id: "gpt-4.1-mini",
-      name: "GPT-4.1 Mini",
+      id: "gpt-6.2-astra",
+      name: "GPT-6.2 Astra",
       provider: "openai",
       description:
-        "Fast, budget-friendly model ideal for quick resume iterations and tweak chat.",
+        "High-depth reasoning model for complex Deep Tailor gap analysis and multi-role synthesis.",
       contextWindow: "1M tokens",
     },
     {
-      id: "gpt-5",
-      name: "GPT-5",
+      id: "gpt-6.1-sol",
+      name: "GPT-6.1 Sol",
       provider: "openai",
       description:
-        "OpenAI's flagship reasoning model for deep qualification-to-requirement mapping.",
-      contextWindow: "400k tokens",
+        "Fast, dependable production model balancing tailoring precision and BYOK token efficiency.",
+      contextWindow: "1M tokens",
     },
     {
-      id: "gpt-5-mini",
-      name: "GPT-5 Mini",
+      id: "gpt-6.1-terra",
+      name: "GPT-6.1 Terra",
       provider: "openai",
       description:
-        "Compact GPT-5 model balancing reasoning quality, speed, and cost.",
-      contextWindow: "400k tokens",
+        "High-throughput workhorse model built for consistent structured extraction and bullet rewrites.",
+      contextWindow: "512k tokens",
     },
     {
-      id: "o4-mini",
-      name: "o4-mini",
+      id: "gpt-6-luna",
+      name: "GPT-6 Luna",
       provider: "openai",
       description:
-        "Fast reasoning model tuned for structured analysis and precise edits.",
-      contextWindow: "200k tokens",
-    },
-    {
-      id: "gpt-4o",
-      name: "GPT-4o",
-      provider: "openai",
-      description:
-        "Balanced omni model retained for existing configurations.",
-      contextWindow: "128k tokens",
-    },
-    {
-      id: "gpt-4o-mini",
-      name: "GPT-4o Mini",
-      provider: "openai",
-      description:
-        "Lightweight omni model for low-cost tailoring iterations.",
-      contextWindow: "128k tokens",
+        "Lightweight, economical OpenAI model ideal for snappy Quick Rewrite and tweak turns.",
+      contextWindow: "256k tokens",
     },
   ],
   gemini: [
     {
-      id: "gemini-2.5-flash",
-      name: "Gemini 2.5 Flash",
+      id: "gemini-4-hydrogen",
+      name: "Gemini 4 Hydrogen",
       provider: "gemini",
       description:
-        "Google's fast, high-value reasoning model with 1M context for instant tailoring.",
+        "Google's fast, high-value flagship model with 1M context for responsive grounded tailoring.",
       contextWindow: "1M tokens",
       recommended: true,
     },
     {
-      id: "gemini-2.5-pro",
-      name: "Gemini 2.5 Pro",
+      id: "gemini-4-neon",
+      name: "Gemini 4 Neon",
       provider: "gemini",
       description:
-        "Top-tier Gemini model for complex role alignment and deep resume synthesis.",
+        "Deep-reasoning Gemini model tuned for thorough Deep Tailor restructuring and verification.",
       contextWindow: "1M tokens",
     },
     {
-      id: "gemini-2.5-flash-lite",
-      name: "Gemini 2.5 Flash-Lite",
+      id: "gemini-4-carbon",
+      name: "Gemini 4 Carbon",
       provider: "gemini",
       description:
-        "Ultra-low-latency, economical model for rapid tailoring tweaks.",
+        "High-efficiency balanced Gemini model for structured JSON adherence and Career Interviews.",
       contextWindow: "1M tokens",
     },
     {
-      id: "gemini-2.0-flash",
-      name: "Gemini 2.0 Flash",
+      id: "gemini-3.8-flash",
+      name: "Gemini 3.8 Flash",
       provider: "gemini",
       description:
-        "Previous-gen Flash model retained for existing configurations.",
+        "Low-latency Flash model well-suited for Quick Rewrite and iterative tweak chat.",
+      contextWindow: "1M tokens",
+    },
+    {
+      id: "gemini-3.5-flash-lite",
+      name: "Gemini 3.5 Flash-Lite",
+      provider: "gemini",
+      description:
+        "Ultra-economical lightweight Flash-Lite model for minimal BYOK token spend.",
       contextWindow: "1M tokens",
     },
   ],
@@ -213,6 +221,25 @@ export function isAllowedModel(provider: LLMProvider, model: unknown): model is 
 export function getDefaultModelForProvider(provider: LLMProvider): string {
   const recommended = SUPPORTED_MODELS[provider].find((m) => m.recommended);
   return recommended?.id ?? SUPPORTED_MODELS[provider][0].id;
+}
+
+/**
+ * Resolves any saved model ID for a provider to a valid current-generation model.
+ * Any retired/legacy model ID (e.g. `claude-sonnet-4-5-20250929`, `gpt-4.1`,
+ * `gpt-4o`, `gemini-2.5-flash`) is migrated cleanly to the provider's current
+ * recommended default so existing accounts never hit upstream 404 errors.
+ */
+export function resolveCurrentModelId(
+  provider: LLMProvider,
+  savedModel: unknown
+): string {
+  if (typeof savedModel === "string") {
+    const trimmed = savedModel.trim();
+    if (isAllowedModel(provider, trimmed)) {
+      return trimmed;
+    }
+  }
+  return getDefaultModelForProvider(provider);
 }
 
 /**
