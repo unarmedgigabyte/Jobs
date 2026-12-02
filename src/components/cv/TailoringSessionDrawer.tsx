@@ -1242,29 +1242,23 @@ export function TailoringSessionDrawer({
                               </strong>{" "}
                               Capture verified outcomes before tailoring.
                             </span>
-                            {onLaunchCareerInterview ? (
-                              <button
-                                type="button"
-                                onClick={() =>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (onLaunchCareerInterview) {
                                   onLaunchCareerInterview({
                                     job,
                                     weakBulletPaths:
                                       beforeDiagnostics.writingReport.interviewCandidatePaths,
-                                  })
+                                  });
+                                } else {
+                                  setIsCareerInterviewOpen(true);
                                 }
-                                className="shrink-0 rounded-full bg-white px-3 py-1 text-[11px] font-semibold text-sky-deep shadow-2xs ring-1 ring-sky-deep/25 transition-colors hover:bg-sky-deep hover:text-white"
-                              >
-                                Deepen with Career Interview →
-                              </button>
-                            ) : (
-                              <Link
-                                href="/memory"
-                                onClick={onClose}
-                                className="shrink-0 rounded-full bg-white px-3 py-1 text-[11px] font-semibold text-sky-deep shadow-2xs ring-1 ring-sky-deep/25 transition-colors hover:bg-sky-deep hover:text-white"
-                              >
-                                Deepen with Career Interview →
-                              </Link>
-                            )}
+                              }}
+                              className="shrink-0 rounded-full bg-white px-3 py-1 text-[11px] font-semibold text-sky-deep shadow-2xs ring-1 ring-sky-deep/25 transition-colors hover:bg-sky-deep hover:text-white"
+                            >
+                              Deepen with Career Interview →
+                            </button>
                           </div>
                         )}
                     </section>
