@@ -54,6 +54,8 @@ import {
 } from "@/lib/llm/tailoring-drawer-session";
 import { MatchScoreDial } from "@/components/jobs/MatchScoreDial";
 import { LLMSettingsModal } from "@/components/llm/LLMSettingsModal";
+import { CareerInterviewModal } from "@/components/memory/CareerInterviewModal";
+import { detectUnquantifiedBullets } from "@/lib/career-interview-types";
 import { PaperResumeCanvas } from "./PaperResumeCanvas";
 import { StructuredResumeForm } from "./StructuredResumeForm";
 
@@ -396,6 +398,7 @@ export function TailoringSessionDrawer({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [showByokCtaInError, setShowByokCtaInError] = useState(false);
   const [isByokModalOpen, setIsByokModalOpen] = useState(false);
+  const [isCareerInterviewOpen, setIsCareerInterviewOpen] = useState(false);
 
   // 5-CV Override Picker & apply success banner
   const [showOverridePicker, setShowOverridePicker] = useState(false);
@@ -516,17 +519,17 @@ export function TailoringSessionDrawer({
     };
   }, [isOpen]);
 
-  // Escape key closes drawer (unless Connect to your LLM modal is open on top)
+  // Escape key closes drawer (unless Connect to your LLM or Career Interview modal is open on top)
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: globalThis.KeyboardEvent) => {
-      if (e.key === "Escape" && !isByokModalOpen) {
+      if (e.key === "Escape" && !isByokModalOpen && !isCareerInterviewOpen) {
         onClose();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, isByokModalOpen, onClose]);
+  }, [isOpen, isByokModalOpen, isCareerInterviewOpen, onClose]);
 
   // Scroll AI Tweak Chat to latest turn
   useEffect(() => {
@@ -988,6 +991,14 @@ export function TailoringSessionDrawer({
                 </div>
 
                 <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsCareerInterviewOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-sky-deep/30 bg-sky-soft/60 px-3.5 py-1.5 text-xs font-semibold text-sky-deep transition-colors hover:bg-sky-soft"
+                  >
+                    <span>Deepen with Career Interview</span>
+                  </button>
+
                   <button
                     type="button"
                     onClick={openLlmModal}
@@ -1753,6 +1764,24 @@ export function TailoringSessionDrawer({
         <LLMSettingsModal
           isOpen={true}
           onClose={() => setIsByokModalOpen(false)}
+        />
+      )}
+
+      {/* Job-contextual Career Interview modal */}
+      {isCareerInterviewOpen && job && (
+        <CareerInterviewModal
+          open={true}
+          onClose={() => setIsCareerInterviewOpen(false)}
+          jobContext={{
+            jobPostingId: job.id,
+            jobTitle: job.title,
+            jobCompany: job.company,
+            missingKeywords:
+              selectedKeywords.length > 0
+                ? selectedKeywords
+                : beforeSnapshot?.checklist.missingKeywords ?? [],
+            unquantifiedBullets: detectUnquantifiedBullets(baseStructured, 5),
+          }}
         />
       )}
     </>
