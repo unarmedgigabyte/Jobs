@@ -27,6 +27,17 @@ export type MultidimensionalScoreBreakdown = {
   itarDetails?: string;
 };
 
+export type TailoringPotentialSummary = {
+  /** Positive score gain unlocked when verified Career Memory skills are tailored into the CV. */
+  delta: number;
+  /** Projected Match Score if verified Career Memory skills are added during tailoring. */
+  potentialScore: number;
+  /** Missing Job Posting skills covered by verified Career Memory. */
+  coveredMissingSkills: string[];
+  /** Verified Career Memory IDs supporting the covered missing skills. */
+  supportingMemoryIds: string[];
+};
+
 export type JobPosting = {
   id: string;
   title: string;
@@ -72,6 +83,8 @@ export type JobPosting = {
   experienceUnlisted?: boolean;
   /** Dynamic 4-axis Score Breakdown computed against Active Resume. */
   multidimensionalScore?: MultidimensionalScoreBreakdown;
+  /** Secondary Tailoring Potential unlocked by verified Career Memory (never inflates matchScore). */
+  tailoringPotential?: TailoringPotentialSummary;
 };
 
 export type CvDiffEntry = {

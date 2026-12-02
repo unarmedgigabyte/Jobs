@@ -201,12 +201,24 @@ export function JobBoardCard({
             View →
           </span>
         ) : (
-          <MatchScoreDial
-            score={job.matchScore}
-            size={compact ? "sm" : "md"}
-            hasResume={hasActiveResume}
-            showLabel={!compact}
-          />
+          <div className="flex flex-col items-end gap-1">
+            <MatchScoreDial
+              score={job.matchScore}
+              size={compact ? "sm" : "md"}
+              hasResume={hasActiveResume}
+              showLabel={!compact}
+            />
+            {hasActiveResume &&
+              job.tailoringPotential &&
+              job.tailoringPotential.delta > 0 && (
+                <span
+                  title={`Tailoring with verified Career Memory covers: ${job.tailoringPotential.coveredMissingSkills.join(", ")}`}
+                  className="max-w-[140px] truncate rounded-full border border-sky-deep/25 bg-sky-soft/75 px-2 py-0.5 text-[10px] font-semibold text-sky-deep"
+                >
+                  +{job.tailoringPotential.delta}% with Career Memory
+                </span>
+              )}
+          </div>
         )}
       </div>
     </article>

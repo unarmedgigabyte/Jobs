@@ -1,5 +1,7 @@
 import type { ApplyScope } from "@/lib/db-types";
+import type { CareerMemoryRecord } from "@/lib/career-memory-types";
 import type { CloudResumeProfile, JobPosting } from "@/lib/types";
+import { computeTailoringPotential } from "@/lib/tailoring-potential";
 import {
   classifyJobHub,
   normalizeHubId,
@@ -69,6 +71,8 @@ export interface DashboardFilterOptions {
   /** When true, includes global middleman remote boards (e.g. when Location is set to Worldwide). */
   includeGlobalRemoteBoards?: boolean;
   activeProfile?: CloudResumeProfile | null;
+  /** Optional verified Career Memories used strictly for secondary Tailoring Potential (never mutates primary Match Score). */
+  careerMemories?: readonly CareerMemoryRecord[];
   candidate?: CandidateDashboardContext | null;
   referenceDate?: Date;
 }
@@ -340,6 +344,9 @@ export function filterAndScoreDashboardJobs(
   const filterActiveOnly = Boolean(options.filterActiveOnly);
   const sortByMatch = Boolean(options.sortByMatch);
   const activeProfile = options.activeProfile ?? null;
+  const verifiedCareerMemories = (options.careerMemories ?? []).filter(
+    (memory) => memory.status === "verified"
+  );
   const candidate = options.candidate ?? null;
   const referenceDate = options.referenceDate ?? new Date();
 
@@ -482,6 +489,27 @@ export function filterAndScoreDashboardJobs(
         job,
         scoringOptions
       );
+      const potential =
+        verifiedCareerMemories.length > 0
+          ? computeTailoringPotential(
+              activeProfile,
+              job,
+              verifiedCareerMemories,
+              scoringOptions,
+              breakdown
+            )
+          : null;
+      const tailoringPotential =
+        potential &&
+        (potential.delta > 0 || potential.coveredMissingSkills.length > 0)
+          ? {
+              delta: potential.delta,
+              potentialScore: potential.potentialScore,
+              coveredMissingSkills: potential.coveredMissingSkills,
+              supportingMemoryIds: potential.supportingMemoryIds,
+            }
+          : undefined;
+
       rankedResults.push({
         experienceRank,
         originalIndex,
@@ -495,6 +523,7 @@ export function filterAndScoreDashboardJobs(
           keySkillsMatched: breakdown.technicalSkills.matched,
           keySkillsMissing: breakdown.technicalSkills.missing,
           multidimensionalScore: breakdown,
+          tailoringPotential,
         },
       });
     } else {
@@ -509,6 +538,7 @@ export function filterAndScoreDashboardJobs(
           experienceUnlisted: experienceClassification.isUnlisted,
           matchScore: 0,
           multidimensionalScore: undefined,
+          tailoringPotential: undefined,
         },
       });
     }

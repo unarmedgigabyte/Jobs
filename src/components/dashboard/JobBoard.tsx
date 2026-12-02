@@ -13,6 +13,7 @@ import {
   WORLDWIDE_LOCATION_OPTION,
   type LocationOption,
 } from "@/lib/location-types";
+import type { CareerMemoryRecord } from "@/lib/career-memory-types";
 import type { CloudResumeProfile, JobPosting } from "@/lib/types";
 import { getEnabledSectors, getSectorById } from "@/lib/sectors";
 import {
@@ -46,6 +47,7 @@ export interface JobBoardProps {
   jobs: JobPosting[];
   profiles?: CloudResumeProfile[];
   activeProfile?: CloudResumeProfile | null;
+  careerMemories?: CareerMemoryRecord[];
   candidate?: CandidateDashboardContext | null;
   isGuest?: boolean;
   initialSearchQuery?: string;
@@ -107,6 +109,7 @@ export function JobBoard({
   jobs,
   profiles: propProfiles,
   activeProfile: propActiveProfile,
+  careerMemories = [],
   candidate = null,
   isGuest = false,
   initialSearchQuery = "",
@@ -269,6 +272,7 @@ export function JobBoard({
         includeGlobalRemoteBoards,
         sortByMatch: isGuest ? false : sortByMatch,
         activeProfile: isGuest ? null : activeProfile,
+        careerMemories: isGuest ? [] : careerMemories,
         candidate,
       }),
     [
@@ -287,6 +291,7 @@ export function JobBoard({
       sortByMatch,
       isGuest,
       activeProfile,
+      careerMemories,
       candidate,
     ]
   );
@@ -784,6 +789,7 @@ export function JobBoard({
               onCustomizeResume={onCustomizeResume}
               profiles={profiles}
               activeProfile={activeProfile}
+              careerMemories={careerMemories}
               candidate={candidate}
               isGuest={isGuest}
               onProfilesUpdated={handleProfilesUpdated}

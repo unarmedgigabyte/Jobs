@@ -420,7 +420,7 @@ test("Slice 3: runStructuredTailoring & runTweakChatTurn enforce BYOK auth (401/
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           provider: "anthropic",
-          model: "claude-3-7-sonnet-20250219",
+          model: "claude-sonnet-5-5",
           apiKey: anthropicSecret,
         }),
       }),
