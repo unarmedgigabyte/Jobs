@@ -25,6 +25,15 @@ Zero-build Manifest V3 companion for FlowFRU that captures live **Job Postings**
 3. Review or edit the extracted fields (`title`, `company`, `location`, `postedAt`, `url`, `description`) and click **Save to FlowFRU**.
 4. Click **Open & Tailor in FlowFRU →** to launch a **Tailoring Session** in the FlowFRU web app.
 
+## Multi-Step ATS Application Autofill
+
+1. Open any employer **ATS** application form (**Workday**, **Greenhouse**, **Lever**, **Ashby**, **Workable**, or any generic portal) and switch to **Application Autofill**.
+2. Click **Scan & Fill This Step** to populate standard **Candidate Profile**, synced **Active Resume** history, 4-dimension **Language Proficiency**, and **Citizenship** fields with visual highlights and 1-click **Undo**. Multi-step wizards automatically re-scan when you advance to the next step without overwriting manual edits.
+3. **Active ATS Vector PDF:** FlowFRU checks whether a CV is already uploaded before attaching via `DataTransfer`. Existing CVs are skipped by default with an explicit **Replace with Active ATS Vector PDF** action and a 1-click **Download Active ATS Vector PDF** fallback.
+4. **Voluntary EEO Response:** Stays OFF unless opted in; click **Fill EEO Fields** per form to fetch zero-cache in-flight and immediately discard from memory.
+5. **Open-Ended Questions:** Never auto-inserted. Click **Draft with Career Memory**, refine iteratively with the interactive **prompt box**, edit freely, then click **Insert Answer** and optionally **Save to Career Memory**.
+6. **Hard Safety Invariant:** The extension **never** clicks final Submit or Apply buttons.
+
 ## Privacy & Architecture Guarantees (ADR-0007)
 
 - **`chrome.storage.local`:** Stores ONLY non-PII connection config (`appBaseUrl`, revocable Extension Token, display metadata, consent flags). Never stores phone, address, resume text, or **EEO Response**.

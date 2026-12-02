@@ -9,8 +9,11 @@
 import {
   clipJobToFlowFru,
   connectWithToken,
+  draftOpenEndedAnswer,
+  fetchActiveResumePdf,
   fetchEeoResponseInFlight,
   getCandidateProfileWithSessionCache,
+  learnOpenEndedAnswer,
   verifyExtensionHealth,
 } from "./api-client.js";
 import {
@@ -217,6 +220,15 @@ export function createBackgroundController(options = {}) {
 
       case "FETCH_EEO_IN_FLIGHT":
         return fetchEeoResponseInFlight(deps);
+
+      case "FETCH_ACTIVE_RESUME_PDF":
+        return fetchActiveResumePdf(deps, payload);
+
+      case "DRAFT_OPEN_ENDED_ANSWER":
+        return draftOpenEndedAnswer(deps, payload);
+
+      case "LEARN_OPEN_ENDED_ANSWER":
+        return learnOpenEndedAnswer(deps, payload);
 
       default:
         return {

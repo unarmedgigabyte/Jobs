@@ -1,0 +1,817 @@
+/**
+ * FlowFRU Browser Extension — Canonical Field Normalization & Lookup Maps
+ *
+ * Adapted from CareerPulse/extension/normalize.js and extended for FlowFRU's
+ * Mexico / LATAM / global markets, 4-dimension CEFR Language Proficiency,
+ * Citizenship / work authorization, and localized EEO Response synonyms.
+ *
+ * Dual-mode UMD module: works directly via Chrome MV3 chrome.scripting.executeScript
+ * (attaches to globalThis.__flowfruNormalize) and via Node/tsx imports in tests.
+ */
+(function (root, factory) {
+  const exportsObj = factory();
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = exportsObj;
+  }
+  if (root) {
+    root.__flowfruNormalize = exportsObj;
+  }
+})(typeof globalThis !== "undefined" ? globalThis : self, function () {
+  "use strict";
+
+  function stripDiacritics(raw) {
+    return String(raw)
+      .normalize("NFKD")
+      .replace(/[\u0300-\u036f]/g, "");
+  }
+
+  function cleanKey(raw) {
+    return stripDiacritics(String(raw ?? ""))
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, " ");
+  }
+
+  // ─── Lookup Tables ────────────────────────────────────────────────────────
+
+  const COUNTRIES = [
+    ["mexico", "mx", "mex", "méxico", "estados unidos mexicanos", "república mexicana", "+52"],
+    ["united states", "us", "usa", "u.s.", "u.s.a.", "united states of america", "america", "estados unidos", "eeuu", "ee.uu.", "+1"],
+    ["canada", "ca", "can", "canadá"],
+    ["spain", "es", "esp", "españa"],
+    ["colombia", "co", "col"],
+    ["argentina", "ar", "arg"],
+    ["chile", "cl", "chl"],
+    ["peru", "pe", "per", "perú"],
+    ["brazil", "br", "bra", "brasil"],
+    ["uruguay", "uy", "ury"],
+    ["costa rica", "cr", "cri"],
+    ["panama", "pa", "pan", "panamá"],
+    ["ecuador", "ec", "ecu"],
+    ["united kingdom", "uk", "gb", "gbr", "great britain", "britain", "england", "reino unido"],
+    ["germany", "de", "deu", "deutschland", "alemania"],
+    ["france", "fr", "fra", "francia"],
+    ["italy", "it", "ita", "italia"],
+    ["netherlands", "nl", "nld", "holland", "the netherlands", "países bajos"],
+    ["portugal", "pt", "prt"],
+    ["ireland", "ie", "irl", "irlanda"],
+    ["switzerland", "ch", "che", "suiza"],
+    ["sweden", "se", "swe", "suecia"],
+    ["poland", "pl", "pol", "polska"],
+    ["australia", "au", "aus"],
+    ["new zealand", "nz", "nzl"],
+    ["india", "in", "ind"],
+    ["singapore", "sg", "sgp"],
+    ["japan", "jp", "jpn"],
+    ["south korea", "kr", "kor", "korea"],
+    ["israel", "il", "isr"],
+    ["philippines", "ph", "phl"],
+  ];
+
+  const MX_STATES = [
+    ["ciudad de mexico", "cdmx", "ciudad de méxico", "mexico city", "df", "d.f.", "distrito federal", "cmx"],
+    ["nuevo leon", "nl", "n.l.", "nuevo león", "nle", "monterrey"],
+    ["jalisco", "jal", "guadalajara"],
+    ["queretaro", "qro", "querétaro", "que"],
+    ["estado de mexico", "edomex", "mex", "estado de méxico", "state of mexico"],
+    ["aguascalientes", "ags", "agu"],
+    ["baja california", "bc", "bcn", "tijuana", "mexicali"],
+    ["baja california sur", "bcs"],
+    ["campeche", "camp", "cam"],
+    ["chiapas", "chis", "chp"],
+    ["chihuahua", "chih", "chh"],
+    ["coahuila", "coah", "coa", "coahuila de zaragoza"],
+    ["colima", "col"],
+    ["durango", "dgo", "dur"],
+    ["guanajuato", "gto", "gua"],
+    ["guerrero", "gro"],
+    ["hidalgo", "hgo", "hid"],
+    ["michoacan", "mich", "mic", "michoacán"],
+    ["morelos", "mor"],
+    ["nayarit", "nay"],
+    ["oaxaca", "oax"],
+    ["puebla", "pue"],
+    ["quintana roo", "qroo", "q. roo", "roo", "cancun", "cancún"],
+    ["san luis potosi", "slp", "san luis potosí"],
+    ["sinaloa", "sin"],
+    ["sonora", "son"],
+    ["tabasco", "tab"],
+    ["tamaulipas", "tamps", "tam"],
+    ["tlaxcala", "tlax", "tla"],
+    ["veracruz", "ver"],
+    ["yucatan", "yuc", "yucatán", "merida", "mérida"],
+    ["zacatecas", "zac"],
+  ];
+
+  const US_STATES = [
+    ["alabama", "al"],
+    ["alaska", "ak"],
+    ["arizona", "az"],
+    ["arkansas", "ar"],
+    ["california", "ca", "calif"],
+    ["colorado", "co"],
+    ["connecticut", "ct", "conn"],
+    ["delaware", "de"],
+    ["florida", "fl", "fla"],
+    ["georgia", "ga"],
+    ["hawaii", "hi"],
+    ["idaho", "id"],
+    ["illinois", "il", "ill"],
+    ["indiana", "in", "ind"],
+    ["iowa", "ia"],
+    ["kansas", "ks", "kans"],
+    ["kentucky", "ky"],
+    ["louisiana", "la"],
+    ["maine", "me"],
+    ["maryland", "md"],
+    ["massachusetts", "ma", "mass"],
+    ["michigan", "mi", "mich"],
+    ["minnesota", "mn", "minn"],
+    ["mississippi", "ms", "miss"],
+    ["missouri", "mo"],
+    ["montana", "mt", "mont"],
+    ["nebraska", "ne", "neb", "nebr"],
+    ["nevada", "nv", "nev"],
+    ["new hampshire", "nh", "n.h."],
+    ["new jersey", "nj", "n.j."],
+    ["new mexico", "nm", "n.m."],
+    ["new york", "ny", "n.y."],
+    ["north carolina", "nc", "n.c."],
+    ["north dakota", "nd", "n.d."],
+    ["ohio", "oh"],
+    ["oklahoma", "ok", "okla"],
+    ["oregon", "or", "ore"],
+    ["pennsylvania", "pa", "penn"],
+    ["rhode island", "ri", "r.i."],
+    ["south carolina", "sc", "s.c."],
+    ["south dakota", "sd", "s.d."],
+    ["tennessee", "tn", "tenn"],
+    ["texas", "tx", "tex"],
+    ["utah", "ut"],
+    ["vermont", "vt"],
+    ["virginia", "va"],
+    ["washington", "wa", "wash"],
+    ["west virginia", "wv", "w.v."],
+    ["wisconsin", "wi", "wis"],
+    ["wyoming", "wy", "wyo"],
+    ["district of columbia", "dc", "d.c.", "washington dc", "washington d.c."],
+  ];
+
+  const CA_PROVINCES = [
+    ["alberta", "ab"],
+    ["british columbia", "bc", "b.c."],
+    ["manitoba", "mb"],
+    ["new brunswick", "nb"],
+    ["newfoundland and labrador", "nl", "newfoundland"],
+    ["northwest territories", "nt", "nwt"],
+    ["nova scotia", "ns", "n.s."],
+    ["nunavut", "nu"],
+    ["ontario", "on", "ont"],
+    ["prince edward island", "pe", "pei"],
+    ["quebec", "qc", "que", "québec"],
+    ["saskatchewan", "sk", "sask"],
+    ["yukon", "yt"],
+  ];
+
+  const DEGREES = [
+    ["high school", "hs", "high school diploma", "ged", "preparatoria", "bachillerato", "secondary education"],
+    ["associate", "associates", "associate's", "aa", "as", "associate degree", "associate's degree", "técnico superior", "tsu"],
+    [
+      "bachelor",
+      "bachelors",
+      "bachelor's",
+      "bs",
+      "b.s.",
+      "ba",
+      "b.a.",
+      "bsc",
+      "b.sc.",
+      "beng",
+      "b.eng.",
+      "bachelor of science",
+      "bachelor of arts",
+      "bachelor's degree",
+      "bachelors degree",
+      "undergraduate",
+      "licenciatura",
+      "ingenieria",
+      "ingeniería",
+      "ing.",
+      "lic.",
+    ],
+    [
+      "master",
+      "masters",
+      "master's",
+      "ms",
+      "m.s.",
+      "ma",
+      "m.a.",
+      "msc",
+      "m.sc.",
+      "meng",
+      "m.eng.",
+      "master of science",
+      "master of arts",
+      "master's degree",
+      "masters degree",
+      "graduate degree",
+      "maestria",
+      "maestría",
+      "posgrado",
+    ],
+    ["mba", "m.b.a.", "master of business administration"],
+    ["doctorate", "doctoral", "phd", "ph.d.", "doctor of philosophy", "doctoral degree", "doctorado"],
+  ];
+
+  const CEFR_LEVELS = [
+    ["a1", "beginner", "beginner (a1)", "basic", "novice", "basico", "básico", "principiante"],
+    ["a2", "elementary", "elementary (a2)", "pre-intermediate", "elementary proficiency", "basico alto"],
+    ["b1", "intermediate", "intermediate (b1)", "limited working", "limited working proficiency", "conversational", "intermedio"],
+    ["b2", "upper intermediate", "upper intermediate (b2)", "professional working", "professional working proficiency", "intermedio alto", "business proficient"],
+    ["c1", "advanced", "advanced (c1)", "full professional", "full professional proficiency", "full professional / fluent (c1)", "fluent", "fluent (c1)", "avanzado", "fluido"],
+    ["c2", "proficient", "proficient (c2)", "mastery", "mastery (c2)", "near native", "near-native"],
+    ["native", "native or bilingual", "native / bilingual", "native or bilingual proficiency", "bilingual", "mother tongue", "nativo", "lengua materna", "bilingue", "bilingüe"],
+  ];
+
+  const LANGUAGES = [
+    ["english", "en", "inglés", "ingles"],
+    ["spanish", "es", "español", "espanol", "castellano"],
+    ["portuguese", "pt", "portugués", "portugues"],
+    ["french", "fr", "francés", "frances"],
+    ["german", "de", "alemán", "aleman"],
+    ["italian", "it", "italiano"],
+    ["mandarin", "chinese", "zh", "chino"],
+    ["japanese", "ja", "japonés", "japones"],
+  ];
+
+  const GENDER = [
+    ["male", "m", "man", "hombre", "masculino", "cis male", "cisgender male"],
+    ["female", "f", "woman", "mujer", "femenino", "cis female", "cisgender female"],
+    ["non-binary", "nb", "nonbinary", "non binary", "no binario", "genderqueer", "gender non-conforming"],
+    [
+      "decline to self-identify",
+      "decline",
+      "prefer not to say",
+      "prefer not to answer",
+      "prefer not to disclose",
+      "do not wish to answer",
+      "choose not to disclose",
+      "i do not wish to self-identify",
+      "decline to answer",
+      "decline to state",
+      "prefiero no responder",
+      "prefiero no decir",
+    ],
+    ["other", "self-describe", "not listed", "otro"],
+  ];
+
+  const RACE_ETHNICITY = [
+    [
+      "hispanic or latino",
+      "hispanic",
+      "latino",
+      "latina",
+      "latinx",
+      "latine",
+      "hispanic/latino",
+      "hispanic or latino/a",
+      "hispano o latino",
+    ],
+    ["white", "caucasian", "white (not hispanic or latino)", "white/caucasian", "blanco"],
+    [
+      "black or african american",
+      "black",
+      "african american",
+      "black/african american",
+      "black or african american (not hispanic or latino)",
+    ],
+    ["asian", "asian american", "east asian", "south asian", "southeast asian", "asian (not hispanic or latino)"],
+    [
+      "american indian or alaska native",
+      "native american",
+      "american indian",
+      "alaska native",
+      "indigenous",
+      "american indian or alaska native (not hispanic or latino)",
+    ],
+    [
+      "native hawaiian or other pacific islander",
+      "native hawaiian",
+      "pacific islander",
+      "nhpi",
+      "native hawaiian or other pacific islander (not hispanic or latino)",
+    ],
+    ["two or more races", "multiracial", "mixed race", "biracial", "two or more races (not hispanic or latino)"],
+    [
+      "decline to self-identify",
+      "decline",
+      "prefer not to say",
+      "prefer not to answer",
+      "prefer not to disclose",
+      "choose not to disclose",
+      "decline to answer",
+      "i do not wish to self-identify",
+      "decline to state",
+      "prefiero no responder",
+    ],
+  ];
+
+  const DISABILITY_STATUS = [
+    [
+      "yes",
+      "i have a disability",
+      "yes, i have a disability",
+      "yes, i have a disability (or previously had a disability)",
+      "disabled",
+      "si, tengo una discapacidad",
+    ],
+    [
+      "no",
+      "i do not have a disability",
+      "no, i do not have a disability",
+      "no, i don't have a disability",
+      "i don't have a disability",
+      "not disabled",
+      "no tengo una discapacidad",
+    ],
+    [
+      "decline to self-identify",
+      "decline",
+      "prefer not to say",
+      "prefer not to answer",
+      "i do not wish to answer",
+      "i don't wish to answer",
+      "do not wish to answer",
+      "choose not to disclose",
+      "decline to answer",
+      "decline to state",
+      "prefiero no responder",
+    ],
+  ];
+
+  const VETERAN_STATUS = [
+    [
+      "i am a protected veteran",
+      "protected veteran",
+      "yes",
+      "veteran",
+      "i am a veteran",
+      "i identify as one or more of the classifications of a protected veteran",
+    ],
+    [
+      "i am not a protected veteran",
+      "not a protected veteran",
+      "no",
+      "not a veteran",
+      "i am not a veteran",
+      "non-veteran",
+      "no soy veterano",
+    ],
+    [
+      "decline to self-identify",
+      "decline",
+      "prefer not to say",
+      "prefer not to answer",
+      "i do not wish to answer",
+      "i don't wish to answer",
+      "do not wish to answer",
+      "choose not to disclose",
+      "decline to answer",
+      "decline to state",
+      "prefiero no responder",
+    ],
+  ];
+
+  const CITIZENSHIP_WORK_AUTH = [
+    [
+      "authorized",
+      "authorized to work",
+      "yes",
+      "citizen",
+      "legally authorized",
+      "legally authorized to work",
+      "i am authorized to work in this country",
+      "autorizado para trabajar",
+    ],
+    ["permanent resident", "green card", "lawful permanent resident", "lpr"],
+    ["require sponsorship", "need sponsorship", "work visa", "visa holder", "h1b", "h-1b", "tn visa"],
+    ["not authorized", "no", "not authorized to work", "not legally authorized"],
+  ];
+
+  const SPONSORSHIP = [
+    [
+      "yes",
+      "y",
+      "si",
+      "sí",
+      "will require sponsorship",
+      "require sponsorship",
+      "need sponsorship",
+      "yes, i will require sponsorship",
+      "i will require sponsorship now or in the future",
+      "yes, now or in the future",
+    ],
+    [
+      "no",
+      "n",
+      "will not require sponsorship",
+      "do not require sponsorship",
+      "no sponsorship required",
+      "no, i will not require sponsorship",
+      "i will not require sponsorship now or in the future",
+      "no, not now or in the future",
+    ],
+  ];
+
+  const BOOLEAN_YES_NO = [
+    ["yes", "y", "true", "1", "si", "sí", "affirmative", "correct"],
+    ["no", "n", "false", "0", "negative"],
+  ];
+
+  const ALL_TABLES = {
+    COUNTRIES,
+    MX_STATES,
+    US_STATES,
+    CA_PROVINCES,
+    DEGREES,
+    CEFR_LEVELS,
+    LANGUAGES,
+    GENDER,
+    RACE_ETHNICITY,
+    DISABILITY_STATUS,
+    VETERAN_STATUS,
+    CITIZENSHIP_WORK_AUTH,
+    SPONSORSHIP,
+    BOOLEAN_YES_NO,
+  };
+
+  // ─── Index Cache ──────────────────────────────────────────────────────────
+
+  const indexCache = new Map();
+
+  function buildIndex(table) {
+    if (indexCache.has(table)) return indexCache.get(table);
+    const index = new Map();
+    for (const group of table) {
+      const canonical = cleanKey(group[0]);
+      for (const variant of group) {
+        index.set(cleanKey(variant), canonical);
+      }
+    }
+    indexCache.set(table, index);
+    return index;
+  }
+
+  function normalizeValue(value, table) {
+    if (value == null) return null;
+    const cleaned = cleanKey(value);
+    if (!cleaned) return null;
+    return buildIndex(table).get(cleaned) || null;
+  }
+
+  function areEquivalent(a, b) {
+    if (a == null || b == null) return false;
+    const cleanA = cleanKey(a);
+    const cleanB = cleanKey(b);
+    if (!cleanA || !cleanB) return false;
+    if (cleanA === cleanB) return true;
+
+    for (const table of Object.values(ALL_TABLES)) {
+      const idx = buildIndex(table);
+      const canonA = idx.get(cleanA);
+      const canonB = idx.get(cleanB);
+      if (canonA && canonB && canonA === canonB) return true;
+    }
+    return false;
+  }
+
+  /**
+   * 3-phase synonym-aware option matcher:
+   *  1. Exact case/accent-insensitive match against target + its canonical forms
+   *  2. Canonical table match (option variant -> canonical matches target canonical)
+   *  3. Substring containment fallback (for tokens >= 3 chars or CEFR code boundary)
+   */
+  function normalizedMatch(options, targetValue, tables) {
+    if (!Array.isArray(options) || options.length === 0 || targetValue == null) {
+      return -1;
+    }
+    const target = cleanKey(targetValue);
+    if (!target) return -1;
+
+    const tablesToUse =
+      Array.isArray(tables) && tables.length > 0
+        ? tables
+        : Object.values(ALL_TABLES);
+
+    const targetCanonicals = new Set([target]);
+    for (const table of tablesToUse) {
+      const idx = buildIndex(table);
+      const canon = idx.get(target);
+      if (canon) targetCanonicals.add(canon);
+    }
+
+    // Phase 1: exact match
+    for (let i = 0; i < options.length; i++) {
+      const optText = cleanKey(options[i]);
+      if (targetCanonicals.has(optText)) return i;
+    }
+
+    // Phase 2: canonical match through tables
+    for (let i = 0; i < options.length; i++) {
+      const optText = cleanKey(options[i]);
+      for (const table of tablesToUse) {
+        const optCanon = buildIndex(table).get(optText);
+        if (optCanon && targetCanonicals.has(optCanon)) return i;
+      }
+    }
+
+    // Phase 2.5: CEFR / synonym token inside parenthetical or compound label (e.g. "Full Professional / Fluent (C1)")
+    for (let i = 0; i < options.length; i++) {
+      const optText = cleanKey(options[i]);
+      for (const table of tablesToUse) {
+        for (const group of table) {
+          const canon = cleanKey(group[0]);
+          if (!targetCanonicals.has(canon)) continue;
+          for (const variant of group) {
+            const v = cleanKey(variant);
+            if (!v) continue;
+            const escaped = v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            if (new RegExp(`(^|[^a-z0-9])${escaped}([^a-z0-9]|$)`).test(optText)) {
+              return i;
+            }
+          }
+        }
+      }
+    }
+
+    // Phase 3: substring fallback (>= 3 chars)
+    for (let i = 0; i < options.length; i++) {
+      const optText = cleanKey(options[i]);
+      if (optText.length < 3 || target.length < 3) continue;
+      for (const canon of targetCanonicals) {
+        if (canon.length < 3) continue;
+        if (optText.includes(canon) || canon.includes(optText)) return i;
+      }
+    }
+
+    return -1;
+  }
+
+  // ─── Field Category Detection ─────────────────────────────────────────────
+
+  const FIELD_PATTERNS = [
+    { pattern: /\b(state|province|region|estado|entidad)\b/i, tables: [MX_STATES, US_STATES, CA_PROVINCES] },
+    { pattern: /\b(countr\w*|pais|país|nationality|citizenship|ciudadania|nacionalidad)\b/i, tables: [COUNTRIES] },
+    { pattern: /\b(degree|education|qualification|diploma|titulo|título|licenciatura)\b/i, tables: [DEGREES] },
+    { pattern: /\b(cefr|proficiency|fluency|language\s*level|english\s*level|spanish\s*level|nivel\s*de\s*ingl\w*|reading|speaking|writing)\b/i, tables: [CEFR_LEVELS] },
+    { pattern: /\b(gender|sex|genero|género)\b/i, tables: [GENDER] },
+    { pattern: /\b(race|racial|ethnicity|ethnic|hispanic|latino)\b/i, tables: [RACE_ETHNICITY] },
+    { pattern: /\b(disabilit\w*|discapacidad)\b/i, tables: [DISABILITY_STATUS] },
+    { pattern: /\b(veteran\w*|veterano)\b/i, tables: [VETERAN_STATUS] },
+    { pattern: /\b(work\s*auth\w*|authorized?\s*to\s*work|legally\s*auth\w*|employment\s*eligib\w*|permiso\s*de\s*trabajo)\b/i, tables: [CITIZENSHIP_WORK_AUTH, BOOLEAN_YES_NO] },
+    { pattern: /\b(sponsorship|visa\s*sponsor\w*|patrocinio)\b/i, tables: [SPONSORSHIP, BOOLEAN_YES_NO] },
+    { pattern: /\b(yes.?no|true.?false|agree|confirm)\b/i, tables: [BOOLEAN_YES_NO] },
+  ];
+
+  function detectFieldCategory(fieldHints) {
+    if (!fieldHints) return [];
+    const combined = cleanKey(
+      Array.isArray(fieldHints) ? fieldHints.join(" ") : String(fieldHints)
+    );
+    const matched = new Set();
+    for (const { pattern, tables } of FIELD_PATTERNS) {
+      if (pattern.test(combined)) {
+        for (const t of tables) matched.add(t);
+      }
+    }
+    return [...matched];
+  }
+
+  // ─── Phone & Name Helpers ─────────────────────────────────────────────────
+
+  const KNOWN_COUNTRY_DIAL_CODES = ["52", "1", "34", "44", "57", "54", "56", "55", "51", "49", "33"];
+
+  function normalizePhone(value) {
+    if (value == null) return "";
+    return String(value).replace(/\D/g, "");
+  }
+
+  function extractCountryDialCode(phone) {
+    const raw = String(phone ?? "").trim();
+    const plusMatch = raw.match(/^\+(\d{1,3})/);
+    if (plusMatch) {
+      for (const cc of KNOWN_COUNTRY_DIAL_CODES) {
+        if (plusMatch[1].startsWith(cc)) return `+${cc}`;
+      }
+      return `+${plusMatch[1]}`;
+    }
+    const digits = normalizePhone(raw);
+    if (digits.length === 12 && digits.startsWith("52")) return "+52";
+    if (digits.length === 11 && digits.startsWith("1")) return "+1";
+    return "";
+  }
+
+  function stripLeadingCountryCode(digits, preferredCountryCode) {
+    let d = normalizePhone(digits);
+    if (!d) return "";
+    const pref = normalizePhone(preferredCountryCode);
+    if (pref && d.startsWith(pref) && d.length - pref.length >= 9) {
+      return d.slice(pref.length);
+    }
+    for (const cc of KNOWN_COUNTRY_DIAL_CODES) {
+      if (d.startsWith(cc) && d.length - cc.length === 10) {
+        return d.slice(cc.length);
+      }
+    }
+    return d;
+  }
+
+  function formatPhoneLike(value, formatHint, options = {}) {
+    if (!value) return "";
+    let d = normalizePhone(value);
+    if (!d) return "";
+
+    if (options.stripCountryCode) {
+      d = stripLeadingCountryCode(d, options.countryCode);
+    }
+
+    if (formatHint) {
+      const hint = String(formatHint);
+      const slotCount = (hint.match(/[_X#0x\d]/gi) || []).length;
+      if (slotCount > 0 && slotCount <= d.length) {
+        let result = "";
+        let di = 0;
+        for (let i = 0; i < hint.length && di < d.length; i++) {
+          const ch = hint[i];
+          if (/[_X#0x\d]/i.test(ch)) {
+            result += d[di++];
+          } else {
+            result += ch;
+          }
+        }
+        if (di < d.length) result += d.slice(di);
+        return result;
+      }
+    }
+
+    if (d.length === 10) {
+      return `(${d.slice(0, 3)}) ${d.slice(3, 6)}-${d.slice(6)}`;
+    }
+    if (d.length === 11 && d[0] === "1") {
+      return `+1 (${d.slice(1, 4)}) ${d.slice(4, 7)}-${d.slice(7)}`;
+    }
+    if (d.length > 10) {
+      return `+${d}`;
+    }
+    return d;
+  }
+
+  function splitFullName(fullName) {
+    const cleaned = String(fullName ?? "").trim().replace(/\s+/g, " ");
+    if (!cleaned) return { firstName: "", lastName: "" };
+    const parts = cleaned.split(" ");
+    if (parts.length === 1) return { firstName: parts[0], lastName: "" };
+    return {
+      firstName: parts[0],
+      lastName: parts.slice(1).join(" "),
+    };
+  }
+
+  // ─── 4-Dimension Language Proficiency Resolver ────────────────────────────
+
+  function resolveLanguageLevel(languageProficiencies, languageName, dimension = "general") {
+    if (!Array.isArray(languageProficiencies) || languageProficiencies.length === 0) {
+      return "";
+    }
+    const targetLang = cleanKey(languageName);
+    const targetCanon = normalizeValue(targetLang, LANGUAGES) || targetLang;
+
+    const match = languageProficiencies.find((entry) => {
+      if (!entry || typeof entry.language !== "string") return false;
+      const entryClean = cleanKey(entry.language);
+      const entryCanon = normalizeValue(entryClean, LANGUAGES) || entryClean;
+      return entryClean === targetLang || entryCanon === targetCanon;
+    });
+
+    if (!match) return "";
+    const dim = cleanKey(dimension);
+    if (dim === "reading" && match.reading) return String(match.reading).trim();
+    if (dim === "speaking" && match.speaking) return String(match.speaking).trim();
+    if (dim === "writing" && match.writing) return String(match.writing).trim();
+    return String(match.general || match.speaking || match.reading || match.writing || "").trim();
+  }
+
+  // ─── Citizenship & Work Authorization Resolver ────────────────────────────
+
+  function canonicalCountryCode(value) {
+    const canon = normalizeValue(value, COUNTRIES);
+    if (canon) return canon;
+    return cleanKey(value);
+  }
+
+  function extractMentionedCountry(text) {
+    const cleaned = cleanKey(text);
+    for (const group of COUNTRIES) {
+      const canon = cleanKey(group[0]);
+      for (const variant of group) {
+        const v = cleanKey(variant);
+        if (v.length < 2 || v.startsWith("+")) continue;
+        // Skip ambiguous 2-letter tokens like "in", "ar", "co", "de", "es" inside sentences
+        if (v.length === 2 && !["us", "uk", "mx"].includes(v)) continue;
+        const escaped = v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        if (new RegExp(`(^|[^a-z])${escaped}([^a-z]|$)`).test(cleaned)) {
+          return canon;
+        }
+      }
+    }
+    return "";
+  }
+
+  function resolveCitizenshipAnswer(profile, fieldHints = {}, options = []) {
+    if (!profile) return "";
+    const hintText = cleanKey(
+      [fieldHints.label, fieldHints.name, fieldHints.id, fieldHints.placeholder]
+        .filter(Boolean)
+        .join(" ")
+    );
+
+    const citizenships = [profile.primaryCitizenship, profile.secondaryCitizenship]
+      .filter(Boolean)
+      .map(canonicalCountryCode)
+      .filter(Boolean);
+
+    const primaryCanon = citizenships[0] || canonicalCountryCode(profile.country || "");
+    const mentionedCountry = extractMentionedCountry(hintText);
+
+    // 1. Sponsorship question: requires sponsorship if NOT a citizen of the mentioned country
+    if (/\b(sponsor|sponsorship|visa\s*sponsor|patrocinio)\b/i.test(hintText)) {
+      const targetCountry = mentionedCountry || "united states";
+      const isCitizen = citizenships.includes(targetCountry);
+      const rawAnswer = isCitizen ? "No" : "Yes";
+      if (Array.isArray(options) && options.length > 0) {
+        const idx = normalizedMatch(options, rawAnswer, [SPONSORSHIP, BOOLEAN_YES_NO]);
+        if (idx >= 0) return options[idx];
+      }
+      return rawAnswer;
+    }
+
+    // 2. Work authorization question
+    if (/\b(work\s*auth|authorized?\s*to\s*work|legally\s*auth|eligib.*work|permiso\s*de\s*trabajo)\b/i.test(hintText)) {
+      const targetCountry = mentionedCountry || primaryCanon;
+      const isAuthorized = Boolean(targetCountry && citizenships.includes(targetCountry));
+      const rawAnswer = isAuthorized ? "Yes" : "No";
+      if (Array.isArray(options) && options.length > 0) {
+        const idx = normalizedMatch(options, rawAnswer, [CITIZENSHIP_WORK_AUTH, BOOLEAN_YES_NO]);
+        if (idx >= 0) return options[idx];
+      }
+      return rawAnswer;
+    }
+
+    // 3. Direct Citizenship / Nationality field
+    if (/\b(citizenship|nationality|ciudadania|nacionalidad)\b/i.test(hintText)) {
+      const candidateVal = profile.primaryCitizenship || profile.country || "";
+      if (Array.isArray(options) && options.length > 0) {
+        const idx = normalizedMatch(options, candidateVal, [COUNTRIES]);
+        if (idx >= 0) return options[idx];
+      }
+      // Return human-friendly canonical country name (Title Case)
+      const canon = canonicalCountryCode(candidateVal);
+      return canon
+        ? canon.replace(/\b\w/g, (c) => c.toUpperCase())
+        : String(candidateVal);
+    }
+
+    return "";
+  }
+
+  return {
+    COUNTRIES,
+    MX_STATES,
+    US_STATES,
+    CA_PROVINCES,
+    DEGREES,
+    CEFR_LEVELS,
+    LANGUAGES,
+    GENDER,
+    RACE_ETHNICITY,
+    DISABILITY_STATUS,
+    VETERAN_STATUS,
+    CITIZENSHIP_WORK_AUTH,
+    SPONSORSHIP,
+    BOOLEAN_YES_NO,
+    ALL_TABLES,
+    stripDiacritics,
+    cleanKey,
+    normalizeValue,
+    areEquivalent,
+    normalizedMatch,
+    detectFieldCategory,
+    normalizePhone,
+    extractCountryDialCode,
+    formatPhoneLike,
+    splitFullName,
+    resolveLanguageLevel,
+    resolveCitizenshipAnswer,
+  };
+});

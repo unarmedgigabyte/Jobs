@@ -12,7 +12,7 @@
         <span class="brand-badge" aria-hidden="true">F</span>
         <div>
           <h1 class="brand-title">FlowFRU</h1>
-          <p class="brand-sub">Job Clipper &amp; Privacy Vault</p>
+          <p class="brand-sub">Job Clipper &amp; Application Autofill</p>
         </div>
       </div>
       <button
@@ -53,7 +53,7 @@
             <strong>15-Min RAM-Only Profile Cache:</strong> Your Candidate Profile stays in trusted-context session RAM only and wipes instantly on Disconnect or browser close.
           </li>
           <li>
-            <strong>Web-Only Tailoring:</strong> Resume editing and tailoring always stay inside the FlowFRU web app.
+            <strong>Web-Only Tailoring &amp; Safe Autofill:</strong> Resume tailoring stays in the FlowFRU web app, and Application Autofill never clicks final Submit buttons.
           </li>
         </ul>
 
@@ -130,7 +130,7 @@
         </form>
       </section>
 
-      <!-- View 3: Connected Workspace & Job Clipper -->
+      <!-- View 3: Connected Workspace (Application Autofill + Job Clipper) -->
       <section id="view-main" class="stack hidden">
         <!-- Connection Status Summary -->
         <div class="status-bar">
@@ -166,8 +166,114 @@
           </button>
         </section>
 
-        <!-- Job Posting Clipper -->
-        <section class="card" aria-labelledby="clipper-heading">
+        <!-- Mode Switcher -->
+        <nav class="tab-bar" role="tablist" aria-label="Extension workspace">
+          <button
+            id="tab-autofill"
+            type="button"
+            role="tab"
+            class="tab-btn"
+            aria-selected="false"
+            aria-controls="panel-autofill"
+          >
+            Application Autofill
+          </button>
+          <button
+            id="tab-clipper"
+            type="button"
+            role="tab"
+            class="tab-btn active"
+            aria-selected="true"
+            aria-controls="panel-clipper"
+          >
+            Clip Job Posting
+          </button>
+        </nav>
+
+        <!-- Tab Panel A: Multi-Step ATS Application Autofill -->
+        <section id="panel-autofill" class="stack hidden" role="tabpanel" aria-labelledby="tab-autofill">
+          <section class="card" aria-labelledby="autofill-heading">
+            <div class="card-header">
+              <div>
+                <h2 id="autofill-heading" class="section-title">Application Autofill</h2>
+                <p id="af-step-summary" class="status-secondary">Inspecting ATS form step…</p>
+              </div>
+              <div class="inline-actions">
+                <span id="af-adapter-badge" class="pill pill-sky">ATS</span>
+                <button id="btn-rescan-step" type="button" class="link-btn">Re-scan</button>
+              </div>
+            </div>
+
+            <div id="af-step-banner" class="notice notice-info hidden" role="status"></div>
+            <div id="af-notice" class="notice notice-info hidden" role="status"></div>
+            <div id="af-error" class="notice notice-error hidden" role="alert"></div>
+
+            <div class="action-row">
+              <button id="btn-fill-step" type="button" class="btn btn-primary btn-grow">
+                Scan &amp; Fill This Step
+              </button>
+              <button id="btn-undo-autofill" type="button" class="btn btn-secondary" disabled>
+                Undo
+              </button>
+            </div>
+          </section>
+
+          <!-- Resume / CV Already-Uploaded Check & ATS Vector PDF Attachment -->
+          <section id="af-resume-card" class="card" aria-labelledby="af-resume-heading">
+            <div class="card-header">
+              <div>
+                <h3 id="af-resume-heading" class="subsection-title">Active ATS Vector PDF</h3>
+                <p id="af-resume-status" class="status-secondary">Checking resume upload input…</p>
+              </div>
+              <span id="af-resume-badge" class="pill pill-muted">Checking</span>
+            </div>
+
+            <div id="af-resume-feedback" class="notice notice-info hidden" role="status"></div>
+
+            <div class="stack-sm">
+              <button id="btn-attach-resume" type="button" class="btn btn-primary btn-full hidden">
+                Attach Active ATS Vector PDF
+              </button>
+              <button id="btn-replace-resume" type="button" class="btn btn-secondary btn-full hidden">
+                Replace with Active ATS Vector PDF
+              </button>
+              <button id="btn-download-resume" type="button" class="btn btn-secondary btn-full">
+                Download Active ATS Vector PDF
+              </button>
+            </div>
+          </section>
+
+          <!-- Voluntary EEO Response (Zero-Cache In-Flight Opt-In) -->
+          <section id="af-eeo-card" class="card card-subtle" aria-labelledby="af-eeo-heading">
+            <div class="card-header">
+              <div>
+                <h3 id="af-eeo-heading" class="subsection-title">Voluntary EEO Response</h3>
+                <p id="af-eeo-status" class="status-secondary">Zero-cache in-flight · OFF by default</p>
+              </div>
+              <button id="btn-fill-eeo" type="button" class="btn btn-secondary btn-sm" disabled>
+                Fill EEO Fields
+              </button>
+            </div>
+            <div id="af-eeo-feedback" class="notice notice-info hidden" role="status"></div>
+          </section>
+
+          <!-- Open-Ended Question Review & Interactive Prompt Box -->
+          <section id="af-open-ended-card" class="card" aria-labelledby="af-open-ended-heading">
+            <div class="card-header">
+              <div>
+                <h3 id="af-open-ended-heading" class="subsection-title">Open-Ended Questions</h3>
+                <p id="af-open-ended-sub" class="status-secondary">
+                  Always reviewed first — never auto-inserted without your click.
+                </p>
+              </div>
+              <span id="af-open-ended-count" class="pill pill-muted">0</span>
+            </div>
+            <div id="open-ended-list" class="stack"></div>
+          </section>
+        </section>
+
+        <!-- Tab Panel B: Job Posting Clipper -->
+        <section id="panel-clipper" class="card" role="tabpanel" aria-labelledby="tab-clipper">
           <div class="card-header">
             <div>
               <h2 id="clipper-heading" class="section-title">Clip Job Posting</h2>
@@ -240,7 +346,7 @@
         </section>
 
         <p class="footer-note">
-          CV tailoring and ATS Vector PDF export happen exclusively inside the FlowFRU web app.
+          CV tailoring stays in the FlowFRU web app. FlowFRU never clicks final Submit or Apply buttons.
         </p>
       </section>
     </main>
