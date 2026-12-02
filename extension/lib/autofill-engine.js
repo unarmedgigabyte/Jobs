@@ -304,7 +304,36 @@
     }
   }
 
-  function createDomEvent(name) {
+  function createDomEvent(name, options = {}) {
+    const key = options && typeof options.key === "string" ? options.key : undefined;
+    if (name === "keydown" || name === "keyup") {
+      if (typeof KeyboardEvent === "function") {
+        return new KeyboardEvent(name, {
+          bubbles: true,
+          cancelable: true,
+          key: key || "Unidentified",
+        });
+      }
+      if (typeof Event === "function") {
+        const evt = new Event(name, { bubbles: true, cancelable: true });
+        try {
+          Object.defineProperty(evt, "key", {
+            value: key || "Unidentified",
+            configurable: true,
+          });
+        } catch {
+          // Ignore non-configurable property on host Event implementation
+        }
+        return evt;
+      }
+      return {
+        type: name,
+        bubbles: true,
+        cancelable: true,
+        key: key || "Unidentified",
+      };
+    }
+
     if (typeof Event === "function") {
       if (name === "input" && typeof InputEvent === "function") {
         return new InputEvent("input", { bubbles: true, cancelable: true, inputType: "insertText" });
@@ -317,14 +346,19 @@
     return { type: name, bubbles: true, cancelable: true };
   }
 
-  function dispatchInputEvents(el, eventNames = ["input", "change", "blur"]) {
+  function dispatchInputEvents(el, eventNames = ["keydown", "input", "keyup", "change", "blur"], options = {}) {
     if (!el || typeof el.dispatchEvent !== "function") return;
     for (const name of eventNames) {
       try {
-        el.dispatchEvent(createDomEvent(name));
+        el.dispatchEvent(createDomEvent(name, options));
       } catch {
         try {
-          el.dispatchEvent({ type: name, bubbles: true, cancelable: true });
+          el.dispatchEvent({
+            type: name,
+            bubbles: true,
+            cancelable: true,
+            ...(options && options.key ? { key: options.key } : {}),
+          });
         } catch {
           // Ignore synthetic dispatch failure
         }
@@ -680,9 +714,70 @@
     }
   }
 
-  function applyValueToField(field, rawValue) {
+  function isCustomCombobox(el, doc) {
+    if (!el || typeof el.getAttribute !== "function") return false;
+    const tag = String(el.tagName || "").toLowerCase();
+    if (tag === "select") return false;
+    const role = String(el.getAttribute("role") || "").toLowerCase();
+    if (role === "combobox") return true;
+    const hasPopup = String(el.getAttribute("aria-haspopup") || "").toLowerCase();
+    if (hasPopup === "listbox") return true;
+    const controls = String(el.getAttribute("aria-controls") || "").trim();
+    if (controls && doc && typeof doc.getElementById === "function") {
+      for (const id of controls.split(/\s+/)) {
+        const controlled = doc.getElementById(id);
+        if (
+          controlled &&
+          (String(controlled.getAttribute?.("role") || "").toLowerCase() === "listbox" ||
+            deepQuerySelectorAll(controlled, '[role="option"]').length > 0)
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function collectComboboxOptions(el, doc) {
+    const options = [];
+    const seen = new Set();
+    const addOption = (opt) => {
+      if (!opt || seen.has(opt)) return;
+      if (opt.disabled || opt.getAttribute?.("aria-disabled") === "true") return;
+      if (isSubmitControl(opt)) return;
+      if (!isElementVisible(opt)) return;
+      seen.add(opt);
+      options.push(opt);
+    };
+
+    const controls = String((el.getAttribute && el.getAttribute("aria-controls")) || "").trim();
+    if (controls && doc) {
+      for (const id of controls.split(/\s+/)) {
+        const listbox =
+          typeof doc.getElementById === "function"
+            ? doc.getElementById(id)
+            : deepQuerySelectorAll(doc, `#${id}`)[0];
+        if (listbox) {
+          for (const opt of deepQuerySelectorAll(listbox, '[role="option"]')) {
+            addOption(opt);
+          }
+        }
+      }
+    }
+
+    if (options.length === 0 && doc) {
+      for (const opt of deepQuerySelectorAll(doc, '[role="option"]')) {
+        addOption(opt);
+      }
+    }
+
+    return options;
+  }
+
+  function applyValueToField(field, rawValue, docOverride) {
     const targetVal = String(rawValue ?? "").trim();
     if (!targetVal) return false;
+    const activeDoc = docOverride || field._doc || (typeof document !== "undefined" ? document : null);
 
     const hintTables = normalize.detectFieldCategory([
       field.label,
@@ -737,9 +832,67 @@
       return true;
     }
 
-    // Standard text / email / tel / url / textarea / combobox / contenteditable
+    // Custom [role="combobox"] / aria-haspopup="listbox" controls
+    if (isCustomCombobox(field.el, activeDoc)) {
+      if (isSubmitControl(field.el)) return false;
+      if (typeof field.el.focus === "function") {
+        field.el.focus();
+      }
+      safeInteractControl(field.el);
+
+      // For searchable input comboboxes, seed text + key events so dynamic listboxes filter/render
+      if (field.tag === "input") {
+        setNativeValue(field.el, targetVal);
+        dispatchInputEvents(field.el, ["keydown", "input", "keyup"], { key: targetVal.slice(-1) || "Unidentified" });
+      }
+
+      const options = collectComboboxOptions(field.el, activeDoc);
+      if (options.length > 0) {
+        const optTexts = options.map(
+          (o) =>
+            readElementText(o) ||
+            String(o.getAttribute?.("aria-label") || o.getAttribute?.("data-value") || o.value || "").trim()
+        );
+        const optValues = options.map(
+          (o) => String(o.getAttribute?.("data-value") || o.value || readElementText(o) || "").trim()
+        );
+
+        let matchIdx = normalize.normalizedMatch(optTexts, targetVal, hintTables);
+        if (matchIdx < 0) {
+          matchIdx = normalize.normalizedMatch(optValues, targetVal, hintTables);
+        }
+        if (matchIdx < 0) {
+          const targetLower = targetVal.toLowerCase();
+          matchIdx = optTexts.findIndex((t) => t.toLowerCase() === targetLower);
+        }
+        if (matchIdx >= 0) {
+          const chosenOption = options[matchIdx];
+          const chosenText = optTexts[matchIdx] || targetVal;
+          safeInteractControl(chosenOption);
+          if (field.tag === "input" && String(field.el.value || "").trim() !== chosenText) {
+            setNativeValue(field.el, chosenText);
+          }
+          dispatchInputEvents(field.el, ["change", "blur"]);
+          markFieldHighlighted(field.el);
+          return true;
+        }
+      }
+
+      // Fallback if no [role="option"] rendered: set native value + Enter + change/blur
+      if (field.tag === "input" || field.isContentEditable) {
+        setNativeValue(field.el, targetVal);
+      }
+      dispatchInputEvents(field.el, ["keydown", "input", "keyup"], { key: "Enter" });
+      dispatchInputEvents(field.el, ["change", "blur"]);
+      markFieldHighlighted(field.el);
+      return true;
+    }
+
+    // Standard text / email / tel / url / textarea / contenteditable
     setNativeValue(field.el, targetVal);
-    dispatchInputEvents(field.el, ["input", "change", "blur"]);
+    dispatchInputEvents(field.el, ["keydown", "input", "keyup", "change", "blur"], {
+      key: targetVal.slice(-1) || "Unidentified",
+    });
     markFieldHighlighted(field.el);
     return true;
   }
@@ -953,13 +1106,17 @@
     for (const el of elements) {
       if (!el || el.disabled) continue;
       if (isSubmitControl(el)) continue;
-      if (!isElementVisible(el)) continue;
 
       const tag = String(el.tagName || "").toLowerCase();
       const type = String(el.type || (el.getAttribute && el.getAttribute("type")) || "").toLowerCase();
       if (type === "hidden" || type === "submit" || type === "button" || type === "image" || type === "reset") {
         continue;
       }
+
+      // ATS platforms (Workday, Greenhouse, Lever, Ashby) routinely hide <input type="file">
+      // visually behind custom dropzones/buttons — always keep non-disabled file inputs discoverable.
+      const isFileInput = tag === "input" && type === "file";
+      if (!isFileInput && !isElementVisible(el)) continue;
 
       if (type === "radio") {
         const groupName = el.name || el.id || `radio_${fieldCounter}`;
@@ -1027,6 +1184,7 @@
         maxLength: typeof el.maxLength === "number" && el.maxLength > 0 ? el.maxLength : undefined,
         isContentEditable: Boolean(el.isContentEditable && tag !== "input" && tag !== "textarea"),
         atsHint: null,
+        _doc: doc,
       };
 
       const adapterHint = matchAdapterHint(el, adapter);
@@ -1206,7 +1364,7 @@
           if (!targetVal) continue;
 
           const snapshot = captureFieldSnapshot(field);
-          const applied = applyValueToField(field, targetVal);
+          const applied = applyValueToField(field, targetVal, doc);
           if (applied) {
             batch.push(snapshot);
             filledCount += 1;
@@ -1259,7 +1417,7 @@
           const targetVal = resolveEeoValue(field, eeoData);
           if (!targetVal) continue;
           const snapshot = captureFieldSnapshot(field);
-          if (applyValueToField(field, targetVal)) {
+          if (applyValueToField(field, targetVal, doc)) {
             batch.push(snapshot);
             filledCount += 1;
           }
@@ -1301,7 +1459,7 @@
       isApplyingProgrammatic = true;
       let applied = false;
       try {
-        applied = applyValueToField(field, text);
+        applied = applyValueToField(field, text, doc);
       } finally {
         isApplyingProgrammatic = false;
       }

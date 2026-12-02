@@ -22,6 +22,10 @@ import {
 import type { ScoringOptions } from "@/lib/scoring";
 import type { StructuredResumeContent } from "@/lib/types";
 import {
+  cloneStructuredResume,
+  extractJsonObject,
+} from "../structured-helpers";
+import {
   sanitizeSelectedSections,
   type TailorableSectionKey,
 } from "../tailoring-drawer-session";
@@ -69,56 +73,6 @@ export interface TailoringHarnessDeps {
   scoringOptions?: ScoringOptions;
 }
 
-function extractJsonObject(rawText: string): Record<string, unknown> | null {
-  const trimmed = rawText.trim();
-  if (!trimmed) return null;
-
-  const fencedRe = /```(?:json)?\s*([\s\S]*?)\s*```/gi;
-  let match: RegExpExecArray | null;
-  while ((match = fencedRe.exec(trimmed)) !== null) {
-    try {
-      const parsed = JSON.parse(match[1].trim());
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        return parsed as Record<string, unknown>;
-      }
-    } catch {
-      // continue
-    }
-  }
-
-  const firstBrace = trimmed.indexOf("{");
-  const lastBrace = trimmed.lastIndexOf("}");
-  if (firstBrace !== -1 && lastBrace > firstBrace) {
-    try {
-      const parsed = JSON.parse(trimmed.slice(firstBrace, lastBrace + 1));
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        return parsed as Record<string, unknown>;
-      }
-    } catch {
-      // fall through
-    }
-  }
-
-  return null;
-}
-
-function cloneStructured(s: StructuredResumeContent): StructuredResumeContent {
-  return {
-    contact: { ...s.contact },
-    summary: s.summary,
-    skills: [...s.skills],
-    experience: s.experience.map((e) => ({ ...e, bullets: [...e.bullets] })),
-    education: s.education.map((e) => ({ ...e })),
-    projects: s.projects.map((p) => ({ ...p, bullets: [...p.bullets] })),
-    ...(s.certifications
-      ? { certifications: s.certifications.map((c) => ({ ...c })) }
-      : {}),
-    ...(s.languages
-      ? { languages: s.languages.map((l) => ({ ...l })) }
-      : {}),
-  };
-}
-
 function buildCandidateStructuredFromParsed(
   parsed: Record<string, unknown>,
   baseStructured: StructuredResumeContent
@@ -147,7 +101,7 @@ function buildCandidateStructuredFromParsed(
   });
 
   if (!normalized) {
-    return cloneStructured(baseStructured);
+    return cloneStructuredResume(baseStructured);
   }
   return normalized;
 }
@@ -467,7 +421,6 @@ export async function runTailoringHarness(
     selectedSections: allowedSections,
     selectedKeywords,
     verifiedMemories: topVerifiedMemories,
-    allMemoriesForGuardTest: request.careerMemories,
     job: request.job,
     revertHardViolations: true,
   });
@@ -536,7 +489,7 @@ export async function runTailoringHarness(
     const parsedRepair = extractJsonObject(repairResponse.content);
 
     // Start from the safe sanitized candidate (preserving already-valid edits & locked fields)
-    const repairedCandidate = cloneStructured(gate.sanitizedStructured);
+    const repairedCandidate = cloneStructuredResume(gate.sanitizedStructured);
     const allowedTargetPaths = new Set(repairTargetsMap.keys());
     const rawChanges = Array.isArray(parsedRepair?.changes)
       ? (parsedRepair.changes as Array<Record<string, unknown>>)
@@ -576,7 +529,6 @@ export async function runTailoringHarness(
       selectedSections: allowedSections,
       selectedKeywords,
       verifiedMemories: topVerifiedMemories,
-      allMemoriesForGuardTest: request.careerMemories,
       job: request.job,
       revertHardViolations: true,
     });

@@ -193,7 +193,7 @@ ${params.selectedKeywords.length > 0 ? params.selectedKeywords.join(", ") : "NON
 
 VERIFIED CAREER MEMORY (ONLY verified metrics/facts below may be cited):
 ${formatVerifiedMemoriesBlock(params.verifiedMemories)}
-${params.gapPlanJson ? `\nGAP & MEMORY PLAN:\n${params.gapPlanJson}\n` : ""}${safeNotes ? `\nCANDIDATE FOCUS NOTES:\n${safeNotes}\n` : ""}${recentHistory ? `\nRECENT CHAT HISTORY:\n${recentHistory}\n` : ""}${safeTweak ? `\nCANDIDATE TWEAK INSTRUCTION:\n${safeTweak}\n` : ""}
+${params.gapPlanJson ? `\nGAP & MEMORY PLAN:\n${params.gapPlanJson}\n` : ""}${safeNotes ? `\nCANDIDATE FOCUS NOTES:\n${safeNotes}\n` : ""}${recentHistory ? `\nRECENT TAILORING CONVERSATION:\n${recentHistory}\n` : ""}${safeTweak ? `\nCANDIDATE TWEAK INSTRUCTION:\n${safeTweak}\n` : ""}
 BASE STRUCTURED RESUME:
 \`\`\`json
 ${JSON.stringify(params.baseStructured, null, 2)}

@@ -403,8 +403,7 @@ test("Slice 2.3: Deterministic numeric grounding, injection sanitization, and ha
     candidateStructured: candidateOutput,
     selectedSections: ["summary", "skills", "experience"], // projects unticked!
     selectedKeywords: ["dbt"], // Snowflake & Airflow NOT ticked
-    verifiedMemories: [verifiedMem], // draftMem intentionally excluded
-    allMemoriesForGuardTest: [verifiedMem, draftMem],
+    verifiedMemories: [verifiedMem, draftMem], // draftMem must never ground claims & its unverified skills are rejected
     job,
   });
 
@@ -445,4 +444,164 @@ test("Slice 2.3: Deterministic numeric grounding, injection sanitization, and ha
   assert.ok(
     bullet1Warning.reasons.some((r) => /Airflow/i.test(r))
   );
+});
+
+test("Slice 2.4: verification gate records lockedFieldViolations and sets passed=false when experience.current, blanked experience dates, or project startDate/endDate are mutated", () => {
+  const baseResume = makeSampleResume();
+
+  // Case 1: experience[0].current flipped & experience[0].startDate/endDate blanked
+  const mutatedExpCandidate: StructuredResumeContent = {
+    ...baseResume,
+    experience: [
+      {
+        ...baseResume.experience[0],
+        current: false,
+        startDate: "",
+        endDate: "",
+      },
+      baseResume.experience[1],
+    ],
+  };
+
+  const expGate = enforceLockedFieldsAndVerify({
+    baseStructured: baseResume,
+    candidateStructured: mutatedExpCandidate,
+    selectedSections: ["experience"],
+    selectedKeywords: [],
+  });
+
+  assert.equal(expGate.passed, false);
+  assert.ok(
+    expGate.lockedFieldViolations.some((v) => v.includes("experience[0].current")),
+    "Must record violation for mutated experience[].current"
+  );
+  assert.ok(
+    expGate.lockedFieldViolations.some((v) => v.includes("experience[0].startDate")),
+    "Must record violation for blanked experience[].startDate"
+  );
+  assert.ok(
+    expGate.lockedFieldViolations.some((v) => v.includes("experience[0].endDate")),
+    "Must record violation for blanked experience[].endDate"
+  );
+  assert.equal(expGate.sanitizedStructured.experience[0].current, true);
+  assert.equal(expGate.sanitizedStructured.experience[0].startDate, "Jan 2022");
+  assert.equal(expGate.sanitizedStructured.experience[0].endDate, "Present");
+
+  // Case 2: projects[0].startDate mutated & projects[0].endDate blanked
+  const mutatedProjCandidate: StructuredResumeContent = {
+    ...baseResume,
+    projects: [
+      {
+        ...baseResume.projects[0],
+        startDate: "2020",
+        endDate: "",
+      },
+    ],
+  };
+
+  const projGate = enforceLockedFieldsAndVerify({
+    baseStructured: baseResume,
+    candidateStructured: mutatedProjCandidate,
+    selectedSections: ["projects"],
+    selectedKeywords: [],
+  });
+
+  assert.equal(projGate.passed, false);
+  assert.ok(
+    projGate.lockedFieldViolations.some((v) => v.includes("projects[0].startDate")),
+    "Must record violation for mutated projects[].startDate"
+  );
+  assert.ok(
+    projGate.lockedFieldViolations.some((v) => v.includes("projects[0].endDate")),
+    "Must record violation for blanked projects[].endDate"
+  );
+  assert.equal(projGate.sanitizedStructured.projects[0].startDate, "2023");
+  assert.equal(projGate.sanitizedStructured.projects[0].endDate, "2023");
+});
+
+test("Slice 2.5: canonical glossary terms, shared structured helpers, and removal of legacy non-harness exports", async () => {
+  const { buildHarnessRewritePrompt } = await import(
+    "../src/lib/llm/tailoring-harness/prompts"
+  );
+  const { buildCareerInterviewSystemPrompt } = await import(
+    "../src/lib/career-interview-types"
+  );
+  const drawerSession = await import(
+    "../src/lib/llm/tailoring-drawer-session"
+  );
+  const { cloneStructuredResume, extractJsonObject } = await import(
+    "../src/lib/llm/structured-helpers"
+  );
+
+  // 1. Legacy non-harness exports removed
+  assert.equal("runStructuredTailoring" in drawerSession, false);
+  assert.equal("runTweakChatTurn" in drawerSession, false);
+
+  // 2. Canonical glossary terms
+  const baseResume = makeSampleResume();
+  const job = makeSampleJob();
+  const rewritePrompt = buildHarnessRewritePrompt({
+    mode: "quick",
+    baseStructured: baseResume,
+    job,
+    selectedKeywords: ["dbt"],
+    selectedSections: ["summary"],
+    verifiedMemories: [],
+    tweakHistory: [
+      {
+        id: "m1",
+        role: "user",
+        content: "Keep bullets concise.",
+        createdAt: "2026-12-01T00:00:00.000Z",
+      },
+    ],
+  });
+  assert.ok(rewritePrompt.includes("RECENT TAILORING CONVERSATION:"));
+  assert.equal(rewritePrompt.includes("RECENT CHAT HISTORY"), false);
+
+  const interviewPrompt = buildCareerInterviewSystemPrompt({
+    mode: "standalone",
+    currentPhase: "scope",
+    activeResumeSummary: "Summary: Data Analyst in Mexico City.",
+  });
+  assert.ok(interviewPrompt.includes("ACTIVE RESUME:\n"));
+  assert.equal(interviewPrompt.includes("ACTIVE RESUME SNAPSHOT"), false);
+
+  const atsSnapshot = computeHarnessDiagnosticsSnapshot({
+    structured: {
+      ...baseResume,
+      skills: ["Excel"],
+      summary: "Generalist.",
+      experience: [
+        {
+          ...baseResume.experience[0],
+          bullets: ["Prepared spreadsheets."],
+        },
+      ],
+      projects: [],
+    },
+    profileMeta: { id: "r1", name: "Base", targetRole: "Analyst" },
+    job,
+  });
+  assert.ok(
+    atsSnapshot.ats.recommendations.some((r) => /keyword gaps/i.test(r)),
+    "ATS diagnostics recommendation must use canonical 'keyword gaps' phrasing"
+  );
+  assert.equal(
+    atsSnapshot.ats.recommendations.some((r) => /missing keywords/i.test(r)),
+    false
+  );
+
+  // 3. Shared structured helpers work cleanly and deep-clone nested arrays
+  const cloned = cloneStructuredResume(baseResume);
+  cloned.skills.push("Airflow");
+  cloned.experience[0].bullets[0] = "Mutated";
+  assert.equal(baseResume.skills.includes("Airflow"), false);
+  assert.notEqual(baseResume.experience[0].bullets[0], "Mutated");
+
+  assert.deepEqual(extractJsonObject('Here is JSON:\n```json\n{"ok": true}\n```'), {
+    ok: true,
+  });
+  assert.deepEqual(extractJsonObject('prefix {"count": 2} suffix'), { count: 2 });
+  assert.equal(extractJsonObject("no json here"), null);
 });

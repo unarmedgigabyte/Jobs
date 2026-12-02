@@ -176,7 +176,9 @@ export async function handleTestByok(
     const storedProviderCreds = stored?.providers[provider];
     const requestedModel =
       body.model !== undefined && body.model !== null && body.model !== ""
-        ? body.model
+        ? typeof body.model === "string"
+          ? body.model.trim()
+          : body.model
         : storedProviderCreds?.model ?? getDefaultModelForProvider(provider);
 
     if (!isAllowedModel(provider, requestedModel)) {

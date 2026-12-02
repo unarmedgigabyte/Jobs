@@ -664,3 +664,190 @@ test("Slice 6a: EEO autofill requires explicit opt-in, discards EEO data after f
   assert.equal(submitBtn.clickCount, 0);
 });
 
+test("Slice 7: discovers visually hidden <input type='file'> (display:none, hidden, sr-only) for CV check & DataTransfer PDF attach while still skipping disabled file inputs and hidden non-file inputs", () => {
+  const DataTransferCtor = createMockDataTransferCtor();
+  const FileCtor = createMockFileCtor();
+  const samplePdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34]);
+
+  // Case 1: Workday/Greenhouse style display:none file input inside visible dropzone (empty -> attaches PDF)
+  const docDisplayNone = new MockDocument("https://acme.wd5.myworkdayjobs.com/en-US/apply");
+  const hiddenFileInput = el("input", {
+    "data-automation-id": "file-upload-input-ref",
+    type: "file",
+  });
+  hiddenFileInput.style.display = "none";
+  const hiddenTextInput = el("input", {
+    id: "hidden-non-file",
+    name: "first_name",
+    type: "text",
+  });
+  hiddenTextInput.style.display = "none";
+  const disabledFileInput = el("input", {
+    id: "disabled-file",
+    name: "resume",
+    type: "file",
+    disabled: true,
+  });
+  disabledFileInput.style.display = "none";
+  const dropzone = el("div", { "data-automation-id": "resumeSection" }, [
+    el("button", { type: "button", textContent: "Select files" }),
+    disabledFileInput,
+    hiddenFileInput,
+    hiddenTextInput,
+  ]);
+  docDisplayNone.body.appendChild(dropzone);
+
+  const session1 = createAutofillSession({ doc: docDisplayNone, url: docDisplayNone.location.href });
+  const scan1 = session1.scanStep();
+  assert.equal(scan1.resumeStatus.hasFileInput, true, "display:none <input type='file'> must be discovered");
+  assert.equal(scan1.resumeStatus.alreadyUploaded, false);
+  assert.equal(scan1.standardFieldCount, 0, "hidden non-file inputs must still be skipped");
+
+  const attachRes1 = session1.attachResumePdf(
+    samplePdfBytes,
+    "Sofia Garza - Resume.pdf",
+    { DataTransferCtor, FileCtor }
+  );
+  assert.equal(attachRes1.ok, true);
+  assert.equal(attachRes1.status, "attached");
+  assert.equal(hiddenFileInput.files.length, 1);
+  assert.equal(hiddenFileInput.files[0].name, "Sofia Garza - Resume.pdf");
+  assert.equal(disabledFileInput.files.length, 0, "disabled file inputs must be skipped");
+
+  // Case 2: hidden-attribute <input type="file" hidden> with already-uploaded CV card -> detects CV without overwriting
+  const docHiddenAttr = new MockDocument("https://boards.greenhouse.io/nubank/jobs/88");
+  const attrHiddenFile = el("input", {
+    id: "resume-hidden",
+    name: "resume",
+    type: "file",
+    hidden: true,
+  });
+  const uploadedChip = el("span", { textContent: "Sofia_Garza_Existing.pdf" });
+  docHiddenAttr.body.appendChild(
+    el("form", { id: "application_form" }, [
+      el("div", { class: "resume-dropzone" }, [attrHiddenFile, uploadedChip]),
+    ])
+  );
+  const session2 = createAutofillSession({ doc: docHiddenAttr, url: docHiddenAttr.location.href });
+  const scan2 = session2.scanStep();
+  assert.equal(scan2.resumeStatus.hasFileInput, true, "hidden attribute <input type='file'> must be discovered");
+  assert.equal(scan2.resumeStatus.alreadyUploaded, true);
+  assert.equal(scan2.resumeStatus.existingFilename, "Sofia_Garza_Existing.pdf");
+
+  // Case 3: sr-only / aria-hidden file input -> attaches cleanly
+  const docSrOnly = new MockDocument("https://jobs.ashbyhq.com/ramp/abc/application");
+  const srOnlyFile = el("input", {
+    name: "_systemfield_resume",
+    type: "file",
+    class: "sr-only",
+    "aria-hidden": "true",
+  });
+  docSrOnly.body.appendChild(
+    el("form", { class: "ashby-application-form" }, [srOnlyFile])
+  );
+  const session3 = createAutofillSession({ doc: docSrOnly, url: docSrOnly.location.href });
+  const scan3 = session3.scanStep();
+  assert.equal(scan3.resumeStatus.hasFileInput, true, "sr-only/aria-hidden <input type='file'> must be discovered");
+  const attachRes3 = session3.attachResumePdf(
+    samplePdfBytes,
+    "Sofia Garza - Ramp.pdf",
+    { DataTransferCtor, FileCtor }
+  );
+  assert.equal(attachRes3.ok, true);
+  assert.equal(srOnlyFile.files.length, 1);
+});
+
+test("Slice 8: dispatches KeyboardEvent (keydown/keyup) on text inputs and selects matching [role='option'] on custom [role='combobox'] controls", () => {
+  const doc = new MockDocument("https://jobs.ashbyhq.com/ramp/xyz/application");
+
+  // 1. Standard text input checks keydown + keyup alongside input/change/blur
+  const emailInput = el("input", {
+    name: "_systemfield_email",
+    type: "email",
+    "aria-label": "Email",
+  });
+
+  // 2. Custom [role="combobox"] with aria-controls pointing to a dynamically revealed [role="listbox"]
+  const listbox = el("ul", { id: "country-listbox", role: "listbox", hidden: true });
+  const optUs = el("li", { role: "option", id: "opt-us", textContent: "United States" });
+  const optMx = el("li", { role: "option", id: "opt-mx", textContent: "Mexico" });
+  const optCa = el("li", { role: "option", id: "opt-ca", textContent: "Canada" });
+  listbox.appendChild(optUs);
+  listbox.appendChild(optMx);
+  listbox.appendChild(optCa);
+
+  const countryCombo = el("input", {
+    id: "country-combobox",
+    type: "text",
+    role: "combobox",
+    "aria-label": "Country",
+    "aria-haspopup": "listbox",
+    "aria-controls": "country-listbox",
+  });
+
+  // Clicking the combobox opens the listbox (typical Workday/Ashby/Greenhouse React Select behavior)
+  countryCombo.addEventListener("click", () => {
+    listbox.hidden = false;
+    listbox.removeAttribute("hidden");
+  });
+
+  let selectedOptionText = "";
+  for (const opt of [optUs, optMx, optCa]) {
+    opt.addEventListener("click", () => {
+      selectedOptionText = opt.textContent;
+      countryCombo.value = opt.textContent;
+      listbox.hidden = true;
+    });
+  }
+
+  // 3. Fallback [role="combobox"] where no [role="option"] renders -> falls back to native value + Enter
+  const cityCombo = el("input", {
+    id: "city-combobox",
+    type: "text",
+    role: "combobox",
+    "aria-label": "City",
+    "aria-haspopup": "listbox",
+  });
+
+  const submitBtn = el("button", { type: "submit", textContent: "Submit Application" });
+
+  doc.body.appendChild(
+    el("form", { class: "ashby-application-form" }, [
+      emailInput,
+      countryCombo,
+      listbox,
+      cityCombo,
+      submitBtn,
+    ])
+  );
+
+  const session = createAutofillSession({ doc, url: doc.location.href });
+  const result = session.fillStandardFields(SAMPLE_PROFILE_PAYLOAD);
+  assert.equal(result.ok, true);
+
+  // KeyboardEvent (keydown & keyup) dispatched on standard input
+  assert.equal(emailInput.value, "sofia.garza@flowfru.mx");
+  assert.ok(emailInput.events.some((e) => e.type === "keydown"), "keydown must be dispatched");
+  assert.ok(emailInput.events.some((e) => e.type === "keyup"), "keyup must be dispatched");
+  assert.ok(emailInput.events.some((e) => e.type === "input"));
+  assert.ok(emailInput.events.some((e) => e.type === "change"));
+  assert.ok(emailInput.events.some((e) => e.type === "blur"));
+
+  // Custom [role="combobox"] opened popup and clicked matching [role="option"]
+  assert.ok(countryCombo.clickCount >= 1, "combobox must be clicked to open popup");
+  assert.equal(optMx.clickCount, 1, "matching [role='option'] must be clicked");
+  assert.equal(optUs.clickCount, 0);
+  assert.equal(selectedOptionText, "Mexico");
+  assert.equal(countryCombo.value, "Mexico");
+  assert.ok(countryCombo.events.some((e) => e.type === "change"));
+  assert.ok(countryCombo.events.some((e) => e.type === "blur"));
+
+  // Fallback combobox without rendered options sets native value + Enter key event
+  assert.equal(cityCombo.value, "Mexico City");
+  assert.ok(
+    cityCombo.events.some((e) => e.type === "keydown" && e.key === "Enter"),
+    "fallback combobox must dispatch Enter keydown"
+  );
+  assert.equal(submitBtn.clickCount, 0);
+});
+

@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import { FIELD, SELECT_FIELD } from "@/lib/field-styles";
 import {
   filterCareerMemories,
+  mergeCareerMemories,
   type CareerMemoryKind,
   type CareerMemoryProvenance,
   type CareerMemoryRecord,
@@ -156,15 +157,7 @@ export function CareerMemoryWorkspace({
     changedMemories: CareerMemoryRecord[]
   ) => {
     if (changedMemories.length === 0) return;
-    setMemories((prev) => {
-      const byId = new Map(prev.map((m) => [m.id, m]));
-      for (const mem of changedMemories) {
-        byId.set(mem.id, mem);
-      }
-      const next = Array.from(byId.values());
-      next.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-      return next;
-    });
+    setMemories((prev) => mergeCareerMemories(prev, changedMemories));
   };
 
   const resumableInterviewSessions = useMemo(

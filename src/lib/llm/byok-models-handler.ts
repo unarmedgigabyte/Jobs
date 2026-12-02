@@ -3,6 +3,7 @@ import { EncryptionConfigError } from "@/lib/encryption";
 import {
   ALLOWED_LLM_PROVIDERS,
   SUPPORTED_MODELS,
+  isAllowedModel,
   isAllowedProvider,
   type ByokModelsResponse,
   type LLMModelInfo,
@@ -41,28 +42,6 @@ function buildCacheKey(userId: string, provider: LLMProvider): string {
   return `${userId}:${provider}`;
 }
 
-function isSafeModelId(id: string): boolean {
-  return /^[a-zA-Z0-9._:-]{2,100}$/.test(id);
-}
-
-function isExcludedOpenAiModel(id: string): boolean {
-  const lower = id.toLowerCase();
-  return (
-    lower.includes("embedding") ||
-    lower.includes("whisper") ||
-    lower.includes("tts") ||
-    lower.includes("dall-e") ||
-    lower.includes("moderation") ||
-    lower.includes("audio") ||
-    lower.includes("realtime") ||
-    lower.includes("image") ||
-    lower.includes("transcribe") ||
-    lower.includes("search") ||
-    lower.startsWith("babbage") ||
-    lower.startsWith("davinci")
-  );
-}
-
 function mergeDiscoveredWithCurated(
   provider: LLMProvider,
   discovered: Array<{ id: string; name?: string }>
@@ -72,8 +51,15 @@ function mergeDiscoveredWithCurated(
   const seen = new Set<string>();
   const merged: LLMModelInfo[] = [];
 
+  // Filter strictly through the shared provider-scoped allowlist gate so every
+  // returned model is guaranteed usable by PUT /api/byok, POST /api/byok/test,
+  // Tailoring Harness, Career Interview, and Extension routes.
+  const allowlistedDiscovered = discovered.filter((d) =>
+    isAllowedModel(provider, d.id)
+  );
+
   // Keep curated models that appear in live response first (preserving curated ordering & descriptions)
-  const discoveredIds = new Set(discovered.map((d) => d.id));
+  const discoveredIds = new Set(allowlistedDiscovered.map((d) => d.id));
   for (const model of curated) {
     if (discoveredIds.has(model.id)) {
       seen.add(model.id);
@@ -81,9 +67,9 @@ function mergeDiscoveredWithCurated(
     }
   }
 
-  // Append any additional allowlisted or newly discovered provider models
-  for (const item of discovered) {
-    if (!isSafeModelId(item.id) || seen.has(item.id)) continue;
+  // Append any additional allowlisted live-discovered provider models
+  for (const item of allowlistedDiscovered) {
+    if (seen.has(item.id)) continue;
     seen.add(item.id);
     const curatedMeta = curatedMap.get(item.id);
     if (curatedMeta) {
@@ -101,7 +87,7 @@ function mergeDiscoveredWithCurated(
     if (merged.length >= 25) break;
   }
 
-  // Always retain curated catalog entries at the end if live list returned empty
+  // Always retain curated catalog entries if live list returned no allowlisted models
   if (merged.length === 0) {
     return curated.map((m) => ({ ...m }));
   }
@@ -134,7 +120,7 @@ async function fetchLiveProviderModels(params: {
     };
     const raw = Array.isArray(json.data) ? json.data : [];
     const discovered = raw
-      .filter((item) => typeof item?.id === "string" && isSafeModelId(item.id))
+      .filter((item) => isAllowedModel("anthropic", item?.id))
       .map((item) => ({
         id: String(item.id),
         name:
@@ -159,12 +145,7 @@ async function fetchLiveProviderModels(params: {
     };
     const raw = Array.isArray(json.data) ? json.data : [];
     const discovered = raw
-      .filter(
-        (item) =>
-          typeof item?.id === "string" &&
-          isSafeModelId(item.id) &&
-          !isExcludedOpenAiModel(item.id)
-      )
+      .filter((item) => isAllowedModel("openai", item?.id))
       .map((item) => ({ id: String(item.id) }));
     return mergeDiscoveredWithCurated("openai", discovered);
   }
@@ -207,7 +188,7 @@ async function fetchLiveProviderModels(params: {
           typeof item.displayName === "string" ? item.displayName : undefined,
       };
     })
-    .filter((item) => isSafeModelId(item.id));
+    .filter((item) => isAllowedModel("gemini", item.id));
 
   return mergeDiscoveredWithCurated("gemini", discovered);
 }

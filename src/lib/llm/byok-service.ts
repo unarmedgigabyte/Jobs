@@ -34,6 +34,13 @@ export class ByokValidationError extends Error {
   }
 }
 
+export class ByokNotConfiguredError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ByokNotConfiguredError";
+  }
+}
+
 export class ByokPersistenceError extends Error {
   constructor(message: string, options?: { cause?: unknown }) {
     super(message, options);
@@ -212,6 +219,114 @@ export async function loadDecryptedByokCredentialsForUser(
   }
 }
 
+export interface ResolveAuthorizedByokProviderParams {
+  supabase: ByokSupabaseClient;
+  userId: string;
+  requestedProvider?: unknown;
+  requestedModel?: unknown;
+  missingAccountMessage?: string;
+  missingProviderMessage?: (provider: LLMProvider) => string;
+}
+
+export interface ResolvedByokProvider {
+  provider: LLMProvider;
+  model: string;
+  apiKey: string;
+}
+
+/**
+ * Shared server-only helper that validates optional provider/model overrides,
+ * decrypts the authenticated user's stored BYOK credentials (never trusting
+ * client-supplied API keys), and returns the allowlisted provider, model, and
+ * decrypted API key.
+ */
+export async function resolveAuthorizedByokProvider(
+  params: ResolveAuthorizedByokProviderParams
+): Promise<ResolvedByokProvider> {
+  const { supabase, userId, requestedProvider: rawProvider, requestedModel: rawModel } =
+    params;
+
+  if (
+    rawProvider !== undefined &&
+    rawProvider !== null &&
+    rawProvider !== "" &&
+    !isAllowedProvider(rawProvider)
+  ) {
+    throw new ByokValidationError(
+      `Unsupported LLM provider. Allowed providers: ${ALLOWED_LLM_PROVIDERS.join(", ")}.`
+    );
+  }
+
+  const requestedProvider: LLMProvider | undefined = isAllowedProvider(rawProvider)
+    ? rawProvider
+    : undefined;
+
+  const hasRequestedModel =
+    rawModel !== undefined && rawModel !== null && rawModel !== "";
+  const normalizedRequestedModel =
+    typeof rawModel === "string" ? rawModel.trim() : rawModel;
+
+  // Fail fast with 400 when caller explicitly supplied both provider and disallowed model
+  if (
+    requestedProvider &&
+    hasRequestedModel &&
+    !isAllowedModel(requestedProvider, normalizedRequestedModel)
+  ) {
+    throw new ByokValidationError(
+      `Model is not in the allowlist for ${requestedProvider}. Allowed models: ${ALLOWED_LLM_MODELS[requestedProvider].join(", ")}.`
+    );
+  }
+
+  let stored: StoredByokCredentials | null;
+  try {
+    stored = await loadDecryptedByokCredentialsForUser(supabase, userId);
+  } catch (error) {
+    if (
+      error instanceof EncryptionConfigError ||
+      error instanceof ByokPersistenceError
+    ) {
+      throw error;
+    }
+    throw new ByokPersistenceError("Unable to load encrypted BYOK credentials.", {
+      cause: error,
+    });
+  }
+
+  if (!stored) {
+    throw new ByokNotConfiguredError(
+      params.missingAccountMessage ??
+        "No BYOK Key configured on your account. Click Connect to your LLM inside Customize Resume to save an encrypted Anthropic, OpenAI, or Google Gemini API key."
+    );
+  }
+
+  const provider: LLMProvider = requestedProvider ?? stored.activeProvider;
+  const providerCreds = stored.providers[provider];
+
+  if (!providerCreds?.apiKey) {
+    throw new ByokNotConfiguredError(
+      params.missingProviderMessage
+        ? params.missingProviderMessage(provider)
+        : `No BYOK Key configured for ${provider}. Click Connect to your LLM inside Customize Resume to save your encrypted ${provider} API key.`
+    );
+  }
+
+  const model = hasRequestedModel
+    ? normalizedRequestedModel
+    : resolveCurrentModelId(provider, providerCreds.model);
+
+  if (!isAllowedModel(provider, model)) {
+    throw new ByokValidationError(
+      `Model is not in the allowlist for ${provider}. Allowed models: ${ALLOWED_LLM_MODELS[provider].join(", ")}.`
+    );
+  }
+
+  return {
+    provider,
+    model,
+    apiKey: providerCreds.apiKey,
+  };
+}
+
 export async function getByokStatus(
   deps: ByokServiceDeps = {}
 ): Promise<ByokStatusResponse> {
@@ -244,7 +359,9 @@ export async function saveByokCredentials(
   const requestedModel =
     input.model === undefined || input.model === null || input.model === ""
       ? getDefaultModelForProvider(provider)
-      : input.model;
+      : typeof input.model === "string"
+        ? input.model.trim()
+        : input.model;
 
   if (!isAllowedModel(provider, requestedModel)) {
     throw new ByokValidationError(

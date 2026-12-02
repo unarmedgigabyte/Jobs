@@ -25,7 +25,11 @@ import {
   buildKeywordChecklist,
   type KeywordChecklistSummary,
 } from "./tailoring-engine";
-import { callLLM, LlmClientError } from "./client";
+import { LlmClientError } from "./client";
+import {
+  cloneStructuredResume,
+  extractJsonObject,
+} from "./structured-helpers";
 import type {
   TailoringDepth,
   TailoringHarnessResult,
@@ -190,31 +194,6 @@ export function sanitizeSelectedSections(
   return out;
 }
 
-function cloneStructuredResume(
-  structured: StructuredResumeContent
-): StructuredResumeContent {
-  return {
-    contact: { ...structured.contact },
-    summary: structured.summary,
-    skills: [...structured.skills],
-    experience: structured.experience.map((entry) => ({
-      ...entry,
-      bullets: [...entry.bullets],
-    })),
-    education: structured.education.map((entry) => ({ ...entry })),
-    projects: structured.projects.map((entry) => ({
-      ...entry,
-      bullets: [...entry.bullets],
-    })),
-    ...(structured.certifications
-      ? { certifications: structured.certifications.map((entry) => ({ ...entry })) }
-      : {}),
-    ...(structured.languages
-      ? { languages: structured.languages.map((entry) => ({ ...entry })) }
-      : {}),
-  };
-}
-
 function formatEditableSchemaExample(selectedSections: TailorableSectionKey[]): string {
   const fields: string[] = [
     `  "assistantReply": "Concise 1-2 sentence summary of honest edits applied."`,
@@ -329,41 +308,6 @@ Return a single valid JSON object inside a \`\`\`json\`\`\` code block containin
 ${formatEditableSchemaExample(allowedSections)}
 \`\`\`
 `;
-}
-
-function extractJsonObject(rawText: string): Record<string, unknown> | null {
-  const trimmed = rawText.trim();
-  if (!trimmed) return null;
-
-  // 1. Check ```json ... ``` fenced blocks
-  const fencedRe = /```(?:json)?\s*([\s\S]*?)\s*```/gi;
-  let match: RegExpExecArray | null;
-  while ((match = fencedRe.exec(trimmed)) !== null) {
-    try {
-      const parsed = JSON.parse(match[1].trim());
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        return parsed as Record<string, unknown>;
-      }
-    } catch {
-      // keep trying
-    }
-  }
-
-  // 2. Direct JSON object fallback
-  const firstBrace = trimmed.indexOf("{");
-  const lastBrace = trimmed.lastIndexOf("}");
-  if (firstBrace !== -1 && lastBrace > firstBrace) {
-    try {
-      const parsed = JSON.parse(trimmed.slice(firstBrace, lastBrace + 1));
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        return parsed as Record<string, unknown>;
-      }
-    } catch {
-      // fall through
-    }
-  }
-
-  return null;
 }
 
 function mergeExperienceEntries(
@@ -660,87 +604,6 @@ Return a single valid JSON object inside a \`\`\`json\`\`\` code block with \`as
 ${formatEditableSchemaExample(allowedSections)}
 \`\`\`
 `;
-}
-
-const TAILORING_SYSTEM_PROMPT =
-  "You are an honest, precision ATS resume tailoring strategist. Respond strictly with valid JSON inside a ```json``` code block. Never fabricate unverified skills, companies, dates, or degrees, and never modify frozen sections.";
-
-/**
- * Runs Stage 1 section-constrained structured tailoring exclusively through the
- * authenticated server-side BYOK proxy (`/api/llm/generate`).
- */
-export async function runStructuredTailoring(
-  params: StructuredTailoringParams,
-  fetchImpl: typeof fetch = fetch
-): Promise<StructuredTailoringResult> {
-  const allowedSections = sanitizeSelectedSections(params.selectedSections);
-  if (allowedSections.length === 0) {
-    throw new Error("Select at least one section to tailor before generating.");
-  }
-
-  const prompt = buildStructuredTailoringPrompt({
-    ...params,
-    selectedSections: allowedSections,
-  });
-
-  const response = await callLLM(
-    {
-      provider: params.provider,
-      model: params.model,
-      messages: [{ role: "user", content: prompt }],
-      systemPrompt: TAILORING_SYSTEM_PROMPT,
-      temperature: 0.35,
-    },
-    fetchImpl
-  );
-
-  return parseAndMergeStructuredTailoring(
-    response.content,
-    params.baseStructured,
-    allowedSections
-  );
-}
-
-/**
- * Runs a Stage 2 AI Tweak Chat follow-up turn exclusively through the
- * authenticated server-side BYOK proxy (`/api/llm/generate`).
- */
-export async function runTweakChatTurn(
-  params: TweakChatTurnParams,
-  fetchImpl: typeof fetch = fetch
-): Promise<StructuredTailoringResult> {
-  const trimmedInstruction = params.instruction.trim();
-  if (!trimmedInstruction) {
-    throw new Error("Enter a tweak instruction to refine your resume.");
-  }
-
-  const allowedSections = sanitizeSelectedSections(params.selectedSections);
-  if (allowedSections.length === 0) {
-    throw new Error("At least one resume section must be unlocked to apply AI tweaks.");
-  }
-
-  const prompt = buildTweakChatPrompt({
-    ...params,
-    instruction: trimmedInstruction,
-    selectedSections: allowedSections,
-  });
-
-  const response = await callLLM(
-    {
-      provider: params.provider,
-      model: params.model,
-      messages: [{ role: "user", content: prompt }],
-      systemPrompt: TAILORING_SYSTEM_PROMPT,
-      temperature: 0.35,
-    },
-    fetchImpl
-  );
-
-  return parseAndMergeStructuredTailoring(
-    response.content,
-    params.currentStructured,
-    allowedSections
-  );
 }
 
 export interface UseTailoredCvPlan {

@@ -387,6 +387,20 @@ export function mapCareerMemoryRow(
   };
 }
 
+export function mergeCareerMemories(
+  existing: readonly CareerMemoryRecord[],
+  changed: readonly CareerMemoryRecord[]
+): CareerMemoryRecord[] {
+  if (changed.length === 0) return [...existing];
+  const byId = new Map(existing.map((m) => [m.id, m]));
+  for (const mem of changed) {
+    byId.set(mem.id, mem);
+  }
+  const merged = Array.from(byId.values());
+  merged.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  return merged;
+}
+
 export function filterCareerMemories(
   memories: CareerMemoryRecord[],
   filters: CareerMemoryFilters

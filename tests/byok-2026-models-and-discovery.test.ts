@@ -10,12 +10,19 @@ import {
   isAllowedModel,
   resolveCurrentModelId,
 } from "../src/lib/llm/types";
-import { handleGetByok, handleSaveByok } from "../src/lib/llm/byok-handler";
+import { handleGetByok, handleSaveByok, handleTestByok } from "../src/lib/llm/byok-handler";
 import {
   handleGetByokModels,
   resetByokModelsCacheForTests,
 } from "../src/lib/llm/byok-models-handler";
 import { handleGenerateLlm } from "../src/lib/llm/generate-handler";
+import { handleRunTailoringHarness } from "../src/lib/llm/tailoring-harness/route-handler";
+import {
+  createCareerInterviewSession,
+  executeCareerInterviewTurn,
+} from "../src/lib/career-interview";
+import { handlePostExtensionDraftAnswer } from "../src/lib/extension-api-handler";
+import { generateExtensionToken } from "../src/lib/extension-auth";
 import {
   createInMemorySupabaseStore,
   seedAuthUser,
@@ -468,6 +475,316 @@ test("Slice 1.4: GET /api/byok/models enforces auth, discovers live models with 
     const fallbackErrBody = await fallbackErrRes.json();
     assert.equal(fallbackErrBody.source, "fallback");
     assert.equal(fallbackErrBody.models.length, SUPPORTED_MODELS.anthropic.length);
+  });
+
+  resetByokModelsCacheForTests();
+});
+
+test("Slice 1.5: live-discovered chat model snapshots work end-to-end across BYOK, Tailoring Harness, Career Interview, and Extension while non-chat/cross-provider/unsafe IDs are rejected with 400", async () => {
+  resetByokModelsCacheForTests();
+
+  // Direct allowlist & migration contract
+  assert.equal(isAllowedModel("anthropic", "claude-sonnet-5-6-20261101"), true);
+  assert.equal(isAllowedModel("openai", "gpt-6.3-sol"), true);
+  assert.equal(isAllowedModel("gemini", "gemini-4.1-hydrogen"), true);
+  assert.equal(
+    resolveCurrentModelId("anthropic", "claude-sonnet-5-6-20261101"),
+    "claude-sonnet-5-6-20261101"
+  );
+  assert.equal(resolveCurrentModelId("openai", "gpt-6.3-sol"), "gpt-6.3-sol");
+  assert.equal(
+    resolveCurrentModelId("gemini", "gemini-4.1-hydrogen"),
+    "gemini-4.1-hydrogen"
+  );
+
+  // Disallowed: non-chat, cross-provider, injection
+  assert.equal(isAllowedModel("openai", "whisper-1"), false);
+  assert.equal(isAllowedModel("openai", "text-embedding-3-large"), false);
+  assert.equal(isAllowedModel("openai", "gpt-6-audio-preview"), false);
+  assert.equal(isAllowedModel("openai", "claude-sonnet-5-5"), false);
+  assert.equal(isAllowedModel("anthropic", "gpt-6.2-sol"), false);
+  assert.equal(isAllowedModel("gemini", "gemini-embedding-001"), false);
+  assert.equal(isAllowedModel("gemini", "gemini-4-tts"), false);
+  assert.equal(isAllowedModel("anthropic", "../evil"), false);
+  assert.equal(isAllowedModel("openai", "../evil"), false);
+
+  const masterKey = randomBytes(32).toString("base64");
+
+  await withMasterKey(masterKey, async () => {
+    const store = createInMemorySupabaseStore();
+    const user = seedAuthUser(store, {
+      email: "live-snapshot@flowfru.mx",
+      createPublicUser: true,
+    });
+    const supabase = store.asUser(user.id);
+
+    // 1. Save initial Anthropic key so GET /api/byok/models can query upstream
+    const initSave = await handleSaveByok(
+      new NextRequest("http://localhost:3000/api/byok", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider: "anthropic",
+          model: "claude-sonnet-5-5",
+          apiKey: "sk-ant-live-snap-1111",
+        }),
+      }),
+      { supabase }
+    );
+    assert.equal(initSave.status, 200);
+
+    // 2. GET /api/byok/models returns live-discovered snapshot and filters disallowed IDs through isAllowedModel
+    const modelsRes = await handleGetByokModels(
+      new NextRequest("http://localhost:3000/api/byok/models?provider=anthropic&refresh=1"),
+      {
+        supabase,
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              data: [
+                { id: "claude-sonnet-5-6-20261101", display_name: "Claude Sonnet 5.6" },
+                { id: "gpt-6.3-sol", display_name: "Cross Provider Noise" },
+                { id: "../evil", display_name: "Bad Path" },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          ),
+      }
+    );
+    assert.equal(modelsRes.status, 200);
+    const modelsBody = await modelsRes.json();
+    assert.ok(
+      modelsBody.models.some((m: { id: string }) => m.id === "claude-sonnet-5-6-20261101")
+    );
+    assert.equal(
+      modelsBody.models.some((m: { id: string }) => m.id === "gpt-6.3-sol"),
+      false
+    );
+    assert.equal(
+      modelsBody.models.some((m: { id: string }) => m.id === "../evil"),
+      false
+    );
+
+    // 3. POST /api/byok/test accepts live-discovered snapshot and rejects disallowed IDs with 400
+    const badTestRes = await handleTestByok(
+      new NextRequest("http://localhost:3000/api/byok/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider: "openai",
+          model: "whisper-1",
+          apiKey: "sk-proj-test-1234",
+        }),
+      }),
+      { supabase }
+    );
+    assert.equal(badTestRes.status, 400);
+
+    let testedModel = "";
+    const okTestRes = await handleTestByok(
+      new NextRequest("http://localhost:3000/api/byok/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider: "anthropic",
+          model: "claude-sonnet-5-6-20261101",
+          apiKey: "sk-ant-live-snap-1111",
+        }),
+      }),
+      {
+        supabase,
+        fetchImpl: async (_url, init) => {
+          testedModel = JSON.parse(String(init?.body ?? "{}")).model;
+          return new Response(
+            JSON.stringify({ content: [{ text: "OK" }], usage: { input_tokens: 5, output_tokens: 1 } }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        },
+      }
+    );
+    assert.equal(okTestRes.status, 200);
+    assert.equal(testedModel, "claude-sonnet-5-6-20261101");
+
+    // 4. PUT /api/byok saves live-discovered snapshot and GET /api/byok preserves it (does NOT reset to default)
+    const saveLiveRes = await handleSaveByok(
+      new NextRequest("http://localhost:3000/api/byok", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider: "anthropic",
+          model: "claude-sonnet-5-6-20261101",
+        }),
+      }),
+      { supabase }
+    );
+    assert.equal(saveLiveRes.status, 200);
+    const saveLiveBody = await saveLiveRes.json();
+    assert.equal(saveLiveBody.activeModel, "claude-sonnet-5-6-20261101");
+
+    const getStatusRes = await handleGetByok(
+      new NextRequest("http://localhost:3000/api/byok", { method: "GET" }),
+      { supabase }
+    );
+    assert.equal(getStatusRes.status, 200);
+    const getStatusBody = await getStatusRes.json();
+    assert.equal(getStatusBody.activeModel, "claude-sonnet-5-6-20261101");
+
+    // 5. POST /api/tailoring/run succeeds with saved live-discovered snapshot and rejects cross-provider model with 400
+    const badTailorRes = await handleRunTailoringHarness(
+      new NextRequest("http://localhost:3000/api/tailoring/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "quick",
+          provider: "anthropic",
+          model: "gpt-6.3-sol",
+          baseStructured: {
+            contact: { fullName: "Ana Gomez", email: "ana@example.com" },
+            summary: "Data analyst experienced in SQL.",
+            skills: ["SQL"],
+            experience: [],
+            education: [],
+            projects: [],
+          },
+          selectedSections: ["summary"],
+          selectedKeywords: [],
+          job: { title: "Data Analyst", company: "FlowFRU" },
+        }),
+      }),
+      { supabase }
+    );
+    assert.equal(badTailorRes.status, 400);
+
+    let harnessModel = "";
+    const okTailorRes = await handleRunTailoringHarness(
+      new NextRequest("http://localhost:3000/api/tailoring/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "quick",
+          baseStructured: {
+            contact: { fullName: "Ana Gomez", email: "ana@example.com" },
+            summary: "Data analyst experienced in SQL.",
+            skills: ["SQL"],
+            experience: [],
+            education: [],
+            projects: [],
+          },
+          selectedSections: ["summary"],
+          selectedKeywords: [],
+          job: { title: "Data Analyst", company: "FlowFRU" },
+        }),
+      }),
+      {
+        supabase,
+        fetchImpl: async (_url, init) => {
+          harnessModel = JSON.parse(String(init?.body ?? "{}")).model;
+          return new Response(
+            JSON.stringify({
+              content: [
+                {
+                  text: '```json\n{"assistantReply":"Updated summary.","summary":"SQL-focused Data Analyst delivering accurate reporting."}\n```',
+                },
+              ],
+              usage: { input_tokens: 20, output_tokens: 15 },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        },
+      }
+    );
+    assert.equal(okTailorRes.status, 200);
+    assert.equal(harnessModel, "claude-sonnet-5-6-20261101");
+
+    // 6. Career Interview turn works with live-discovered snapshot
+    const createdSession = await createCareerInterviewSession(
+      { mode: "standalone", targetRoleOrProject: "SQL Warehouse Migration" },
+      { supabase }
+    );
+    let interviewModel = "";
+    const turnResult = await executeCareerInterviewTurn(
+      createdSession.session.id,
+      { message: "I owned the SQL warehouse migration across 12 analysts." },
+      {
+        supabase,
+        fetchImpl: async (_url, init) => {
+          interviewModel = JSON.parse(String(init?.body ?? "{}")).model;
+          return new Response(
+            JSON.stringify({
+              content: [
+                {
+                  text: JSON.stringify({
+                    phase: "technical_decisions",
+                    assistantMessage: "What schema trade-offs did you make?",
+                    extractedMemories: [],
+                    sessionCompleteSuggested: false,
+                  }),
+                },
+              ],
+              usage: { input_tokens: 20, output_tokens: 12 },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        },
+      }
+    );
+    assert.equal(interviewModel, "claude-sonnet-5-6-20261101");
+    assert.equal(turnResult.turnUsage.model, "claude-sonnet-5-6-20261101");
+
+    // 7. Extension draft-answer works with live-discovered snapshot and rejects disallowed model with 400
+    const serviceClient = store.asServiceRole();
+    const extToken = generateExtensionToken();
+    await serviceClient.from("extension_tokens").insert({
+      user_id: user.id,
+      label: "Live Snapshot Test",
+      token_hash: extToken.hash,
+      token_prefix: extToken.prefix,
+    });
+    const badDraftRes = await handlePostExtensionDraftAnswer(
+      new NextRequest("http://localhost:3000/api/extension/draft-answer", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${extToken.plaintext}`,
+        },
+        body: JSON.stringify({
+          question: "Why do you want to join FlowFRU?",
+          provider: "anthropic",
+          model: "../evil",
+        }),
+      }),
+      { supabase: serviceClient as never }
+    );
+    assert.equal(badDraftRes.status, 400);
+
+    let draftModel = "";
+    const okDraftRes = await handlePostExtensionDraftAnswer(
+      new NextRequest("http://localhost:3000/api/extension/draft-answer", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${extToken.plaintext}`,
+        },
+        body: JSON.stringify({
+          question: "Why do you want to join FlowFRU?",
+        }),
+      }),
+      {
+        supabase: serviceClient as never,
+        fetchImpl: async (_url, init) => {
+          draftModel = JSON.parse(String(init?.body ?? "{}")).model;
+          return new Response(
+            JSON.stringify({
+              content: [{ text: "I bring hands-on SQL experience aligned with FlowFRU." }],
+              usage: { input_tokens: 18, output_tokens: 10 },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        },
+      }
+    );
+    assert.equal(okDraftRes.status, 200);
+    assert.equal(draftModel, "claude-sonnet-5-6-20261101");
   });
 
   resetByokModelsCacheForTests();

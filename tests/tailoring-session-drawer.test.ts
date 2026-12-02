@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { NextRequest } from "next/server";
 import { handleSaveByok } from "../src/lib/llm/byok-handler";
-import { handleGenerateLlm } from "../src/lib/llm/generate-handler";
+import { handleRunTailoringHarness } from "../src/lib/llm/tailoring-harness/route-handler";
 import { LlmClientError } from "../src/lib/llm/client";
 import {
   buildStructuredTailoringPrompt,
@@ -11,8 +11,7 @@ import {
   evaluateTailoredResumeScore,
   parseAndMergeStructuredTailoring,
   planUseTailoredCv,
-  runStructuredTailoring,
-  runTweakChatTurn,
+  runTailoringHarnessClient,
   TAILORABLE_SECTIONS,
   type TailorableSectionKey,
   type TailoringChatMessage,
@@ -332,7 +331,7 @@ function withMasterKey<T>(
   });
 }
 
-test("Slice 3: runStructuredTailoring & runTweakChatTurn enforce BYOK auth (401/422), send zero client apiKey, and apply section-constrained iterative AI Tweak Chat updates", async () => {
+test("Slice 3: unified Tailoring Harness client enforces BYOK auth (401/422), sends zero client apiKey, and applies section-constrained iterative AI Tweak Chat updates", async () => {
   const masterKey = randomBytes(32).toString("base64");
   const anthropicSecret = "sk-ant-api03-drawer-test-secret-4242";
 
@@ -349,9 +348,9 @@ test("Slice 3: runStructuredTailoring & runTweakChatTurn enforce BYOK auth (401/
 
     // 1. Unauthenticated call -> 401 LlmClientError
     const anonClientFetch: typeof fetch = async (input, init) => {
-      assert.equal(String(input), "/api/llm/generate");
-      return handleGenerateLlm(
-        new NextRequest("http://localhost:3000/api/llm/generate", {
+      assert.equal(String(input), "/api/tailoring/run");
+      return handleRunTailoringHarness(
+        new NextRequest("http://localhost:3000/api/tailoring/run", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: String(init?.body ?? "{}"),
@@ -362,8 +361,9 @@ test("Slice 3: runStructuredTailoring & runTweakChatTurn enforce BYOK auth (401/
 
     await assert.rejects(
       () =>
-        runStructuredTailoring(
+        runTailoringHarnessClient(
           {
+            mode: "quick",
             baseProfile,
             baseStructured,
             job,
@@ -379,8 +379,8 @@ test("Slice 3: runStructuredTailoring & runTweakChatTurn enforce BYOK auth (401/
     const userSupabase = store.asUser(user.id);
     let upstreamCalledWithoutKey = false;
     const noKeyClientFetch: typeof fetch = async (_input, init) =>
-      handleGenerateLlm(
-        new NextRequest("http://localhost:3000/api/llm/generate", {
+      handleRunTailoringHarness(
+        new NextRequest("http://localhost:3000/api/tailoring/run", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: String(init?.body ?? "{}"),
@@ -396,8 +396,9 @@ test("Slice 3: runStructuredTailoring & runTweakChatTurn enforce BYOK auth (401/
 
     await assert.rejects(
       () =>
-        runStructuredTailoring(
+        runTailoringHarnessClient(
           {
+            mode: "quick",
             baseProfile,
             baseStructured,
             job,
@@ -437,17 +438,17 @@ test("Slice 3: runStructuredTailoring & runTweakChatTurn enforce BYOK auth (401/
     let turnCount = 0;
 
     const byokClientFetch: typeof fetch = async (input, init) => {
-      assert.equal(String(input), "/api/llm/generate");
+      assert.equal(String(input), "/api/tailoring/run");
       const rawBody = String(init?.body ?? "{}");
       const parsedBody = JSON.parse(rawBody) as Record<string, unknown>;
       assert.equal(
         "apiKey" in parsedBody,
         false,
-        "Client must NEVER send plaintext apiKey to /api/llm/generate"
+        "Client must NEVER send plaintext apiKey to /api/tailoring/run"
       );
 
-      return handleGenerateLlm(
-        new NextRequest("http://localhost:3000/api/llm/generate", {
+      return handleRunTailoringHarness(
+        new NextRequest("http://localhost:3000/api/tailoring/run", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: rawBody,
@@ -583,8 +584,9 @@ test("Slice 3: runStructuredTailoring & runTweakChatTurn enforce BYOK auth (401/
       job
     );
 
-    const generated = await runStructuredTailoring(
+    const generated = await runTailoringHarnessClient(
       {
+        mode: "quick",
         baseProfile,
         baseStructured,
         job,
@@ -611,7 +613,7 @@ test("Slice 3: runStructuredTailoring & runTweakChatTurn enforce BYOK auth (401/
       `Expected Stage 1 score (${afterGenScore.score}) > baseline (${beforeScore.score})`
     );
 
-    // 5. Stage 2 AI Tweak Chat follow-up turn
+    // 5. Stage 2 AI Tweak Chat follow-up turn through unified Tailoring Harness
     const history: TailoringChatMessage[] = [
       {
         id: "msg-1",
@@ -623,16 +625,20 @@ test("Slice 3: runStructuredTailoring & runTweakChatTurn enforce BYOK auth (401/
       },
     ];
 
-    const tweaked = await runTweakChatTurn(
+    const tweaked = await runTailoringHarnessClient(
       {
-        currentStructured: generated.structuredContent,
-        currentContent: generated.content,
-        baseProfile,
+        mode: "quick",
+        baseProfile: {
+          ...baseProfile,
+          content: generated.content,
+          parsedSkills: generated.structuredContent.skills,
+        },
+        baseStructured: generated.structuredContent,
         job,
         selectedKeywords: ["dbt", "Snowflake"],
         selectedSections,
-        history,
-        instruction: "Make the Konfío bullets punchier for executive readers.",
+        tweakHistory: history,
+        tweakInstruction: "Make the Konfío bullets punchier for executive readers.",
       },
       byokClientFetch
     );
@@ -892,8 +898,9 @@ test("Slice 5: guardrails reject empty section selection and invalid JSON withou
   let fetchCalled = false;
   await assert.rejects(
     () =>
-      runStructuredTailoring(
+      runTailoringHarnessClient(
         {
+          mode: "quick",
           baseProfile,
           baseStructured,
           job,
