@@ -464,3 +464,145 @@ body {
   font-size: 11px;
   color: var(--slate);
 }
+
+/* Mode tabs & Application Autofill workspace */
+.tab-bar {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  background: var(--surface-subtle);
+  padding: 4px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+}
+
+.tab-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--slate);
+  border-radius: 9px;
+  padding: 6px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tab-btn.active {
+  background: var(--surface);
+  color: var(--sky-deep);
+  border-color: var(--line);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+
+.subsection-title {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.inline-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.action-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.btn-grow {
+  flex: 1;
+}
+
+.btn-sm {
+  padding: 5px 10px;
+  font-size: 11px;
+}
+
+.stack-sm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.open-ended-item {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.open-ended-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.open-ended-meta {
+  font-size: 10.5px;
+  color: var(--slate);
+}
+
+.open-ended-textarea {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 7px 8px;
+  font-family: inherit;
+  font-size: 11.5px;
+  color: var(--ink);
+  background: var(--surface);
+  resize: vertical;
+  min-height: 70px;
+}
+
+.prompt-box-row {
+  display: flex;
+  gap: 6px;
+}
+
+.prompt-box-input {
+  flex: 1;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 5px 8px;
+  font-family: inherit;
+  font-size: 11.5px;
+  color: var(--ink);
+  background: var(--surface);
+}
+
+.memory-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.memory-chip {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--emerald-bg);
+  color: var(--emerald-ink);
+  border: 1px solid var(--emerald-line);
+}
+
+.open-ended-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pill-amber {
+  background: var(--amber-bg);
+  color: var(--amber-ink);
+  border: 1px solid var(--amber-line);
+}

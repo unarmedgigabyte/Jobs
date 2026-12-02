@@ -338,3 +338,216 @@ export async function fetchEeoResponseInFlight(deps) {
     },
   };
 }
+
+function parseContentDispositionFilename(headerValue) {
+  if (typeof headerValue !== "string" || !headerValue) return "Resume.pdf";
+  const utf8Match = headerValue.match(/filename\*\s*=\s*UTF-8''([^;]+)/i);
+  if (utf8Match && utf8Match[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1].trim());
+    } catch {
+      // Fall through to quoted filename
+    }
+  }
+  const plainMatch = headerValue.match(/filename\s*=\s*"([^"]+)"/i) ||
+    headerValue.match(/filename\s*=\s*([^;]+)/i);
+  if (plainMatch && plainMatch[1]) {
+    return plainMatch[1].trim().replace(/^["']|["']$/g, "");
+  }
+  return "Resume.pdf";
+}
+
+function bytesToBase64(bytes) {
+  if (typeof Buffer !== "undefined") {
+    return Buffer.from(bytes).toString("base64");
+  }
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode.apply(null, Array.from(slice));
+  }
+  return btoa(binary);
+}
+
+/**
+ * Streams the candidate's Active Resume ATS Vector PDF bytes + configured
+ * filename from GET /api/extension/active-resume.pdf without writing to disk.
+ */
+export async function fetchActiveResumePdf(
+  deps,
+  { company = "", jobTitle = "" } = {}
+) {
+  const conn = await requireConnection(deps.chromeApi);
+  if (!conn.ok) return conn;
+
+  const fetchFn = resolveFetch(deps.fetchImpl);
+  const baseUrl = normalizeAppBaseUrl(conn.config.appBaseUrl);
+  const params = new URLSearchParams();
+  if (typeof company === "string" && company.trim()) {
+    params.set("company", company.trim());
+  }
+  if (typeof jobTitle === "string" && jobTitle.trim()) {
+    params.set("jobTitle", jobTitle.trim());
+  }
+  const query = params.toString();
+  const url = `${baseUrl}/api/extension/active-resume.pdf${query ? `?${query}` : ""}`;
+
+  let response;
+  try {
+    response = await fetchFn(url, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${conn.config.extensionToken}`,
+      },
+      cache: "no-store",
+    });
+  } catch {
+    return {
+      ok: false,
+      status: 0,
+      code: "NETWORK_ERROR",
+      error: `Could not reach FlowFRU at ${baseUrl} to download your Active ATS Vector PDF.`,
+    };
+  }
+
+  if (!response.ok) {
+    const errData = await parseJsonSafe(response);
+    return {
+      ok: false,
+      status: response.status,
+      code: response.status === 401 ? "UNAUTHORIZED" : "HTTP_ERROR",
+      error:
+        (errData && typeof errData.error === "string" && errData.error) ||
+        `Unable to fetch Active ATS Vector PDF (HTTP ${response.status}).`,
+    };
+  }
+
+  const buffer = await response.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  const filename = parseContentDispositionFilename(
+    response.headers.get("content-disposition")
+  );
+
+  return {
+    ok: true,
+    filename,
+    base64Bytes: bytesToBase64(bytes),
+    byteLength: bytes.byteLength,
+    resumeId: response.headers.get("x-resume-id") || null,
+    resumeName: response.headers.get("x-resume-name") || null,
+  };
+}
+
+/**
+ * Drafts or iteratively refines an open-ended ATS application answer on the
+ * FlowFRU server using verified Career Memory + server-encrypted BYOK Key.
+ */
+export async function draftOpenEndedAnswer(deps, params = {}) {
+  const conn = await requireConnection(deps.chromeApi);
+  if (!conn.ok) return conn;
+
+  const question = typeof params.question === "string" ? params.question.trim() : "";
+  if (!question) {
+    return {
+      ok: false,
+      code: "INVALID_INPUT",
+      error: "Question text is required to draft an answer.",
+    };
+  }
+
+  const instruction =
+    typeof params.refinementInstruction === "string" && params.refinementInstruction.trim()
+      ? params.refinementInstruction.trim()
+      : typeof params.userInstruction === "string" && params.userInstruction.trim()
+        ? params.userInstruction.trim()
+        : "";
+
+  const body = {
+    question,
+    ...(typeof params.jobTitle === "string" && params.jobTitle.trim()
+      ? { jobTitle: params.jobTitle.trim() }
+      : {}),
+    ...(typeof params.company === "string" && params.company.trim()
+      ? { company: params.company.trim() }
+      : {}),
+    ...(typeof params.jobDescription === "string" && params.jobDescription.trim()
+      ? { jobDescription: params.jobDescription.trim() }
+      : {}),
+    ...(typeof params.previousDraft === "string" && params.previousDraft.trim()
+      ? { previousDraft: params.previousDraft.trim() }
+      : {}),
+    ...(instruction ? { refinementInstruction: instruction } : {}),
+    ...(typeof params.maxLength === "number" && params.maxLength > 0
+      ? { maxLength: params.maxLength }
+      : {}),
+    ...(typeof params.wordLimit === "number" && params.wordLimit > 0
+      ? { wordLimit: params.wordLimit }
+      : {}),
+  };
+
+  const res = await requestExtensionApi(deps, {
+    appBaseUrl: conn.config.appBaseUrl,
+    token: conn.config.extensionToken,
+    path: "/api/extension/draft-answer",
+    method: "POST",
+    body,
+  });
+
+  if (!res.ok) return res;
+
+  return {
+    ok: true,
+    draft: typeof res.data?.draft === "string" ? res.data.draft : "",
+    provider: typeof res.data?.provider === "string" ? res.data.provider : null,
+    model: typeof res.data?.model === "string" ? res.data.model : null,
+    usage: res.data?.usage ?? null,
+    groundedMemories: Array.isArray(res.data?.groundedMemories)
+      ? res.data.groundedMemories
+      : [],
+  };
+}
+
+/**
+ * Persists a candidate-finalized open-ended ATS answer into FlowFRU Career Memory
+ * (`kind: "reusable_answer"`, `provenance: "autofill_learned"`, `status: "verified"`).
+ */
+export async function learnOpenEndedAnswer(deps, params = {}) {
+  const conn = await requireConnection(deps.chromeApi);
+  if (!conn.ok) return conn;
+
+  const questionPrompt =
+    typeof params.questionPrompt === "string" && params.questionPrompt.trim()
+      ? params.questionPrompt.trim()
+      : typeof params.question === "string" && params.question.trim()
+        ? params.question.trim()
+        : "";
+  const answer = typeof params.answer === "string" ? params.answer.trim() : "";
+
+  if (!questionPrompt || !answer) {
+    return {
+      ok: false,
+      code: "INVALID_INPUT",
+      error: "Both question prompt and finalized answer are required to save to Career Memory.",
+    };
+  }
+
+  const res = await requestExtensionApi(deps, {
+    appBaseUrl: conn.config.appBaseUrl,
+    token: conn.config.extensionToken,
+    path: "/api/extension/learn-answer",
+    method: "POST",
+    body: {
+      questionPrompt,
+      answer,
+      ...(Array.isArray(params.skills) ? { skills: params.skills } : {}),
+    },
+  });
+
+  if (!res.ok) return res;
+
+  return {
+    ok: true,
+    memory: res.data?.memory ?? null,
+  };
+}

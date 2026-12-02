@@ -1,0 +1,1481 @@
+/**
+ * FlowFRU Browser Extension — Multi-Step ATS Application Autofill Engine
+ *
+ * Implements:
+ *  - Deep Shadow DOM + accessible same-origin iframe traversal
+ *  - 7-step label resolution + 5 ATS adapters + Generic Heuristic matching
+ *  - React/framework-compatible native value setter + input/change/blur dispatch
+ *  - Visual highlight & 1-click Undo restoring original field state
+ *  - Strict field separation: standard vs EEO vs resume upload vs open-ended
+ *  - Multi-step wizard re-scanning & user-edit protection
+ *  - Already-uploaded CV check + DataTransfer ATS Vector PDF attachment + fallback
+ *  - Zero-cache in-flight EEO fill (requires explicit opt-in)
+ *  - Explicit-click-only open-ended answer insertion
+ *
+ * HARD SAFETY INVARIANT (ADR-0007):
+ *   This module NEVER invokes .click() or .submit() on any Submit / Apply button
+ *   or HTMLFormElement under any code path.
+ */
+(function (root, factory) {
+  const normalize =
+    (typeof require === "function" ? require("./normalize.js") : null) ||
+    (root && root.__flowfruNormalize);
+  const atsAdapters =
+    (typeof require === "function" ? require("./ats-adapters.js") : null) ||
+    (root && root.__flowfruAtsAdapters);
+  const exportsObj = factory(normalize, atsAdapters);
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = exportsObj;
+  }
+  if (root) {
+    root.__flowfruAutofillEngine = exportsObj;
+  }
+})(typeof globalThis !== "undefined" ? globalThis : self, function (normalize, atsAdapters) {
+  "use strict";
+
+  const SUBMIT_TEXT_PATTERN =
+    /\b(submit|apply\s*now|send\s*application|submit\s*application|complete\s*application|finish\s*and\s*submit|enviar\s*postulaci[oó]n|postularme|enviar\s*solicitud)\b/i;
+
+  const NEXT_STEP_TEXT_PATTERN =
+    /^(next|continue|save\s*(?:&|and)\s*continue|next\s*step|siguiente|continuar|guardar\s*y\s*continuar)$/i;
+
+  const EEO_FIELD_PATTERN =
+    /\b(gender|sex|race|racial|ethnicity|ethnic|hispanic|latino|veteran|disabilit\w*|self.?identify|equal\s*employment|eeo|genero|género|discapacidad|veterano)\b/i;
+
+  const RESUME_FILENAME_PATTERN =
+    /\b[^\s/\\<>:"|?*]+\.(?:pdf|docx?|rtf)\b/i;
+
+  const REMOVE_FILE_TEXT_PATTERN =
+    /\b(remove|delete|replace|clear|eliminar|quitar|reemplazar)\b/i;
+
+  // ─── Hard Never-Submit Guard ──────────────────────────────────────────────
+
+  function isSubmitControl(el) {
+    if (!el || typeof el !== "object") return false;
+    const tag = String(el.tagName || "").toUpperCase();
+    const type = String(el.type || (el.getAttribute && el.getAttribute("type")) || "").toLowerCase();
+
+    if (tag === "FORM") return true;
+    if (type === "submit") return true;
+
+    if (tag === "BUTTON" || tag === "INPUT" || tag === "A" || (el.getAttribute && el.getAttribute("role") === "button")) {
+      const text = [
+        el.textContent,
+        el.value,
+        el.getAttribute && el.getAttribute("aria-label"),
+        el.getAttribute && el.getAttribute("data-automation-id"),
+        el.id,
+        el.name,
+      ]
+        .filter(Boolean)
+        .join(" ");
+      if (SUBMIT_TEXT_PATTERN.test(text)) return true;
+    }
+
+    return false;
+  }
+
+  function isNextStepButton(el) {
+    if (!el || isSubmitControl(el)) return false;
+    const tag = String(el.tagName || "").toUpperCase();
+    if (tag !== "BUTTON" && tag !== "A" && !(el.getAttribute && el.getAttribute("role") === "button")) {
+      return false;
+    }
+    const autoId = String((el.getAttribute && el.getAttribute("data-automation-id")) || "");
+    if (/bottom-navigation-next-button|next-step/i.test(autoId)) return true;
+    const text = String(
+      el.textContent || (el.getAttribute && el.getAttribute("aria-label")) || ""
+    ).trim();
+    return NEXT_STEP_TEXT_PATTERN.test(text);
+  }
+
+  function safeInteractControl(el) {
+    if (!el || isSubmitControl(el)) return false;
+    if (typeof el.click === "function") {
+      el.click();
+      return true;
+    }
+    return false;
+  }
+
+  // ─── Deep Shadow DOM + Same-Origin Iframe Traversal ───────────────────────
+
+  function deepQuerySelectorAll(root, selector) {
+    const results = [];
+    const seen = new Set();
+
+    function addMatches(nodeRoot) {
+      if (!nodeRoot || typeof nodeRoot.querySelectorAll !== "function") return;
+      try {
+        for (const match of nodeRoot.querySelectorAll(selector)) {
+          if (!seen.has(match)) {
+            seen.add(match);
+            results.push(match);
+          }
+        }
+      } catch {
+        // Ignore unsupported selector syntax
+      }
+    }
+
+    function walkRoot(nodeRoot) {
+      if (!nodeRoot || typeof nodeRoot.querySelectorAll !== "function") return;
+      addMatches(nodeRoot);
+
+      let allNodes = [];
+      try {
+        allNodes = Array.from(nodeRoot.querySelectorAll("*"));
+      } catch {
+        allNodes = [];
+      }
+
+      for (const node of allNodes) {
+        if (node && node.shadowRoot) {
+          walkRoot(node.shadowRoot);
+        }
+        if (node && String(node.tagName || "").toUpperCase() === "IFRAME") {
+          try {
+            const iframeDoc = node.contentDocument || (node.contentWindow && node.contentWindow.document);
+            if (iframeDoc) {
+              walkRoot(iframeDoc);
+            }
+          } catch {
+            // Cross-origin iframe — safely skipped
+          }
+        }
+      }
+    }
+
+    walkRoot(root);
+    return results;
+  }
+
+  // ─── Visibility & Label Resolution ────────────────────────────────────────
+
+  function isElementVisible(el) {
+    if (!el) return false;
+    if (el.hidden) return false;
+    if (el.getAttribute && el.getAttribute("aria-hidden") === "true") return false;
+    if (el.style && (el.style.display === "none" || el.style.visibility === "hidden")) {
+      return false;
+    }
+    let parent = el.parentElement;
+    while (parent) {
+      if (parent.hidden) return false;
+      if (parent.style && (parent.style.display === "none" || parent.style.visibility === "hidden")) {
+        return false;
+      }
+      parent = parent.parentElement;
+    }
+    return true;
+  }
+
+  function readElementText(el) {
+    if (!el) return "";
+    if (typeof el.fullText === "string" && el.fullText.trim()) return el.fullText.trim();
+    return String(el.innerText || el.textContent || "").trim();
+  }
+
+  function findFieldLabel(el, doc) {
+    if (!el) return "";
+    try {
+      // 1. Explicit <label for="id">
+      if (el.id && doc && typeof doc.querySelector === "function") {
+        const lbl = doc.querySelector(`label[for="${el.id}"]`);
+        if (lbl) {
+          const txt = readElementText(lbl);
+          if (txt) return txt;
+        }
+      }
+
+      // 2. aria-labelledby
+      const labelledBy = el.getAttribute && el.getAttribute("aria-labelledby");
+      if (labelledBy && doc && typeof doc.getElementById === "function") {
+        const parts = labelledBy
+          .split(/\s+/)
+          .map((id) => {
+            const ref = doc.getElementById(id);
+            return ref ? readElementText(ref) : "";
+          })
+          .filter(Boolean);
+        if (parts.length > 0) return parts.join(" ");
+      }
+
+      // 3. aria-label
+      const ariaLabel = el.getAttribute && el.getAttribute("aria-label");
+      if (ariaLabel && ariaLabel.trim()) return ariaLabel.trim();
+
+      // 4. Ancestor <label>
+      if (typeof el.closest === "function") {
+        const parentLabel = el.closest("label");
+        if (parentLabel) {
+          const txt = readElementText(parentLabel);
+          if (txt) return txt;
+        }
+      }
+
+      // 5. Preceding sibling label/span/div
+      const prev = el.previousElementSibling;
+      if (prev && ["LABEL", "SPAN", "DIV", "P"].includes(String(prev.tagName || "").toUpperCase())) {
+        const txt = readElementText(prev);
+        if (txt && txt.length < 220) return txt;
+      }
+
+      // 6. Ancestor fieldset/question heading
+      let ancestor = el.parentElement;
+      for (let i = 0; i < 6 && ancestor; i++) {
+        if (typeof ancestor.querySelector === "function") {
+          const heading = ancestor.querySelector('legend, [role="heading"], h3, h4, label');
+          if (heading && heading !== el) {
+            const txt = readElementText(heading);
+            if (txt && txt.length < 240) return txt;
+          }
+        }
+        ancestor = ancestor.parentElement;
+      }
+
+      // 7. Placeholder / data-automation-id / name fallback
+      if (el.placeholder) return String(el.placeholder).trim();
+      const autoId = el.getAttribute && el.getAttribute("data-automation-id");
+      if (autoId) {
+        return autoId
+          .replace(/([A-Z])/g, " $1")
+          .replace(/[_-]+/g, " ")
+          .trim();
+      }
+      return String(el.name || "").trim();
+    } catch {
+      return "";
+    }
+  }
+
+  function findGroupQuestionLabel(el, doc) {
+    let ancestor = el && el.parentElement;
+    for (let i = 0; i < 6 && ancestor; i++) {
+      if (typeof ancestor.querySelector === "function") {
+        const heading = ancestor.querySelector('legend, [role="heading"], h3, h4');
+        if (heading && heading !== el) {
+          const txt = readElementText(heading);
+          if (txt) return txt;
+        }
+      }
+      ancestor = ancestor.parentElement;
+    }
+    return findFieldLabel(el, doc);
+  }
+
+  // ─── React / Framework-Compatible Value Setter & Event Dispatch ───────────
+
+  function setNativeValue(el, value) {
+    const strVal = String(value ?? "");
+    const tag = String(el.tagName || "").toUpperCase();
+
+    if (el.isContentEditable && tag !== "INPUT" && tag !== "TEXTAREA") {
+      el.textContent = strVal;
+      return;
+    }
+
+    const proto = Object.getPrototypeOf(el);
+    const protoDescriptor = proto ? Object.getOwnPropertyDescriptor(proto, "value") : null;
+    const htmlInputDesc =
+      typeof HTMLInputElement !== "undefined"
+        ? Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")
+        : null;
+    const htmlTextareaDesc =
+      typeof HTMLTextAreaElement !== "undefined"
+        ? Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")
+        : null;
+    const htmlSelectDesc =
+      typeof HTMLSelectElement !== "undefined"
+        ? Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")
+        : null;
+
+    const nativeSetter =
+      (protoDescriptor && protoDescriptor.set) ||
+      (tag === "TEXTAREA" && htmlTextareaDesc && htmlTextareaDesc.set) ||
+      (tag === "SELECT" && htmlSelectDesc && htmlSelectDesc.set) ||
+      (tag === "INPUT" && htmlInputDesc && htmlInputDesc.set) ||
+      null;
+
+    if (nativeSetter) {
+      nativeSetter.call(el, strVal);
+    } else {
+      el.value = strVal;
+    }
+  }
+
+  function createDomEvent(name) {
+    if (typeof Event === "function") {
+      if (name === "input" && typeof InputEvent === "function") {
+        return new InputEvent("input", { bubbles: true, cancelable: true, inputType: "insertText" });
+      }
+      if ((name === "focus" || name === "blur") && typeof FocusEvent === "function") {
+        return new FocusEvent(name, { bubbles: true });
+      }
+      return new Event(name, { bubbles: true, cancelable: true });
+    }
+    return { type: name, bubbles: true, cancelable: true };
+  }
+
+  function dispatchInputEvents(el, eventNames = ["input", "change", "blur"]) {
+    if (!el || typeof el.dispatchEvent !== "function") return;
+    for (const name of eventNames) {
+      try {
+        el.dispatchEvent(createDomEvent(name));
+      } catch {
+        try {
+          el.dispatchEvent({ type: name, bubbles: true, cancelable: true });
+        } catch {
+          // Ignore synthetic dispatch failure
+        }
+      }
+    }
+  }
+
+  // ─── Field Identification & Semantic Mapping ──────────────────────────────
+
+  function matchAdapterHint(el, adapter) {
+    if (!adapter || typeof adapter.getFieldMap !== "function") return null;
+    const map = adapter.getFieldMap();
+    for (const [selector, semantic] of Object.entries(map)) {
+      try {
+        if (typeof el.matches === "function" && el.matches(selector)) {
+          return semantic;
+        }
+      } catch {
+        // Ignore selector error
+      }
+    }
+    return null;
+  }
+
+  function classifySemanticKey(field, adapterHint) {
+    const tag = field.tag;
+    const type = field.type;
+    const combined = normalize.cleanKey(
+      [
+        adapterHint,
+        field.label,
+        field.groupLabel,
+        field.name,
+        field.id,
+        field.placeholder,
+        field.autocomplete,
+        field.atsHint,
+      ]
+        .filter(Boolean)
+        .join(" ")
+    );
+
+    // 1. Resume / CV file upload
+    if (type === "file") {
+      if (
+        adapterHint === "resume" ||
+        /\b(resume|cv|curriculum|hoja\s*de\s*vida|attachment)\b/i.test(combined) ||
+        !/\b(cover\s*letter|carta|photo|avatar|portfolio)\b/i.test(combined)
+      ) {
+        return { category: "file_resume", semantic: "resume" };
+      }
+      return { category: "ignored", semantic: "other_file" };
+    }
+
+    // 2. EEO Response fields (strictly isolated — NEVER auto-filled on standard fill!)
+    if (
+      (adapterHint && adapterHint.startsWith("eeo_")) ||
+      EEO_FIELD_PATTERN.test(combined)
+    ) {
+      if (adapterHint === "eeo_gender" || /\b(gender|sex|genero)\b/i.test(combined)) {
+        return { category: "eeo", semantic: "eeo_gender" };
+      }
+      if (adapterHint === "eeo_hispanic_latino" || /\b(hispanic|latino)\b/i.test(combined)) {
+        return { category: "eeo", semantic: "eeo_hispanic_latino" };
+      }
+      if (adapterHint === "eeo_race_ethnicity" || /\b(race|racial|ethnicity|ethnic)\b/i.test(combined)) {
+        return { category: "eeo", semantic: "eeo_race_ethnicity" };
+      }
+      if (adapterHint === "eeo_veteran_status" || /\b(veteran|veterano)\b/i.test(combined)) {
+        return { category: "eeo", semantic: "eeo_veteran_status" };
+      }
+      if (adapterHint === "eeo_disability_status" || /\b(disabilit\w*|discapacidad)\b/i.test(combined)) {
+        return { category: "eeo", semantic: "eeo_disability_status" };
+      }
+    }
+
+    // 3. Open-ended questions (textareas or Lever custom question cards — NEVER auto-inserted!)
+    if (
+      adapterHint === "open_ended" ||
+      tag === "textarea" ||
+      field.isContentEditable ||
+      (field.atsHint === "lever_custom_question" && tag === "textarea")
+    ) {
+      // Short address/summary exceptions? No — keep all essay/open-ended textareas review-gated!
+      return { category: "open_ended", semantic: "open_ended" };
+    }
+
+    // 4. Adapter explicit mapping
+    if (adapterHint && !adapterHint.startsWith("eeo_")) {
+      return { category: "standard", semantic: adapterHint };
+    }
+
+    // 5. Generic Heuristic standard field matching
+    if (/\b(first\s*name|given.?name|nombre\b(?!.*completo))\b/i.test(combined)) {
+      return { category: "standard", semantic: "first_name" };
+    }
+    if (/\b(last\s*name|family.?name|surname|apellido)\b/i.test(combined)) {
+      return { category: "standard", semantic: "last_name" };
+    }
+    if (/\b(full\s*name|your\s*name|candidate\s*name|nombre\s*completo|^name$)\b/i.test(combined) || field.autocomplete === "name") {
+      return { category: "standard", semantic: "full_name" };
+    }
+    if (type === "email" || field.autocomplete === "email" || /\b(e.?mail|correo)\b/i.test(combined)) {
+      return { category: "standard", semantic: "email" };
+    }
+    if (/\b(phone\s*country\s*code|country\s*phone\s*code|dial\s*code|lada)\b/i.test(combined)) {
+      return { category: "standard", semantic: "phone_country_code" };
+    }
+    if (/\b(phone\s*ext|extension)\b/i.test(combined)) {
+      return { category: "ignored", semantic: "phone_extension" };
+    }
+    if (type === "tel" || field.autocomplete === "tel" || /\b(phone|mobile|telephone|telefono|celular)\b/i.test(combined)) {
+      return { category: "standard", semantic: "phone" };
+    }
+    if (/\b(linkedin)\b/i.test(combined)) {
+      return { category: "standard", semantic: "linkedin_url" };
+    }
+    if (/\b(github)\b/i.test(combined)) {
+      return { category: "standard", semantic: "github_url" };
+    }
+    if (/\b(website|portfolio|personal\s*site|blog|sitio\s*web)\b/i.test(combined)) {
+      return { category: "standard", semantic: "website" };
+    }
+    if (/\b(english|spanish|portuguese|french|german|language|idioma|ingles|espanol)\b/i.test(combined) &&
+        /\b(proficiency|level|fluency|reading|speaking|writing|cefr|nivel)\b/i.test(combined)) {
+      return { category: "standard", semantic: "language_proficiency" };
+    }
+    if (/\b(citizenship|nationality|ciudadania|nacionalidad|work\s*auth|authorized?\s*to\s*work|legally\s*auth|sponsor|sponsorship|visa\s*sponsor|itar)\b/i.test(combined)) {
+      return { category: "standard", semantic: "citizenship_work_auth" };
+    }
+    if (/\b(address|street|direccion|calle)\b/i.test(combined) || field.autocomplete === "street-address") {
+      return { category: "standard", semantic: "address_line_1" };
+    }
+    if (/\b(city|ciudad)\b/i.test(combined) || field.autocomplete === "address-level2") {
+      return { category: "standard", semantic: "city" };
+    }
+    if (/\b(state|province|region|estado|entidad)\b/i.test(combined) || field.autocomplete === "address-level1") {
+      return { category: "standard", semantic: "state" };
+    }
+    if (/\b(country|pais)\b/i.test(combined) || field.autocomplete === "country" || field.autocomplete === "country-name") {
+      return { category: "standard", semantic: "country" };
+    }
+    if (/\b(location|ubicacion)\b/i.test(combined)) {
+      return { category: "standard", semantic: "location" };
+    }
+    if (/\b(current\s*company|employer|organization|empresa)\b/i.test(combined) || field.autocomplete === "organization") {
+      return { category: "standard", semantic: "current_company" };
+    }
+    if (/\b(current\s*title|job\s*title|headline|role|puesto)\b/i.test(combined) || field.autocomplete === "organization-title") {
+      return { category: "standard", semantic: "headline" };
+    }
+    if (/\b(school|university|college|institution|universidad)\b/i.test(combined)) {
+      return { category: "standard", semantic: "school" };
+    }
+    if (/\b(degree|education\s*level|highest\s*degree|qualification|titulo|grado)\b/i.test(combined)) {
+      return { category: "standard", semantic: "degree" };
+    }
+    if (/\b(major|field\s*of\s*study|discipline|carrera)\b/i.test(combined)) {
+      return { category: "standard", semantic: "field_of_study" };
+    }
+
+    // Long-form custom text prompt questions -> treat as open_ended if asking a question
+    if (
+      tag === "input" &&
+      (type === "text" || !type) &&
+      /\?$/.test(String(field.label || "").trim()) &&
+      String(field.label || "").trim().length > 35
+    ) {
+      return { category: "open_ended", semantic: "open_ended" };
+    }
+
+    return { category: "unmapped", semantic: "unmapped" };
+  }
+
+  // ─── Value Resolution from Candidate Profile ──────────────────────────────
+
+  function detectLanguageAndDimension(hintsText) {
+    const cleaned = normalize.cleanKey(hintsText);
+    let language = "English";
+    for (const group of normalize.LANGUAGES) {
+      for (const variant of group) {
+        const v = normalize.cleanKey(variant);
+        if (v.length < 3) continue;
+        if (cleaned.includes(v)) {
+          language = group[0];
+          break;
+        }
+      }
+    }
+
+    let dimension = "general";
+    if (/\b(reading|lectura)\b/i.test(cleaned)) dimension = "reading";
+    else if (/\b(speaking|oral|hablado|conversacion)\b/i.test(cleaned)) dimension = "speaking";
+    else if (/\b(writing|written|escritura|escrito)\b/i.test(cleaned)) dimension = "writing";
+
+    return { language, dimension };
+  }
+
+  function resolveStandardValue(field, profilePayload, context) {
+    const profile = (profilePayload && profilePayload.profile) || profilePayload || {};
+    const career = profile.syncedCareer || {};
+    const primaryExp = Array.isArray(career.experience) ? career.experience[0] || {} : {};
+    const primaryEdu = Array.isArray(career.education) ? career.education[0] || {} : {};
+    const { firstName, lastName } = normalize.splitFullName(profile.fullName || "");
+
+    switch (field.semantic) {
+      case "first_name":
+        return firstName;
+      case "last_name":
+        return lastName;
+      case "full_name":
+        return profile.fullName || "";
+      case "email":
+        return profile.email || "";
+      case "phone_country_code":
+        return normalize.extractCountryDialCode(profile.phone || "");
+      case "phone":
+        return normalize.formatPhoneLike(profile.phone || "", field.placeholder || "", {
+          stripCountryCode: context.hasPhoneCountryCodeField,
+          countryCode: normalize.extractCountryDialCode(profile.phone || ""),
+        });
+      case "address_line_1":
+        return profile.address || "";
+      case "city":
+        return profile.city || "";
+      case "state":
+        return profile.region || "";
+      case "country":
+        return profile.country || profile.primaryCitizenship || "";
+      case "location":
+        return [profile.city, profile.region, profile.country].filter(Boolean).join(", ");
+      case "linkedin_url":
+        return profile.linkedin || "";
+      case "website":
+        return profile.website || "";
+      case "github_url":
+        return /github\.com/i.test(profile.website || "") ? profile.website : "";
+      case "current_company":
+        return primaryExp.company || "";
+      case "headline":
+        return profile.headline || primaryExp.title || career.headline || "";
+      case "school":
+        return primaryEdu.school || primaryEdu.institution || "";
+      case "degree":
+        return primaryEdu.degree || "";
+      case "field_of_study":
+        return primaryEdu.field || primaryEdu.fieldOfStudy || "";
+      case "language_proficiency": {
+        const { language, dimension } = detectLanguageAndDimension(
+          [field.label, field.groupLabel, field.name, field.id].filter(Boolean).join(" ")
+        );
+        return normalize.resolveLanguageLevel(
+          profile.languageProficiencies || [],
+          language,
+          dimension
+        );
+      }
+      case "citizenship_work_auth":
+        return normalize.resolveCitizenshipAnswer(
+          profile,
+          {
+            label: field.groupLabel || field.label,
+            name: field.name,
+            id: field.id,
+            placeholder: field.placeholder,
+          },
+          field.optionLabels || []
+        );
+      default:
+        return "";
+    }
+  }
+
+  function resolveEeoValue(field, eeoData) {
+    if (!eeoData || typeof eeoData !== "object") return "";
+    switch (field.semantic) {
+      case "eeo_gender":
+        return eeoData.gender || "";
+      case "eeo_race_ethnicity":
+        return eeoData.raceEthnicity || "";
+      case "eeo_hispanic_latino": {
+        const race = normalize.cleanKey(eeoData.raceEthnicity || "");
+        if (!race) return "";
+        if (/hispanic|latino|latina/.test(race)) return "Yes";
+        if (/decline|prefer not/.test(race)) return "Decline to self-identify";
+        return "No";
+      }
+      case "eeo_veteran_status":
+        return eeoData.veteranStatus || "";
+      case "eeo_disability_status":
+        return eeoData.disabilityStatus || "";
+      default:
+        return "";
+    }
+  }
+
+  // ─── Control Filling & Undo Snapshot ──────────────────────────────────────
+
+  function readFieldCurrentValue(field) {
+    if (field.kind === "radio_group") {
+      const checked = field.elements.find((r) => Boolean(r.checked));
+      return checked ? String(checked.value || "") : "";
+    }
+    if (field.kind === "checkbox") {
+      return field.el.checked ? "checked" : "";
+    }
+    if (field.tag === "select") {
+      return String(field.el.value || "");
+    }
+    if (field.isContentEditable) {
+      return String(field.el.textContent || "").trim();
+    }
+    return String(field.el.value || "");
+  }
+
+  function captureFieldSnapshot(field) {
+    if (field.kind === "radio_group") {
+      return {
+        field,
+        kind: "radio_group",
+        checkedStates: field.elements.map((r) => Boolean(r.checked)),
+      };
+    }
+    if (field.kind === "checkbox") {
+      return {
+        field,
+        kind: "checkbox",
+        checked: Boolean(field.el.checked),
+      };
+    }
+    return {
+      field,
+      kind: "value",
+      value: field.isContentEditable ? String(field.el.textContent || "") : String(field.el.value || ""),
+    };
+  }
+
+  function markFieldHighlighted(el) {
+    if (!el || typeof el.setAttribute !== "function") return;
+    el.setAttribute("data-flowfru-filled", "true");
+    if (el.style) {
+      el.style.outline = "2px solid #0369a1";
+      el.style.backgroundColor = "#f0f9ff";
+    }
+  }
+
+  function clearFieldHighlight(el) {
+    if (!el || typeof el.removeAttribute !== "function") return;
+    el.removeAttribute("data-flowfru-filled");
+    if (el.style) {
+      el.style.outline = "";
+      el.style.backgroundColor = "";
+    }
+  }
+
+  function applyValueToField(field, rawValue) {
+    const targetVal = String(rawValue ?? "").trim();
+    if (!targetVal) return false;
+
+    const hintTables = normalize.detectFieldCategory([
+      field.label,
+      field.groupLabel,
+      field.name,
+      field.id,
+      field.semantic,
+    ]);
+
+    if (field.kind === "radio_group") {
+      const optionTexts = field.elements.map(
+        (r) => String(r.getAttribute?.("aria-label") || r.value || "").trim()
+      );
+      const matchIdx = normalize.normalizedMatch(
+        optionTexts,
+        targetVal,
+        hintTables.length > 0 ? hintTables : [normalize.BOOLEAN_YES_NO, normalize.CITIZENSHIP_WORK_AUTH]
+      );
+      if (matchIdx < 0) return false;
+      const targetRadio = field.elements[matchIdx];
+      if (!targetRadio || isSubmitControl(targetRadio)) return false;
+      for (const r of field.elements) {
+        r.checked = r === targetRadio;
+      }
+      dispatchInputEvents(targetRadio, ["input", "change", "blur"]);
+      markFieldHighlighted(targetRadio);
+      return true;
+    }
+
+    if (field.kind === "checkbox") {
+      const wantsChecked = normalize.areEquivalent(targetVal, "yes");
+      if (field.el.checked === wantsChecked) return false;
+      field.el.checked = wantsChecked;
+      dispatchInputEvents(field.el, ["input", "change", "blur"]);
+      markFieldHighlighted(field.el);
+      return true;
+    }
+
+    if (field.tag === "select") {
+      const opts = Array.from(field.el.options || []);
+      const optTexts = opts.map((o) => readElementText(o) || String(o.value || ""));
+      const optValues = opts.map((o) => String(o.value || ""));
+      let matchIdx = normalize.normalizedMatch(optTexts, targetVal, hintTables);
+      if (matchIdx < 0) {
+        matchIdx = normalize.normalizedMatch(optValues, targetVal, hintTables);
+      }
+      if (matchIdx < 0) return false;
+      const chosen = opts[matchIdx];
+      setNativeValue(field.el, chosen.value);
+      dispatchInputEvents(field.el, ["input", "change", "blur"]);
+      markFieldHighlighted(field.el);
+      return true;
+    }
+
+    // Standard text / email / tel / url / textarea / combobox / contenteditable
+    setNativeValue(field.el, targetVal);
+    dispatchInputEvents(field.el, ["input", "change", "blur"]);
+    markFieldHighlighted(field.el);
+    return true;
+  }
+
+  function restoreFieldSnapshot(snapshot) {
+    if (snapshot.kind === "radio_group") {
+      snapshot.field.elements.forEach((r, idx) => {
+        r.checked = Boolean(snapshot.checkedStates[idx]);
+        clearFieldHighlight(r);
+        dispatchInputEvents(r, ["input", "change", "blur"]);
+      });
+      return;
+    }
+    if (snapshot.kind === "checkbox") {
+      snapshot.field.el.checked = Boolean(snapshot.checked);
+      clearFieldHighlight(snapshot.field.el);
+      dispatchInputEvents(snapshot.field.el, ["input", "change", "blur"]);
+      return;
+    }
+    setNativeValue(snapshot.field.el, snapshot.value);
+    clearFieldHighlight(snapshot.field.el);
+    dispatchInputEvents(snapshot.field.el, ["input", "change", "blur"]);
+  }
+
+  // ─── Resume / CV Already-Uploaded Detection & DataTransfer Attachment ─────
+
+  function detectExistingResumeUpload(fileInput, doc, adapter) {
+    // 1. Direct DOM FileList on <input type="file">
+    if (fileInput && fileInput.files && fileInput.files.length > 0) {
+      const firstFile = fileInput.files[0];
+      return {
+        alreadyUploaded: true,
+        existingFilename: (firstFile && firstFile.name) || "Attached CV",
+        reason: "file_input_populated",
+      };
+    }
+
+    // 2. Inspect nearby container & adapter-specific uploaded-resume cards/chips
+    const containersToCheck = [];
+    if (fileInput) {
+      let parent = fileInput.parentElement;
+      for (let i = 0; i < 4 && parent; i++) {
+        containersToCheck.push(parent);
+        parent = parent.parentElement;
+      }
+    }
+    if (adapter && typeof adapter.getResumeUploadContainers === "function" && doc) {
+      for (const c of adapter.getResumeUploadContainers(doc)) {
+        if (c && !containersToCheck.includes(c)) containersToCheck.push(c);
+      }
+    }
+
+    for (const container of containersToCheck) {
+      if (!container || !isElementVisible(container)) continue;
+
+      const text = readElementText(container);
+      const fileMatch = text.match(RESUME_FILENAME_PATTERN);
+      if (fileMatch) {
+        return {
+          alreadyUploaded: true,
+          existingFilename: fileMatch[0],
+          reason: "uploaded_filename_chip",
+        };
+      }
+
+      // Check for Workday uploaded-file card or explicit remove-file button inside resume container
+      if (typeof container.querySelector === "function") {
+        const wdCard = container.querySelector('[data-automation-id*="file-upload-item"]');
+        if (wdCard) {
+          const cardText = readElementText(wdCard);
+          const cardMatch = cardText.match(RESUME_FILENAME_PATTERN);
+          return {
+            alreadyUploaded: true,
+            existingFilename: (cardMatch && cardMatch[0]) || cardText || "Attached CV",
+            reason: "workday_uploaded_card",
+          };
+        }
+
+        const removeBtns = container.querySelectorAll
+          ? Array.from(container.querySelectorAll('button, a, [role="button"]'))
+          : [];
+        const hasRemoveFileButton = removeBtns.some((btn) => {
+          if (isSubmitControl(btn)) return false;
+          const btnMeta = [
+            readElementText(btn),
+            btn.getAttribute && btn.getAttribute("aria-label"),
+            btn.getAttribute && btn.getAttribute("data-automation-id"),
+            btn.className,
+          ]
+            .filter(Boolean)
+            .join(" ");
+          return (
+            REMOVE_FILE_TEXT_PATTERN.test(btnMeta) &&
+            /\b(file|resume|cv|upload|attachment|document|delete-file|remove-file)\b/i.test(btnMeta)
+          );
+        });
+        if (hasRemoveFileButton) {
+          return {
+            alreadyUploaded: true,
+            existingFilename: "Attached CV",
+            reason: "remove_file_button_detected",
+          };
+        }
+      }
+    }
+
+    return {
+      alreadyUploaded: false,
+      existingFilename: null,
+      reason: null,
+    };
+  }
+
+  function attachResumePdfToInput(fileInput, pdfBytes, filename, options = {}) {
+    const {
+      forceReplace = false,
+      doc = null,
+      adapter = null,
+      DataTransferCtor = typeof DataTransfer !== "undefined" ? DataTransfer : null,
+      FileCtor = typeof File !== "undefined" ? File : null,
+    } = options;
+
+    if (!fileInput) {
+      return {
+        ok: false,
+        status: "no_file_input",
+        filename: filename || "Resume.pdf",
+        error: "No resume file upload input found on this step.",
+      };
+    }
+
+    const existing = detectExistingResumeUpload(fileInput, doc, adapter);
+    if (existing.alreadyUploaded && !forceReplace) {
+      return {
+        ok: true,
+        status: "skipped_already_uploaded",
+        alreadyUploaded: true,
+        existingFilename: existing.existingFilename,
+        reason: existing.reason,
+        filename: filename || "Resume.pdf",
+      };
+    }
+
+    const safeFilename = filename || "Resume.pdf";
+    const bytes = pdfBytes instanceof Uint8Array ? pdfBytes : new Uint8Array(pdfBytes || []);
+
+    if (!DataTransferCtor || !FileCtor) {
+      return {
+        ok: false,
+        status: "fallback_download_required",
+        filename: safeFilename,
+        error: "Programmatic DataTransfer upload is unavailable in this browser context.",
+      };
+    }
+
+    try {
+      const file = new FileCtor([bytes], safeFilename, { type: "application/pdf" });
+      const dt = new DataTransferCtor();
+      dt.items.add(file);
+      fileInput.files = dt.files;
+      dispatchInputEvents(fileInput, ["input", "change"]);
+
+      if (!fileInput.files || fileInput.files.length === 0) {
+        return {
+          ok: false,
+          status: "fallback_download_required",
+          filename: safeFilename,
+          error: "This ATS blocked programmatic file attachment. Download your Active ATS Vector PDF instead.",
+        };
+      }
+
+      markFieldHighlighted(fileInput);
+      return {
+        ok: true,
+        status: forceReplace ? "replaced" : "attached",
+        filename: safeFilename,
+        replacedExisting: existing.alreadyUploaded,
+      };
+    } catch {
+      return {
+        ok: false,
+        status: "fallback_download_required",
+        filename: safeFilename,
+        error: "This ATS rejected DataTransfer file injection. Download your Active ATS Vector PDF instead.",
+      };
+    }
+  }
+
+  // ─── Form Scanning ────────────────────────────────────────────────────────
+
+  const FIELD_SELECTORS =
+    'input, select, textarea, [contenteditable="true"], [role="combobox"], [role="textbox"]';
+
+  function scanFormFields(doc, url, options = {}) {
+    const effectiveUrl = url || (doc && doc.location && doc.location.href) || "";
+    const adapter = options.adapter || atsAdapters.detectAtsAdapter(effectiveUrl, doc);
+    const formRoot = (adapter && typeof adapter.getFormRoot === "function" && adapter.getFormRoot(doc)) || doc;
+
+    const elements = deepQuerySelectorAll(formRoot, FIELD_SELECTORS);
+    // Also scan full doc if formRoot missed shadow/iframe siblings (e.g. embedded frames)
+    if (formRoot !== doc && doc) {
+      for (const extra of deepQuerySelectorAll(doc, FIELD_SELECTORS)) {
+        if (!elements.includes(extra)) elements.push(extra);
+      }
+    }
+
+    const fields = [];
+    const seenRadioNames = new Set();
+    let fieldCounter = 0;
+
+    for (const el of elements) {
+      if (!el || el.disabled) continue;
+      if (isSubmitControl(el)) continue;
+      if (!isElementVisible(el)) continue;
+
+      const tag = String(el.tagName || "").toLowerCase();
+      const type = String(el.type || (el.getAttribute && el.getAttribute("type")) || "").toLowerCase();
+      if (type === "hidden" || type === "submit" || type === "button" || type === "image" || type === "reset") {
+        continue;
+      }
+
+      if (type === "radio") {
+        const groupName = el.name || el.id || `radio_${fieldCounter}`;
+        if (seenRadioNames.has(groupName)) continue;
+        seenRadioNames.add(groupName);
+
+        const groupElements = elements.filter(
+          (candidate) =>
+            String(candidate.type || "").toLowerCase() === "radio" &&
+            candidate.name === el.name &&
+            !candidate.disabled &&
+            isElementVisible(candidate)
+        );
+
+        const field = {
+          fieldId: `ff_${++fieldCounter}`,
+          kind: "radio_group",
+          el,
+          elements: groupElements.length > 0 ? groupElements : [el],
+          tag,
+          type,
+          name: el.name || "",
+          id: el.id || "",
+          placeholder: "",
+          autocomplete: "",
+          label: findFieldLabel(el, doc),
+          groupLabel: findGroupQuestionLabel(el, doc),
+          optionLabels: (groupElements.length > 0 ? groupElements : [el]).map(
+            (r) => String(r.getAttribute?.("aria-label") || r.value || "").trim()
+          ),
+          required: Boolean(el.required || el.getAttribute?.("aria-required") === "true"),
+          isContentEditable: false,
+          atsHint: null,
+        };
+
+        const adapterHint = matchAdapterHint(el, adapter);
+        if (adapter && typeof adapter.enhanceField === "function") {
+          adapter.enhanceField(field, el);
+        }
+        const classified = classifySemanticKey(field, adapterHint);
+        field.category = classified.category;
+        field.semantic = classified.semantic;
+        fields.push(field);
+        continue;
+      }
+
+      const field = {
+        fieldId: `ff_${++fieldCounter}`,
+        kind: type === "checkbox" ? "checkbox" : tag === "select" ? "select" : "input",
+        el,
+        elements: [el],
+        tag,
+        type,
+        name: el.name || "",
+        id: el.id || "",
+        placeholder: el.placeholder || "",
+        autocomplete: el.autocomplete || (el.getAttribute && el.getAttribute("autocomplete")) || "",
+        label: findFieldLabel(el, doc),
+        groupLabel: "",
+        optionLabels:
+          tag === "select"
+            ? Array.from(el.options || []).map((o) => readElementText(o) || String(o.value || ""))
+            : [],
+        required: Boolean(el.required || el.getAttribute?.("aria-required") === "true"),
+        maxLength: typeof el.maxLength === "number" && el.maxLength > 0 ? el.maxLength : undefined,
+        isContentEditable: Boolean(el.isContentEditable && tag !== "input" && tag !== "textarea"),
+        atsHint: null,
+      };
+
+      const adapterHint = matchAdapterHint(el, adapter);
+      if (adapter && typeof adapter.enhanceField === "function") {
+        adapter.enhanceField(field, el);
+      }
+      const classified = classifySemanticKey(field, adapterHint);
+      field.category = classified.category;
+      field.semantic = classified.semantic;
+      fields.push(field);
+    }
+
+    return {
+      adapter,
+      adapterName: adapter ? adapter.name : "Generic Heuristic",
+      fields,
+    };
+  }
+
+  function extractPageJobContext(doc, url) {
+    const titleEl = doc && typeof doc.querySelector === "function"
+      ? doc.querySelector("h1, [data-automation-id='jobPostingHeader'], .posting-headline h2")
+      : null;
+    const descEl = doc && typeof doc.querySelector === "function"
+      ? doc.querySelector('[data-automation-id="jobPostingDescription"], #content, .section-wrapper, main')
+      : null;
+    return {
+      url: url || (doc && doc.location && doc.location.href) || "",
+      jobTitle: readElementText(titleEl) || String((doc && doc.title) || "").trim(),
+      company: "",
+      jobDescription: readElementText(descEl).slice(0, 4000),
+    };
+  }
+
+  // ─── Stateful Autofill Session (Multi-Step, User-Edit Guard, Undo) ────────
+
+  function createAutofillSession({ doc, url, adapter: explicitAdapter } = {}) {
+    const userEditedElements = new WeakSet();
+    const attachedListeners = new WeakSet();
+    let isApplyingProgrammatic = false;
+    let lastUndoBatch = [];
+    let lastFieldsById = new Map();
+    let lastFileInput = null;
+    let lastAdapter = explicitAdapter || null;
+    let lastStepSignature = "";
+
+    function trackUserEdits(field) {
+      for (const target of field.elements) {
+        if (!target || attachedListeners.has(target) || typeof target.addEventListener !== "function") {
+          continue;
+        }
+        attachedListeners.add(target);
+        const onUserChange = () => {
+          if (!isApplyingProgrammatic) {
+            userEditedElements.add(target);
+          }
+        };
+        target.addEventListener("input", onUserChange);
+        target.addEventListener("change", onUserChange);
+      }
+    }
+
+    function isFieldUserEdited(field) {
+      return field.elements.some((target) => userEditedElements.has(target));
+    }
+
+    function computeStepSignature(fields, currentUrl) {
+      const keys = fields
+        .map((f) => `${f.category}:${f.semantic}:${f.id || f.name || f.label}`)
+        .sort()
+        .join("|");
+      return `${currentUrl}::${keys}`;
+    }
+
+    function scanStep(urlOverride) {
+      const currentUrl = urlOverride || (doc && doc.location && doc.location.href) || url || "";
+      const scanned = scanFormFields(doc, currentUrl, { adapter: explicitAdapter });
+      lastAdapter = scanned.adapter;
+      lastFieldsById = new Map();
+      lastFileInput = null;
+
+      const standardFields = [];
+      const unfilledStandardFields = [];
+      const eeoFields = [];
+      const openEndedQuestions = [];
+
+      for (const field of scanned.fields) {
+        trackUserEdits(field);
+        lastFieldsById.set(field.fieldId, field);
+
+        if (field.category === "standard") {
+          standardFields.push(field);
+          const currentVal = readFieldCurrentValue(field);
+          if (!currentVal && !isFieldUserEdited(field)) {
+            unfilledStandardFields.push(field);
+          }
+        } else if (field.category === "eeo") {
+          eeoFields.push(field);
+        } else if (field.category === "file_resume" && !lastFileInput) {
+          lastFileInput = field.el;
+        } else if (field.category === "open_ended") {
+          openEndedQuestions.push({
+            fieldId: field.fieldId,
+            label: field.label || field.placeholder || "Open-ended question",
+            currentValue: readFieldCurrentValue(field),
+            required: field.required,
+            maxLength: field.maxLength,
+          });
+        }
+      }
+
+      const resumeStatus = lastFileInput
+        ? {
+            hasFileInput: true,
+            ...detectExistingResumeUpload(lastFileInput, doc, lastAdapter),
+          }
+        : {
+            hasFileInput: false,
+            alreadyUploaded: false,
+            existingFilename: null,
+            reason: null,
+          };
+
+      const signature = computeStepSignature(scanned.fields, currentUrl);
+      const stepChanged = Boolean(lastStepSignature && signature !== lastStepSignature);
+      lastStepSignature = signature;
+
+      const hasNextStepButton = Boolean(
+        (lastAdapter && typeof lastAdapter.getNextStepIndicator === "function" && lastAdapter.getNextStepIndicator(doc)) ||
+          deepQuerySelectorAll(doc, 'button, a, [role="button"]').some(isNextStepButton)
+      );
+
+      return {
+        adapterName: scanned.adapterName,
+        stepSignature: signature,
+        stepChanged,
+        hasNextStepButton,
+        standardFieldCount: standardFields.length,
+        unfilledStandardFieldCount: unfilledStandardFields.length,
+        eeoFieldCount: eeoFields.length,
+        resumeStatus,
+        openEndedQuestions,
+        jobContext: extractPageJobContext(doc, currentUrl),
+        _fields: scanned.fields,
+      };
+    }
+
+    function fillStandardFields(profilePayload, options = {}) {
+      const { onlyEmpty = true, respectUserEdits = true } = options;
+      const scan = scanStep();
+      const standardFields = scan._fields.filter((f) => f.category === "standard");
+      const hasPhoneCountryCodeField = standardFields.some(
+        (f) => f.semantic === "phone_country_code"
+      );
+
+      const batch = [];
+      let filledCount = 0;
+      let skippedUserEditedCount = 0;
+      let skippedAlreadyFilledCount = 0;
+
+      isApplyingProgrammatic = true;
+      try {
+        for (const field of standardFields) {
+          if (respectUserEdits && isFieldUserEdited(field)) {
+            skippedUserEditedCount += 1;
+            continue;
+          }
+          const currentVal = readFieldCurrentValue(field);
+          if (onlyEmpty && currentVal) {
+            skippedAlreadyFilledCount += 1;
+            continue;
+          }
+
+          const targetVal = resolveStandardValue(field, profilePayload, {
+            hasPhoneCountryCodeField,
+          });
+          if (!targetVal) continue;
+
+          const snapshot = captureFieldSnapshot(field);
+          const applied = applyValueToField(field, targetVal);
+          if (applied) {
+            batch.push(snapshot);
+            filledCount += 1;
+          }
+        }
+      } finally {
+        isApplyingProgrammatic = false;
+      }
+
+      if (batch.length > 0) {
+        lastUndoBatch = batch;
+      }
+
+      return {
+        ok: true,
+        adapterName: scan.adapterName,
+        filledCount,
+        skippedUserEditedCount,
+        skippedAlreadyFilledCount,
+        canUndo: lastUndoBatch.length > 0,
+        openEndedCount: scan.openEndedQuestions.length,
+        eeoFieldCount: scan.eeoFieldCount,
+        resumeStatus: scan.resumeStatus,
+      };
+    }
+
+    /**
+     * Zero-cache in-flight EEO Response fill (ADR-0007).
+     * Requires explicit eeoOptIn === true. Never retains eeoData on session state.
+     */
+    function fillEeoFields(eeoData, { eeoOptIn = false } = {}) {
+      if (eeoOptIn !== true) {
+        return {
+          ok: false,
+          code: "EEO_OPT_OUT",
+          error: "EEO Response autofill is OFF. Enable opt-in in Privacy settings first.",
+          filledCount: 0,
+        };
+      }
+
+      const scan = scanStep();
+      const eeoFields = scan._fields.filter((f) => f.category === "eeo");
+      const batch = [];
+      let filledCount = 0;
+
+      isApplyingProgrammatic = true;
+      try {
+        for (const field of eeoFields) {
+          if (isFieldUserEdited(field)) continue;
+          const targetVal = resolveEeoValue(field, eeoData);
+          if (!targetVal) continue;
+          const snapshot = captureFieldSnapshot(field);
+          if (applyValueToField(field, targetVal)) {
+            batch.push(snapshot);
+            filledCount += 1;
+          }
+        }
+      } finally {
+        isApplyingProgrammatic = false;
+      }
+
+      if (batch.length > 0) {
+        lastUndoBatch = batch;
+      }
+
+      return {
+        ok: true,
+        filledCount,
+        canUndo: lastUndoBatch.length > 0,
+      };
+    }
+
+    /**
+     * Explicit-click-only insertion for a reviewed open-ended answer.
+     */
+    function insertOpenEndedAnswer(fieldId, answerText) {
+      const text = String(answerText ?? "").trim();
+      if (!text) {
+        return { ok: false, error: "Answer text cannot be empty." };
+      }
+
+      let field = lastFieldsById.get(fieldId);
+      if (!field) {
+        scanStep();
+        field = lastFieldsById.get(fieldId);
+      }
+      if (!field || field.category !== "open_ended") {
+        return { ok: false, error: "Target open-ended question field was not found on this step." };
+      }
+
+      const snapshot = captureFieldSnapshot(field);
+      isApplyingProgrammatic = true;
+      let applied = false;
+      try {
+        applied = applyValueToField(field, text);
+      } finally {
+        isApplyingProgrammatic = false;
+      }
+
+      if (!applied) {
+        return { ok: false, error: "Could not insert answer into the target field." };
+      }
+
+      lastUndoBatch = [snapshot];
+      return {
+        ok: true,
+        fieldId,
+        canUndo: true,
+      };
+    }
+
+    function attachResumePdf(pdfBytes, filename, options = {}) {
+      if (!lastFileInput) {
+        scanStep();
+      }
+      return attachResumePdfToInput(lastFileInput, pdfBytes, filename, {
+        ...options,
+        doc,
+        adapter: lastAdapter,
+      });
+    }
+
+    function undoLastFill() {
+      if (lastUndoBatch.length === 0) {
+        return { ok: true, restoredCount: 0, canUndo: false };
+      }
+      const batch = lastUndoBatch;
+      lastUndoBatch = [];
+
+      isApplyingProgrammatic = true;
+      try {
+        for (const snapshot of batch) {
+          restoreFieldSnapshot(snapshot);
+        }
+      } finally {
+        isApplyingProgrammatic = false;
+      }
+
+      return {
+        ok: true,
+        restoredCount: batch.length,
+        canUndo: false,
+      };
+    }
+
+    function markUserEditedForTest(el) {
+      if (el) userEditedElements.add(el);
+    }
+
+    return {
+      scanStep,
+      fillStandardFields,
+      fillEeoFields,
+      insertOpenEndedAnswer,
+      attachResumePdf,
+      undoLastFill,
+      markUserEdited: markUserEditedForTest,
+    };
+  }
+
+  // ─── Multi-Step / Multi-Page ATS Wizard Transition Watcher ────────────────
+
+  function createStepTransitionWatcher({
+    doc,
+    win,
+    session,
+    onStepChanged,
+    MutationObserverCtor = typeof MutationObserver !== "undefined" ? MutationObserver : null,
+    debounceMs = 150,
+  }) {
+    let timer = null;
+    let stopped = false;
+    let lastEmittedSignature = session.scanStep().stepSignature;
+
+    function checkNow() {
+      if (stopped) return;
+      const scan = session.scanStep();
+      if (scan.stepSignature !== lastEmittedSignature) {
+        lastEmittedSignature = scan.stepSignature;
+        if (typeof onStepChanged === "function") {
+          onStepChanged(scan);
+        }
+      }
+    }
+
+    function scheduleCheck() {
+      if (stopped) return;
+      if (debounceMs <= 0) {
+        checkNow();
+        return;
+      }
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        checkNow();
+      }, debounceMs);
+    }
+
+    // 1. Observe DOM mutations (newly revealed wizard steps)
+    let observer = null;
+    if (MutationObserverCtor && doc && doc.body) {
+      observer = new MutationObserverCtor(() => scheduleCheck());
+      try {
+        observer.observe(doc.body, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ["hidden", "style", "class", "aria-hidden"],
+        });
+      } catch {
+        observer = null;
+      }
+    }
+
+    // 2. Observe user clicks on Next / Continue buttons (read-only listener; NEVER clicks!)
+    const onDocumentClick = (evt) => {
+      const target = evt && evt.target;
+      if (target && isNextStepButton(target)) {
+        scheduleCheck();
+      }
+    };
+    if (doc && doc.body && typeof doc.body.addEventListener === "function") {
+      doc.body.addEventListener("click", onDocumentClick);
+    }
+
+    // 3. Observe SPA route / hash transitions
+    const onRouteChange = () => scheduleCheck();
+    if (win && typeof win.addEventListener === "function") {
+      win.addEventListener("popstate", onRouteChange);
+      win.addEventListener("hashchange", onRouteChange);
+    }
+
+    function stop() {
+      stopped = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (observer && typeof observer.disconnect === "function") {
+        observer.disconnect();
+      }
+      if (doc && doc.body && typeof doc.body.removeEventListener === "function") {
+        doc.body.removeEventListener("click", onDocumentClick);
+      }
+      if (win && typeof win.removeEventListener === "function") {
+        win.removeEventListener("popstate", onRouteChange);
+        win.removeEventListener("hashchange", onRouteChange);
+      }
+    }
+
+    return {
+      triggerCheck: checkNow,
+      scheduleCheck,
+      stop,
+    };
+  }
+
+  return {
+    isSubmitControl,
+    isNextStepButton,
+    safeInteractControl,
+    deepQuerySelectorAll,
+    findFieldLabel,
+    setNativeValue,
+    dispatchInputEvents,
+    detectExistingResumeUpload,
+    attachResumePdfToInput,
+    scanFormFields,
+    createAutofillSession,
+    createStepTransitionWatcher,
+  };
+});
