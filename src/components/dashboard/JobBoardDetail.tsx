@@ -8,6 +8,8 @@ import { CountryFlag } from "@/components/geo";
 import { MatchScoreDial } from "@/components/jobs/MatchScoreDial";
 import { FreshnessBadge } from "@/components/jobs/FreshnessBadge";
 import { TailoringSessionModal } from "@/components/cv/TailoringSessionWorkspace";
+import type { CareerMemoryRecord } from "@/lib/career-memory-types";
+import { computeTailoringPotential } from "@/lib/tailoring-potential";
 import type {
   CloudResumeProfile,
   JobPosting,
@@ -44,6 +46,7 @@ export interface JobBoardDetailProps {
   onCustomizeResume?: (job: JobPosting) => void;
   profiles?: CloudResumeProfile[];
   activeProfile?: CloudResumeProfile | null;
+  careerMemories?: CareerMemoryRecord[];
   candidate?: CandidateDashboardContext | null;
   isGuest?: boolean;
   onProfilesUpdated?: (payload: ResumeProfilesPayload) => void;
@@ -66,6 +69,7 @@ export function JobBoardDetail({
   onCustomizeResume,
   profiles: propProfiles,
   activeProfile: propActiveProfile,
+  careerMemories = [],
   candidate = null,
   isGuest = false,
   onProfilesUpdated,
@@ -112,6 +116,44 @@ export function JobBoardDetail({
           secondaryCitizenship: candidate?.secondaryCitizenship,
         })
       : null;
+
+  const tailoringPotential = useMemo(() => {
+    if (isGuest || !selectedProfile || !matchBreakdown) {
+      return job.tailoringPotential ?? null;
+    }
+    if (careerMemories.length === 0) {
+      return job.tailoringPotential ?? null;
+    }
+    const res = computeTailoringPotential(
+      selectedProfile,
+      job,
+      careerMemories,
+      {
+        candidateCitizenship: candidate?.primaryCitizenship,
+        secondaryCitizenship: candidate?.secondaryCitizenship,
+      },
+      matchBreakdown
+    );
+    return res.delta > 0 || res.coveredMissingSkills.length > 0 ? res : null;
+  }, [
+    isGuest,
+    selectedProfile,
+    matchBreakdown,
+    careerMemories,
+    job,
+    candidate?.primaryCitizenship,
+    candidate?.secondaryCitizenship,
+  ]);
+
+  const memorySkillSet = useMemo(
+    () =>
+      new Set(
+        (tailoringPotential?.coveredMissingSkills ?? []).map((s) =>
+          s.toLowerCase()
+        )
+      ),
+    [tailoringPotential]
+  );
 
   const displayScore = matchBreakdown ? matchBreakdown.overall : job.matchScore;
   const matchedSkills = matchBreakdown
@@ -307,11 +349,23 @@ export function JobBoardDetail({
             {/* Right Header Controls: Match Score Dial + Customize Your Resume CTA */}
             <div className="flex shrink-0 flex-wrap items-center gap-3.5 xl:flex-nowrap">
               {!isGuest && (
-                <MatchScoreDial
-                  score={displayScore}
-                  size="md"
-                  hasResume={Boolean(selectedProfile)}
-                />
+                <div className="flex flex-col items-end gap-1">
+                  <MatchScoreDial
+                    score={displayScore}
+                    size="md"
+                    hasResume={Boolean(selectedProfile)}
+                  />
+                  {selectedProfile &&
+                    tailoringPotential &&
+                    tailoringPotential.delta > 0 && (
+                      <span
+                        title={`Verified Career Memory covers: ${tailoringPotential.coveredMissingSkills.join(", ")}`}
+                        className="rounded-full border border-sky-deep/25 bg-sky-soft/75 px-2.5 py-0.5 text-[10px] font-semibold text-sky-deep"
+                      >
+                        +{tailoringPotential.delta}% with Career Memory
+                      </span>
+                    )}
+                </div>
               )}
 
               {isGuest ? (
@@ -470,14 +524,29 @@ export function JobBoardDetail({
                             ✓ {skill}
                           </span>
                         ))}
-                        {missingSkills.map((skill) => (
-                          <span
-                            key={`x-${skill}`}
-                            className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-900"
-                          >
-                            + {skill}
-                          </span>
-                        ))}
+                        {missingSkills.map((skill) => {
+                          const inCareerMemory = memorySkillSet.has(
+                            skill.toLowerCase()
+                          );
+                          return (
+                            <span
+                              key={`x-${skill}`}
+                              title={
+                                inCareerMemory
+                                  ? "Covered by your verified Career Memory — ready to tailor into your CV"
+                                  : undefined
+                              }
+                              className={`rounded-full border px-2.5 py-1 text-xs font-medium ${
+                                inCareerMemory
+                                  ? "border-sky-deep/35 bg-sky-soft/65 text-sky-deep"
+                                  : "border-amber-200 bg-amber-50 text-amber-900"
+                              }`}
+                            >
+                              + {skill}
+                              {inCareerMemory ? " · Career Memory" : ""}
+                            </span>
+                          );
+                        })}
                       </>
                     )}
                   </div>

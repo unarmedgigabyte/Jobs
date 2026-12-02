@@ -2,7 +2,9 @@
 
 import { useEffect, useCallback, useSyncExternalStore } from "react";
 import {
+  SUPPORTED_MODELS,
   createEmptyByokStatus,
+  type ByokModelsResponse,
   type ByokStatusResponse,
   type LLMProvider,
 } from "./types";
@@ -251,6 +253,50 @@ export async function testByokConnection(
         err instanceof Error
           ? err.message
           : "Failed to verify LLM provider connection.",
+    };
+  }
+}
+
+export async function fetchByokModels(
+  provider: LLMProvider,
+  options: { refresh?: boolean } = {},
+  fetchImpl: typeof fetch = fetch
+): Promise<ByokModelsResponse> {
+  const params = new URLSearchParams({ provider });
+  if (options.refresh) {
+    params.set("refresh", "1");
+  }
+  try {
+    const res = await fetchImpl(`/api/byok/models?${params.toString()}`, {
+      method: "GET",
+      cache: "no-store",
+    });
+    if (!res.ok) {
+      return {
+        provider,
+        source: "fallback",
+        cached: false,
+        models: SUPPORTED_MODELS[provider].map((m) => ({ ...m })),
+        fallbackReason: `Model discovery unavailable (${res.status}).`,
+      };
+    }
+    const data = (await res.json()) as ByokModelsResponse;
+    if (!Array.isArray(data.models) || data.models.length === 0) {
+      return {
+        provider,
+        source: "fallback",
+        cached: false,
+        models: SUPPORTED_MODELS[provider].map((m) => ({ ...m })),
+      };
+    }
+    return data;
+  } catch {
+    return {
+      provider,
+      source: "fallback",
+      cached: false,
+      models: SUPPORTED_MODELS[provider].map((m) => ({ ...m })),
+      fallbackReason: "Could not reach model discovery endpoint.",
     };
   }
 }

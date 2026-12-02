@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import type { CareerMemoryRecord } from "@/lib/career-memory-types";
 import type { CloudResumeProfile, JobPosting } from "@/lib/types";
 import type { LanguageProficiencyEntry } from "@/lib/structured-resume";
 import {
@@ -24,6 +25,7 @@ export interface DashboardWorkspaceProps {
   fullName: string | null;
   initialProfiles: CloudResumeProfile[];
   initialActiveProfileId: string | null;
+  careerMemories?: CareerMemoryRecord[];
   candidate?: CandidateDashboardContext;
   candidateLanguages?: readonly LanguageProficiencyEntry[];
   isGuest?: boolean;
@@ -40,6 +42,7 @@ export function DashboardWorkspace({
   fullName,
   initialProfiles,
   initialActiveProfileId,
+  careerMemories = [],
   candidate = DEFAULT_CANDIDATE_DASHBOARD_CONTEXT,
   candidateLanguages,
   isGuest = false,
@@ -164,6 +167,7 @@ export function DashboardWorkspace({
           jobs={feedJobs}
           profiles={profiles}
           activeProfile={activeProfile}
+          careerMemories={careerMemories}
           candidate={candidate}
           isGuest={isGuest}
           initialSearchQuery={initialRole}
@@ -234,6 +238,7 @@ export function DashboardWorkspace({
           job={tailoringJob}
           profiles={profiles}
           activeProfile={activeProfile}
+          careerMemories={careerMemories}
           candidate={candidate}
           candidateLanguages={candidateLanguages}
           onClose={() => setTailoringJob(null)}

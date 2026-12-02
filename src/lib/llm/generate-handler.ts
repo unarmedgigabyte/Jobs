@@ -58,6 +58,7 @@ export async function invokeProviderCompletion(params: {
   systemPrompt?: string;
   temperature: number;
   maxTokens: number;
+  cacheSystemPrompt?: boolean;
   fetchImpl: typeof fetch;
   signal: AbortSignal;
 }): Promise<ProviderCallResult> {
@@ -239,6 +240,7 @@ export async function handleGenerateLlm(
     typeof body.maxTokens === "number" && Number.isFinite(body.maxTokens)
       ? Math.max(16, Math.min(8192, Math.round(body.maxTokens)))
       : 4096;
+  const cacheSystemPrompt = Boolean(body.cacheSystemPrompt);
   const testOnly = Boolean(body.testOnly);
 
   const payloadMessages: LLMMessage[] = testOnly
@@ -261,6 +263,7 @@ export async function handleGenerateLlm(
       systemPrompt,
       temperature,
       maxTokens: effectiveMaxTokens,
+      cacheSystemPrompt: testOnly ? false : cacheSystemPrompt,
       fetchImpl,
       signal,
     });
@@ -301,8 +304,15 @@ export function isOpenAiReasoningOrGpt5Model(
     model.startsWith("o1") ||
     model.startsWith("o3") ||
     model.startsWith("o4") ||
-    model.startsWith("gpt-5")
+    model.startsWith("gpt-5") ||
+    model.startsWith("gpt-6")
   );
+}
+
+function anthropicSupportsTemperature(model: string): boolean {
+  // Newer Anthropic 5.x models accept temperature cleanly when sent alone (never paired with top_p/top_k),
+  // while specialized reasoning/narrative variants omit temperature if unsupported.
+  return !model.includes("thinking");
 }
 
 interface ProviderCallParams {
@@ -312,13 +322,23 @@ interface ProviderCallParams {
   systemPrompt?: string;
   temperature: number;
   maxTokens: number;
+  cacheSystemPrompt?: boolean;
   fetchImpl: typeof fetch;
   signal: AbortSignal;
 }
 
 async function callAnthropicRaw(params: ProviderCallParams): Promise<ProviderCallResult> {
-  const { apiKey, model, messages, systemPrompt, temperature, maxTokens, fetchImpl, signal } =
-    params;
+  const {
+    apiKey,
+    model,
+    messages,
+    systemPrompt,
+    temperature,
+    maxTokens,
+    cacheSystemPrompt,
+    fetchImpl,
+    signal,
+  } = params;
 
   const formattedMessages = messages
     .filter((m) => m.role === "user" || m.role === "assistant")
@@ -331,6 +351,28 @@ async function callAnthropicRaw(params: ProviderCallParams): Promise<ProviderCal
     formattedMessages.push({ role: "user", content: "Hello" });
   }
 
+  const requestBody: Record<string, unknown> = {
+    model,
+    max_tokens: maxTokens,
+    messages: formattedMessages,
+  };
+
+  if (anthropicSupportsTemperature(model) && Number.isFinite(temperature)) {
+    requestBody.temperature = Math.max(0, Math.min(1, temperature));
+  }
+
+  if (systemPrompt) {
+    requestBody.system = cacheSystemPrompt
+      ? [
+          {
+            type: "text",
+            text: systemPrompt,
+            cache_control: { type: "ephemeral" },
+          },
+        ]
+      : systemPrompt;
+  }
+
   const res = await fetchImpl("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: {
@@ -338,13 +380,7 @@ async function callAnthropicRaw(params: ProviderCallParams): Promise<ProviderCal
       "x-api-key": apiKey.trim(),
       "anthropic-version": "2023-06-01",
     },
-    body: JSON.stringify({
-      model,
-      max_tokens: maxTokens,
-      temperature,
-      ...(systemPrompt ? { system: systemPrompt } : {}),
-      messages: formattedMessages,
-    }),
+    body: JSON.stringify(requestBody),
     signal,
   });
 
@@ -360,7 +396,12 @@ async function callAnthropicRaw(params: ProviderCallParams): Promise<ProviderCal
     ? (data.content as Array<{ text?: string }>)
     : [];
   const usage = data.usage as
-    | { input_tokens?: number; output_tokens?: number }
+    | {
+        input_tokens?: number;
+        output_tokens?: number;
+        cache_read_input_tokens?: number;
+        cache_creation_input_tokens?: number;
+      }
     | undefined;
 
   const responsePayload: LLMCompletionResponse = {
@@ -371,6 +412,12 @@ async function callAnthropicRaw(params: ProviderCallParams): Promise<ProviderCal
       promptTokens: usage?.input_tokens,
       completionTokens: usage?.output_tokens,
       totalTokens: (usage?.input_tokens || 0) + (usage?.output_tokens || 0),
+      ...(typeof usage?.cache_read_input_tokens === "number"
+        ? { cacheReadTokens: usage.cache_read_input_tokens }
+        : {}),
+      ...(typeof usage?.cache_creation_input_tokens === "number"
+        ? { cacheCreationTokens: usage.cache_creation_input_tokens }
+        : {}),
     },
   };
 

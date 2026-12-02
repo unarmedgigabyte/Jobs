@@ -14,6 +14,7 @@ import {
   isAllowedModel,
   isAllowedProvider,
   maskApiKey,
+  resolveCurrentModelId,
   type ByokStatusResponse,
   type LLMProvider,
   type StoredByokCredentials,
@@ -117,10 +118,7 @@ function parseStoredByokJson(raw: string): StoredByokCredentials | null {
       if (!entry || typeof entry !== "object") continue;
       const entryObj = entry as Record<string, unknown>;
       const apiKey = typeof entryObj.apiKey === "string" ? entryObj.apiKey.trim() : "";
-      const model =
-        typeof entryObj.model === "string" && isAllowedModel(provider, entryObj.model)
-          ? entryObj.model
-          : getDefaultModelForProvider(provider);
+      const model = resolveCurrentModelId(provider, entryObj.model);
       if (apiKey) {
         providers[provider] = { apiKey, model };
       }
@@ -156,9 +154,7 @@ export function sanitizeByokStatus(
     if (entry?.apiKey) {
       status.providers[provider] = {
         configured: true,
-        model: isAllowedModel(provider, entry.model)
-          ? entry.model
-          : getDefaultModelForProvider(provider),
+        model: resolveCurrentModelId(provider, entry.model),
         maskedKey: maskApiKey(entry.apiKey),
       };
     }
