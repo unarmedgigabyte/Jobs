@@ -35,30 +35,34 @@ function withMasterKey<T>(key: string | undefined, fn: () => Promise<T>): Promis
 }
 
 test("Slice 1: refreshed model allowlists expose current Anthropic, OpenAI, and Google Gemini models and drop deprecated ones", () => {
-  // Anthropic current models
-  assert.ok(ALLOWED_LLM_MODELS.anthropic.includes("claude-sonnet-4-5-20250929"));
-  assert.ok(ALLOWED_LLM_MODELS.anthropic.includes("claude-haiku-4-5-20251001"));
-  assert.ok(ALLOWED_LLM_MODELS.anthropic.includes("claude-opus-4-1-20250805"));
-  assert.equal(getDefaultModelForProvider("anthropic"), "claude-sonnet-4-5-20250929");
-  assert.equal(ALLOWED_LLM_MODELS.anthropic.includes("claude-3-opus-20240229"), false);
-  assert.equal(ALLOWED_LLM_MODELS.anthropic.includes("claude-3-5-sonnet-20241022"), false);
+  // Anthropic current 2026 models
+  assert.ok(ALLOWED_LLM_MODELS.anthropic.includes("claude-sonnet-5-5"));
+  assert.ok(ALLOWED_LLM_MODELS.anthropic.includes("claude-haiku-5-5"));
+  assert.ok(ALLOWED_LLM_MODELS.anthropic.includes("claude-opus-5-5"));
+  assert.ok(ALLOWED_LLM_MODELS.anthropic.includes("claude-fable-5-2"));
+  assert.equal(getDefaultModelForProvider("anthropic"), "claude-sonnet-5-5");
+  assert.equal(ALLOWED_LLM_MODELS.anthropic.includes("claude-sonnet-4-5-20250929"), false);
+  assert.equal(ALLOWED_LLM_MODELS.anthropic.includes("claude-3-7-sonnet-20250219"), false);
 
-  // OpenAI current models
-  assert.ok(ALLOWED_LLM_MODELS.openai.includes("gpt-4.1"));
-  assert.ok(ALLOWED_LLM_MODELS.openai.includes("gpt-4.1-mini"));
-  assert.ok(ALLOWED_LLM_MODELS.openai.includes("gpt-5"));
-  assert.ok(ALLOWED_LLM_MODELS.openai.includes("gpt-5-mini"));
-  assert.ok(ALLOWED_LLM_MODELS.openai.includes("o4-mini"));
-  assert.equal(getDefaultModelForProvider("openai"), "gpt-4.1");
-  assert.equal(ALLOWED_LLM_MODELS.openai.includes("gpt-4-turbo"), false);
+  // OpenAI current 2026 models
+  assert.ok(ALLOWED_LLM_MODELS.openai.includes("gpt-6.2-sol"));
+  assert.ok(ALLOWED_LLM_MODELS.openai.includes("gpt-6.2-astra"));
+  assert.ok(ALLOWED_LLM_MODELS.openai.includes("gpt-6.1-sol"));
+  assert.ok(ALLOWED_LLM_MODELS.openai.includes("gpt-6.1-terra"));
+  assert.ok(ALLOWED_LLM_MODELS.openai.includes("gpt-6-luna"));
+  assert.equal(getDefaultModelForProvider("openai"), "gpt-6.2-sol");
+  assert.equal(ALLOWED_LLM_MODELS.openai.includes("gpt-4.1"), false);
+  assert.equal(ALLOWED_LLM_MODELS.openai.includes("gpt-4o"), false);
 
-  // Google Gemini current models
-  assert.ok(ALLOWED_LLM_MODELS.gemini.includes("gemini-2.5-flash"));
-  assert.ok(ALLOWED_LLM_MODELS.gemini.includes("gemini-2.5-pro"));
-  assert.ok(ALLOWED_LLM_MODELS.gemini.includes("gemini-2.5-flash-lite"));
-  assert.equal(getDefaultModelForProvider("gemini"), "gemini-2.5-flash");
-  assert.equal(ALLOWED_LLM_MODELS.gemini.includes("gemini-1.5-pro"), false);
-  assert.equal(ALLOWED_LLM_MODELS.gemini.includes("gemini-1.5-flash"), false);
+  // Google Gemini current 2026 models
+  assert.ok(ALLOWED_LLM_MODELS.gemini.includes("gemini-4-hydrogen"));
+  assert.ok(ALLOWED_LLM_MODELS.gemini.includes("gemini-4-neon"));
+  assert.ok(ALLOWED_LLM_MODELS.gemini.includes("gemini-4-carbon"));
+  assert.ok(ALLOWED_LLM_MODELS.gemini.includes("gemini-3.8-flash"));
+  assert.ok(ALLOWED_LLM_MODELS.gemini.includes("gemini-3.5-flash-lite"));
+  assert.equal(getDefaultModelForProvider("gemini"), "gemini-4-hydrogen");
+  assert.equal(ALLOWED_LLM_MODELS.gemini.includes("gemini-2.5-flash"), false);
+  assert.equal(ALLOWED_LLM_MODELS.gemini.includes("gemini-2.0-flash"), false);
 
   // Every provider has at least one recommended model
   for (const provider of ["anthropic", "openai", "gemini"] as const) {
@@ -90,7 +94,7 @@ test("Slice 1: per-provider encrypted BYOK storage retains one key per provider 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           provider: "anthropic",
-          model: "claude-sonnet-4-5-20250929",
+          model: "claude-sonnet-5-5",
           apiKey: anthropicKey,
         }),
       }),
@@ -105,7 +109,7 @@ test("Slice 1: per-provider encrypted BYOK storage retains one key per provider 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           provider: "openai",
-          model: "gpt-4.1",
+          model: "gpt-6.2-sol",
           apiKey: openaiKey,
         }),
       }),
@@ -120,7 +124,7 @@ test("Slice 1: per-provider encrypted BYOK storage retains one key per provider 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           provider: "gemini",
-          model: "gemini-2.5-flash",
+          model: "gemini-4-hydrogen",
           apiKey: geminiKey,
         }),
       }),
@@ -143,7 +147,7 @@ test("Slice 1: per-provider encrypted BYOK storage retains one key per provider 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           provider: "anthropic",
-          model: "claude-haiku-4-5-20251001",
+          model: "claude-haiku-5-5",
         }),
       }),
       { supabase }
@@ -151,7 +155,7 @@ test("Slice 1: per-provider encrypted BYOK storage retains one key per provider 
     assert.equal(rSwitch.status, 200);
     const bodySwitch = await rSwitch.json();
     assert.equal(bodySwitch.activeProvider, "anthropic");
-    assert.equal(bodySwitch.activeModel, "claude-haiku-4-5-20251001");
+    assert.equal(bodySwitch.activeModel, "claude-haiku-5-5");
     assert.ok(bodySwitch.maskedKey?.endsWith("1111"));
     assert.equal(bodySwitch.providers.openai.configured, true);
     assert.equal(bodySwitch.providers.gemini.configured, true);
@@ -199,7 +203,7 @@ test("Slice 2: POST /api/byok/test enforces auth, validates provider/model, and 
       new NextRequest("http://localhost:3000/api/byok/test", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ provider: "anthropic", model: "claude-sonnet-4-5-20250929" }),
+        body: JSON.stringify({ provider: "anthropic", model: "claude-sonnet-5-5" }),
       }),
       { supabase: store.asAnon() }
     );
@@ -213,7 +217,7 @@ test("Slice 2: POST /api/byok/test enforces auth, validates provider/model, and 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           provider: "anthropic",
-          model: "claude-nonexistent-999",
+          model: "gpt-6.2-sol",
           apiKey: candidateKey,
         }),
       }),
@@ -235,7 +239,7 @@ test("Slice 2: POST /api/byok/test enforces auth, validates provider/model, and 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           provider: "anthropic",
-          model: "claude-sonnet-4-5-20250929",
+          model: "claude-sonnet-5-5",
         }),
       }),
       { supabase }
@@ -253,7 +257,7 @@ test("Slice 2: POST /api/byok/test enforces auth, validates provider/model, and 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           provider: "anthropic",
-          model: "claude-sonnet-4-5-20250929",
+          model: "claude-sonnet-5-5",
           apiKey: candidateKey,
         }),
       }),
@@ -281,7 +285,7 @@ test("Slice 2: POST /api/byok/test enforces auth, validates provider/model, and 
     const okBody = JSON.parse(okText);
     assert.equal(okBody.ok, true);
     assert.equal(okBody.provider, "anthropic");
-    assert.equal(okBody.model, "claude-sonnet-4-5-20250929");
+    assert.equal(okBody.model, "claude-sonnet-5-5");
     assert.equal(
       store.tables.users.find((u) => u.id === user.id)?.byok_credentials_encrypted,
       null,
@@ -310,7 +314,7 @@ test("Slice 2: POST /api/byok/test decrypts saved keys server-side (Gemini heade
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           provider: "gemini",
-          model: "gemini-2.5-flash",
+          model: "gemini-4-hydrogen",
           apiKey: geminiSecret,
         }),
       }),
@@ -322,7 +326,7 @@ test("Slice 2: POST /api/byok/test decrypts saved keys server-side (Gemini heade
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           provider: "openai",
-          model: "gpt-5",
+          model: "gpt-6.2-astra",
           apiKey: openaiSecret,
         }),
       }),
@@ -334,7 +338,7 @@ test("Slice 2: POST /api/byok/test decrypts saved keys server-side (Gemini heade
       new NextRequest("http://localhost:3000/api/byok/test", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ provider: "gemini", model: "gemini-2.5-flash" }),
+        body: JSON.stringify({ provider: "gemini", model: "gemini-4-hydrogen" }),
       }),
       {
         supabase,
@@ -343,7 +347,7 @@ test("Slice 2: POST /api/byok/test decrypts saved keys server-side (Gemini heade
           assert.equal(urlStr.includes("?key="), false);
           assert.equal(
             urlStr,
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent"
           );
           assert.equal(new Headers(init?.headers).get("x-goog-api-key"), geminiSecret);
           assert.ok(init?.signal instanceof AbortSignal);
@@ -359,14 +363,14 @@ test("Slice 2: POST /api/byok/test decrypts saved keys server-side (Gemini heade
     assert.equal(geminiRes.status, 200);
     const geminiBody = await geminiRes.json();
     assert.equal(geminiBody.ok, true);
-    assert.equal(geminiBody.model, "gemini-2.5-flash");
+    assert.equal(geminiBody.model, "gemini-4-hydrogen");
 
     // 2. Test saved OpenAI gpt-5 -> sends max_completion_tokens (not max_tokens)
     const openaiRes = await handleTestByok(
       new NextRequest("http://localhost:3000/api/byok/test", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ provider: "openai", model: "gpt-5" }),
+        body: JSON.stringify({ provider: "openai", model: "gpt-6.2-astra" }),
       }),
       {
         supabase,
@@ -392,7 +396,7 @@ test("Slice 2: POST /api/byok/test decrypts saved keys server-side (Gemini heade
       new NextRequest("http://localhost:3000/api/byok/test", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ provider: "openai", model: "gpt-4.1" }),
+        body: JSON.stringify({ provider: "openai", model: "gpt-6.2-sol" }),
       }),
       {
         supabase,
@@ -415,7 +419,7 @@ test("Slice 2: POST /api/byok/test decrypts saved keys server-side (Gemini heade
       new NextRequest("http://localhost:3000/api/byok/test", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ provider: "openai", model: "gpt-4.1" }),
+        body: JSON.stringify({ provider: "openai", model: "gpt-6.2-sol" }),
       }),
       {
         supabase,
@@ -475,12 +479,12 @@ test("Slice 3: shared BYOK client cache coalesces concurrent GET /api/byok calls
         JSON.stringify({
           configured: true,
           activeProvider: "openai",
-          activeModel: "gpt-4.1",
+          activeModel: "gpt-6.2-sol",
           maskedKey: "sk-proj••••••••••••9999",
           providers: {
-            anthropic: { configured: false, model: "claude-sonnet-4-5-20250929", maskedKey: null },
-            openai: { configured: true, model: "gpt-4.1", maskedKey: "sk-proj••••••••••••9999" },
-            gemini: { configured: false, model: "gemini-2.5-flash", maskedKey: null },
+            anthropic: { configured: false, model: "claude-sonnet-5-5", maskedKey: null },
+            openai: { configured: true, model: "gpt-6.2-sol", maskedKey: "sk-proj••••••••••••9999" },
+            gemini: { configured: false, model: "gemini-4-hydrogen", maskedKey: null },
           },
         }),
         { status: 200, headers: { "Content-Type": "application/json" } }
@@ -505,9 +509,9 @@ test("Slice 3: shared BYOK client cache coalesces concurrent GET /api/byok calls
         activeModel: null,
         maskedKey: null,
         providers: {
-          anthropic: { configured: false, model: "claude-sonnet-4-5-20250929", maskedKey: null },
-          openai: { configured: false, model: "gpt-4.1", maskedKey: null },
-          gemini: { configured: false, model: "gemini-2.5-flash", maskedKey: null },
+          anthropic: { configured: false, model: "claude-sonnet-5-5", maskedKey: null },
+          openai: { configured: false, model: "gpt-6.2-sol", maskedKey: null },
+          gemini: { configured: false, model: "gemini-4-hydrogen", maskedKey: null },
         },
       }),
       { status: 200, headers: { "Content-Type": "application/json" } }
@@ -523,22 +527,22 @@ test("Slice 3: shared BYOK client cache coalesces concurrent GET /api/byok calls
 
   // testByokConnection handles both failure and success cleanly
   const failTest = await byokClient.testByokConnection(
-    { provider: "openai", model: "gpt-4.1", apiKey: "bad-key" },
+    { provider: "openai", model: "gpt-6.2-sol", apiKey: "bad-key" },
     fakeFetch
   );
   assert.equal(failTest.ok, false);
   assert.match(failTest.message, /Invalid API key/i);
 
   const okTest = await byokClient.testByokConnection(
-    { provider: "openai", model: "gpt-4.1", apiKey: "sk-proj-good-9999" },
+    { provider: "openai", model: "gpt-6.2-sol", apiKey: "sk-proj-good-9999" },
     fakeFetch
   );
   assert.equal(okTest.ok, true);
-  assert.equal(okTest.model, "gpt-4.1");
+  assert.equal(okTest.model, "gpt-6.2-sol");
 
   // Saving updates the shared cache immediately without another GET
   await byokClient.saveByokConfig(
-    { provider: "openai", model: "gpt-4.1", apiKey: "sk-proj-good-9999" },
+    { provider: "openai", model: "gpt-6.2-sol", apiKey: "sk-proj-good-9999" },
     fakeFetch
   );
   const snapshot = byokClient.getByokStatusSnapshot();
@@ -708,30 +712,30 @@ test("Slice 5: Connect-to-your-LLM label formatting and non-streaming staged pro
   const anthropicConnected = drawerSession.formatLlmConnectionBadge({
     configured: true,
     activeProvider: "anthropic",
-    activeModel: "claude-sonnet-4-5-20250929",
+    activeModel: "claude-sonnet-5-5",
   });
   assert.equal(anthropicConnected.isConnected, true);
   assert.match(anthropicConnected.label, /Claude/i);
-  assert.match(anthropicConnected.label, /Sonnet 4\.5/i);
+  assert.match(anthropicConnected.label, /Sonnet 5\.5/i);
 
   // 3. Configured OpenAI & Gemini
   const openaiConnected = drawerSession.formatLlmConnectionBadge({
     configured: true,
     activeProvider: "openai",
-    activeModel: "gpt-4.1",
+    activeModel: "gpt-6.2-sol",
   });
   assert.equal(openaiConnected.isConnected, true);
   assert.match(openaiConnected.label, /OpenAI/i);
-  assert.match(openaiConnected.label, /GPT-4\.1/i);
+  assert.match(openaiConnected.label, /GPT-6\.2 Sol/i);
 
   const geminiConnected = drawerSession.formatLlmConnectionBadge({
     configured: true,
     activeProvider: "gemini",
-    activeModel: "gemini-2.5-flash",
+    activeModel: "gemini-4-hydrogen",
   });
   assert.equal(geminiConnected.isConnected, true);
   assert.match(geminiConnected.label, /Gemini/i);
-  assert.match(geminiConnected.label, /2\.5 Flash/i);
+  assert.match(geminiConnected.label, /4 Hydrogen/i);
 
   // 4. Staged progress states for non-streaming tailoring & tweak turns
   assert.ok(drawerSession.TAILORING_PROGRESS_STAGES.length >= 3);

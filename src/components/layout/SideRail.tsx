@@ -4,9 +4,10 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { getGuestGatedHref } from "@/lib/redirect-next";
 
-const NAV_ITEMS = [
+export const NAV_ITEMS = [
   { href: "/dashboard", label: "Job feed", requiresAuth: false },
   { href: "/cv-customizer", label: "CV", requiresAuth: true },
+  { href: "/memory", label: "Career Memory", requiresAuth: true },
   { href: "/profile", label: "Profile", requiresAuth: true },
 ] as const;
 

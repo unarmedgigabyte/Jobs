@@ -24,6 +24,8 @@ import {
 } from "@/lib/profile-view";
 import { FIELD, LABEL, SELECT_FIELD } from "@/lib/field-styles";
 import { SubmitButton } from "@/components/ui/SubmitButton";
+import type { ExtensionTokenSummary } from "@/lib/extension-auth";
+import { ExtensionConnectionCard } from "./ExtensionConnectionCard";
 import { SyncedAutofillPreviewCard } from "./SyncedAutofillPreviewCard";
 
 export interface ProfileWorkspaceProps {
@@ -32,6 +34,7 @@ export interface ProfileWorkspaceProps {
   action: (formData: FormData) => void | Promise<void>;
   saved?: boolean;
   displayError?: string | null;
+  initialExtensionTokens?: ExtensionTokenSummary[];
 }
 
 export function ProfileWorkspace({
@@ -40,6 +43,7 @@ export function ProfileWorkspace({
   action,
   saved = false,
   displayError = null,
+  initialExtensionTokens,
 }: ProfileWorkspaceProps) {
   // Location state (synced from LocationSearchInput AND editable fields below)
   const [city, setCity] = useState(profile.city);
@@ -670,7 +674,10 @@ export function ProfileWorkspace({
         </div>
       </form>
 
-      {/* Card 4 (Bottom): Collapsible Synced from Active Resume (Autofill Preview) */}
+      {/* Card 5: Browser Extension Connection & Scoped Token Management */}
+      <ExtensionConnectionCard initialTokens={initialExtensionTokens} />
+
+      {/* Card 6 (Bottom): Collapsible Synced from Active Resume (Autofill Preview) */}
       <SyncedAutofillPreviewCard
         syncedResumeId={profile.syncedResumeId}
         syncedCareer={profile.syncedCareer}

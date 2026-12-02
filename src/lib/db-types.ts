@@ -10,6 +10,10 @@ export type ApplyScope = "specific" | "worldwide";
 export type WorkplaceType = "remote" | "hybrid" | "onsite";
 export type JobPostingStatus = "active" | "closed";
 export type FreshnessVerdict = "fresh" | "stale" | "restamped" | "ghost";
+export type CareerMemoryKind = "experience_story" | "reusable_answer";
+export type CareerMemoryProvenance = "career_interview" | "manual" | "autofill_learned";
+export type CareerMemoryStatus = "draft" | "verified";
+export type CareerInterviewSessionStatus = "active" | "paused" | "completed";
 
 export interface Database {
   public: {
@@ -324,6 +328,166 @@ export interface Database {
           {
             foreignKeyName: "job_postings_submitted_by_user_id_fkey";
             columns: ["submitted_by_user_id"];
+            isOneToOne: false;
+            referencedRelation: "users";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      career_memories: {
+        Row: {
+          id: string;
+          user_id: string;
+          kind: CareerMemoryKind;
+          title: string | null;
+          linked_company: string | null;
+          linked_role: string | null;
+          context: string | null;
+          actions_and_decisions: string | null;
+          question_prompt: string | null;
+          answer: string | null;
+          verified_metrics: Json;
+          skills: string[];
+          provenance: CareerMemoryProvenance;
+          status: CareerMemoryStatus;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          user_id: string;
+          kind: CareerMemoryKind;
+          title?: string | null;
+          linked_company?: string | null;
+          linked_role?: string | null;
+          context?: string | null;
+          actions_and_decisions?: string | null;
+          question_prompt?: string | null;
+          answer?: string | null;
+          verified_metrics?: Json;
+          skills?: string[];
+          provenance?: CareerMemoryProvenance;
+          status?: CareerMemoryStatus;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          user_id?: string;
+          kind?: CareerMemoryKind;
+          title?: string | null;
+          linked_company?: string | null;
+          linked_role?: string | null;
+          context?: string | null;
+          actions_and_decisions?: string | null;
+          question_prompt?: string | null;
+          answer?: string | null;
+          verified_metrics?: Json;
+          skills?: string[];
+          provenance?: CareerMemoryProvenance;
+          status?: CareerMemoryStatus;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "career_memories_user_id_fkey";
+            columns: ["user_id"];
+            isOneToOne: false;
+            referencedRelation: "users";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      career_interview_sessions: {
+        Row: {
+          id: string;
+          user_id: string;
+          job_posting_id: string | null;
+          target_role_or_project: string | null;
+          status: CareerInterviewSessionStatus;
+          messages_json: Json;
+          draft_memory_ids: string[];
+          token_usage_json: Json;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          user_id: string;
+          job_posting_id?: string | null;
+          target_role_or_project?: string | null;
+          status?: CareerInterviewSessionStatus;
+          messages_json?: Json;
+          draft_memory_ids?: string[];
+          token_usage_json?: Json;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          user_id?: string;
+          job_posting_id?: string | null;
+          target_role_or_project?: string | null;
+          status?: CareerInterviewSessionStatus;
+          messages_json?: Json;
+          draft_memory_ids?: string[];
+          token_usage_json?: Json;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "career_interview_sessions_user_id_fkey";
+            columns: ["user_id"];
+            isOneToOne: false;
+            referencedRelation: "users";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "career_interview_sessions_job_posting_id_fkey";
+            columns: ["job_posting_id"];
+            isOneToOne: false;
+            referencedRelation: "job_postings";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      extension_tokens: {
+        Row: {
+          id: string;
+          user_id: string;
+          label: string;
+          token_hash: string;
+          token_prefix: string;
+          last_used_at: string | null;
+          revoked_at: string | null;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          user_id: string;
+          label?: string;
+          token_hash: string;
+          token_prefix: string;
+          last_used_at?: string | null;
+          revoked_at?: string | null;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          user_id?: string;
+          label?: string;
+          token_hash?: string;
+          token_prefix?: string;
+          last_used_at?: string | null;
+          revoked_at?: string | null;
+          created_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "extension_tokens_user_id_fkey";
+            columns: ["user_id"];
             isOneToOne: false;
             referencedRelation: "users";
             referencedColumns: ["id"];

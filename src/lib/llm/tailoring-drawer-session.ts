@@ -25,7 +25,15 @@ import {
   buildKeywordChecklist,
   type KeywordChecklistSummary,
 } from "./tailoring-engine";
-import { callLLM } from "./client";
+import { LlmClientError } from "./client";
+import {
+  cloneStructuredResume,
+  extractJsonObject,
+} from "./structured-helpers";
+import type {
+  TailoringDepth,
+  TailoringHarnessResult,
+} from "./tailoring-harness/types";
 import {
   SUPPORTED_MODELS,
   type ByokStatusResponse,
@@ -186,31 +194,6 @@ export function sanitizeSelectedSections(
   return out;
 }
 
-function cloneStructuredResume(
-  structured: StructuredResumeContent
-): StructuredResumeContent {
-  return {
-    contact: { ...structured.contact },
-    summary: structured.summary,
-    skills: [...structured.skills],
-    experience: structured.experience.map((entry) => ({
-      ...entry,
-      bullets: [...entry.bullets],
-    })),
-    education: structured.education.map((entry) => ({ ...entry })),
-    projects: structured.projects.map((entry) => ({
-      ...entry,
-      bullets: [...entry.bullets],
-    })),
-    ...(structured.certifications
-      ? { certifications: structured.certifications.map((entry) => ({ ...entry })) }
-      : {}),
-    ...(structured.languages
-      ? { languages: structured.languages.map((entry) => ({ ...entry })) }
-      : {}),
-  };
-}
-
 function formatEditableSchemaExample(selectedSections: TailorableSectionKey[]): string {
   const fields: string[] = [
     `  "assistantReply": "Concise 1-2 sentence summary of honest edits applied."`,
@@ -327,67 +310,29 @@ ${formatEditableSchemaExample(allowedSections)}
 `;
 }
 
-function extractJsonObject(rawText: string): Record<string, unknown> | null {
-  const trimmed = rawText.trim();
-  if (!trimmed) return null;
-
-  // 1. Check ```json ... ``` fenced blocks
-  const fencedRe = /```(?:json)?\s*([\s\S]*?)\s*```/gi;
-  let match: RegExpExecArray | null;
-  while ((match = fencedRe.exec(trimmed)) !== null) {
-    try {
-      const parsed = JSON.parse(match[1].trim());
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        return parsed as Record<string, unknown>;
-      }
-    } catch {
-      // keep trying
-    }
-  }
-
-  // 2. Direct JSON object fallback
-  const firstBrace = trimmed.indexOf("{");
-  const lastBrace = trimmed.lastIndexOf("}");
-  if (firstBrace !== -1 && lastBrace > firstBrace) {
-    try {
-      const parsed = JSON.parse(trimmed.slice(firstBrace, lastBrace + 1));
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        return parsed as Record<string, unknown>;
-      }
-    } catch {
-      // fall through
-    }
-  }
-
-  return null;
-}
-
 function mergeExperienceEntries(
   baseEntries: StructuredExperienceEntry[],
   incomingEntries: StructuredExperienceEntry[]
 ): StructuredExperienceEntry[] {
   if (incomingEntries.length === 0) return baseEntries.map((e) => ({ ...e, bullets: [...e.bullets] }));
 
-  return incomingEntries.map((inc, idx) => {
-    const matchedBase =
-      baseEntries.find((b) => b.id && inc.id && b.id === inc.id) ??
-      baseEntries[idx];
+  return baseEntries.map((matchedBase, idx) => {
+    const inc =
+      incomingEntries.find((e) => e.id && matchedBase.id && e.id === matchedBase.id) ??
+      incomingEntries[idx];
 
     return {
-      id: matchedBase?.id || inc.id || `exp-${idx + 1}`,
-      title: inc.title || matchedBase?.title || "",
-      company: matchedBase?.company || inc.company || "",
-      location: inc.location || matchedBase?.location || "",
-      startDate: matchedBase?.startDate || inc.startDate || "",
-      endDate: matchedBase?.endDate || inc.endDate || "",
-      current:
-        matchedBase !== undefined ? matchedBase.current : inc.current,
+      id: matchedBase.id || `exp-${idx + 1}`,
+      title: matchedBase.title,
+      company: matchedBase.company,
+      location: matchedBase.location,
+      startDate: matchedBase.startDate,
+      endDate: matchedBase.endDate,
+      current: matchedBase.current,
       bullets:
-        inc.bullets.length > 0
+        inc && inc.bullets.length > 0
           ? inc.bullets
-          : matchedBase
-            ? [...matchedBase.bullets]
-            : [],
+          : [...matchedBase.bullets],
     };
   });
 }
@@ -398,29 +343,23 @@ function mergeProjectEntries(
 ): StructuredProjectEntry[] {
   if (incomingEntries.length === 0) return baseEntries.map((p) => ({ ...p, bullets: [...p.bullets] }));
 
-  return incomingEntries.map((inc, idx) => {
-    const matchedBase =
-      baseEntries.find((b) => b.id && inc.id && b.id === inc.id) ??
-      baseEntries[idx];
+  return baseEntries.map((matchedBase, idx) => {
+    const inc =
+      incomingEntries.find((p) => p.id && matchedBase.id && p.id === matchedBase.id) ??
+      incomingEntries[idx];
 
     const merged: StructuredProjectEntry = {
-      id: matchedBase?.id || inc.id || `proj-${idx + 1}`,
-      name: inc.name || matchedBase?.name || "",
+      id: matchedBase.id || `proj-${idx + 1}`,
+      name: matchedBase.name,
       bullets:
-        inc.bullets.length > 0
+        inc && inc.bullets.length > 0
           ? inc.bullets
-          : matchedBase
-            ? [...matchedBase.bullets]
-            : [],
+          : [...matchedBase.bullets],
     };
-    const role = inc.role || matchedBase?.role;
-    if (role) merged.role = role;
-    const startDate = inc.startDate || matchedBase?.startDate;
-    if (startDate) merged.startDate = startDate;
-    const endDate = inc.endDate || matchedBase?.endDate;
-    if (endDate) merged.endDate = endDate;
-    const url = inc.url || matchedBase?.url;
-    if (url) merged.url = url;
+    if (matchedBase.role) merged.role = matchedBase.role;
+    if (matchedBase.startDate) merged.startDate = matchedBase.startDate;
+    if (matchedBase.endDate) merged.endDate = matchedBase.endDate;
+    if (matchedBase.url) merged.url = matchedBase.url;
     return merged;
   });
 }
@@ -667,87 +606,6 @@ ${formatEditableSchemaExample(allowedSections)}
 `;
 }
 
-const TAILORING_SYSTEM_PROMPT =
-  "You are an honest, precision ATS resume tailoring strategist. Respond strictly with valid JSON inside a ```json``` code block. Never fabricate unverified skills, companies, dates, or degrees, and never modify frozen sections.";
-
-/**
- * Runs Stage 1 section-constrained structured tailoring exclusively through the
- * authenticated server-side BYOK proxy (`/api/llm/generate`).
- */
-export async function runStructuredTailoring(
-  params: StructuredTailoringParams,
-  fetchImpl: typeof fetch = fetch
-): Promise<StructuredTailoringResult> {
-  const allowedSections = sanitizeSelectedSections(params.selectedSections);
-  if (allowedSections.length === 0) {
-    throw new Error("Select at least one section to tailor before generating.");
-  }
-
-  const prompt = buildStructuredTailoringPrompt({
-    ...params,
-    selectedSections: allowedSections,
-  });
-
-  const response = await callLLM(
-    {
-      provider: params.provider,
-      model: params.model,
-      messages: [{ role: "user", content: prompt }],
-      systemPrompt: TAILORING_SYSTEM_PROMPT,
-      temperature: 0.35,
-    },
-    fetchImpl
-  );
-
-  return parseAndMergeStructuredTailoring(
-    response.content,
-    params.baseStructured,
-    allowedSections
-  );
-}
-
-/**
- * Runs a Stage 2 AI Tweak Chat follow-up turn exclusively through the
- * authenticated server-side BYOK proxy (`/api/llm/generate`).
- */
-export async function runTweakChatTurn(
-  params: TweakChatTurnParams,
-  fetchImpl: typeof fetch = fetch
-): Promise<StructuredTailoringResult> {
-  const trimmedInstruction = params.instruction.trim();
-  if (!trimmedInstruction) {
-    throw new Error("Enter a tweak instruction to refine your resume.");
-  }
-
-  const allowedSections = sanitizeSelectedSections(params.selectedSections);
-  if (allowedSections.length === 0) {
-    throw new Error("At least one resume section must be unlocked to apply AI tweaks.");
-  }
-
-  const prompt = buildTweakChatPrompt({
-    ...params,
-    instruction: trimmedInstruction,
-    selectedSections: allowedSections,
-  });
-
-  const response = await callLLM(
-    {
-      provider: params.provider,
-      model: params.model,
-      messages: [{ role: "user", content: prompt }],
-      systemPrompt: TAILORING_SYSTEM_PROMPT,
-      temperature: 0.35,
-    },
-    fetchImpl
-  );
-
-  return parseAndMergeStructuredTailoring(
-    response.content,
-    params.currentStructured,
-    allowedSections
-  );
-}
-
 export interface UseTailoredCvPlan {
   needsOverridePicker: boolean;
   defaultOverrideProfileId: string | null;
@@ -860,4 +718,65 @@ export async function commitUseTailoredCv(
   }
 
   return data as ResumeProfileMutationResponse;
+}
+
+export interface RunTailoringHarnessClientInput {
+  mode: TailoringDepth;
+  baseProfile: Pick<ResumeProfile, "id" | "name" | "targetRole" | "content" | "parsedSkills">;
+  baseStructured: StructuredResumeContent;
+  job: Partial<JobPosting>;
+  selectedKeywords: string[];
+  selectedSections: TailorableSectionKey[];
+  additionalNotes?: string;
+  tweakInstruction?: string;
+  tweakHistory?: TailoringChatMessage[];
+  scoringOptions?: {
+    candidateCitizenship?: string | null;
+    secondaryCitizenship?: string | null;
+  };
+  provider?: LLMProvider;
+  model?: string;
+}
+
+/**
+ * Invokes FlowFRU's unified server-side Tailoring Harness (`POST /api/tailoring/run`)
+ * supporting both Quick Rewrite (`maxTurns = 1`) and Deep Tailor (`maxTurns <= 4`
+ * with max 1 automatic critic self-repair turn). Plaintext BYOK Keys and verified
+ * Career Memories are loaded strictly on the server.
+ */
+export async function runTailoringHarnessClient(
+  input: RunTailoringHarnessClientInput,
+  fetchImpl: typeof fetch = fetch
+): Promise<TailoringHarnessResult> {
+  const allowedSections = sanitizeSelectedSections(input.selectedSections);
+  if (allowedSections.length === 0) {
+    throw new Error("Select at least one section to tailor before generating.");
+  }
+
+  const res = await fetchImpl("/api/tailoring/run", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ...input,
+      selectedSections: allowedSections,
+    }),
+  });
+
+  let data: unknown = null;
+  try {
+    data = await res.json();
+  } catch {
+    data = null;
+  }
+
+  if (!res.ok) {
+    const errObj =
+      data && typeof data === "object" ? (data as { error?: string }) : {};
+    throw new LlmClientError(
+      errObj.error || `Tailoring Harness request failed (${res.status}).`,
+      res.status
+    );
+  }
+
+  return data as TailoringHarnessResult;
 }

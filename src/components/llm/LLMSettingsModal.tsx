@@ -5,9 +5,10 @@ import { createPortal } from "react-dom";
 import {
   SUPPORTED_MODELS,
   getDefaultModelForProvider,
+  type LLMModelInfo,
   type LLMProvider,
 } from "@/lib/llm/types";
-import { useByokStatus } from "@/lib/llm/byok-client";
+import { fetchByokModels, useByokStatus } from "@/lib/llm/byok-client";
 
 interface LLMSettingsModalProps {
   isOpen: boolean;
@@ -73,6 +74,10 @@ export function LLMSettingsModal({ isOpen, onClose }: LLMSettingsModalProps) {
     success?: boolean;
     message?: string;
   }>({ loading: false });
+  const [discoveredModels, setDiscoveredModels] = useState<
+    Partial<Record<LLMProvider, { models: LLMModelInfo[]; source: "live" | "fallback"; cached: boolean }>>
+  >({});
+  const [isRefreshingModels, setIsRefreshingModels] = useState(false);
 
   // Reset form state whenever the modal opens
   useEffect(() => {
@@ -112,9 +117,28 @@ export function LLMSettingsModal({ isOpen, onClose }: LLMSettingsModalProps) {
 
   const providerStatus = status.providers[selectedProvider];
   const providerMeta = PROVIDER_META[selectedProvider];
-  const currentModels = SUPPORTED_MODELS[selectedProvider];
+  const discoveryState = discoveredModels[selectedProvider];
+  const currentModels =
+    discoveryState?.models ?? SUPPORTED_MODELS[selectedProvider];
   const currentModelId = selectedModels[selectedProvider];
   const hasKeyAvailable = Boolean(apiKeyDraft.trim() || providerStatus.configured);
+
+  const handleRefreshLiveModels = async () => {
+    setIsRefreshingModels(true);
+    try {
+      const res = await fetchByokModels(selectedProvider, { refresh: true });
+      setDiscoveredModels((prev) => ({
+        ...prev,
+        [selectedProvider]: {
+          models: res.models,
+          source: res.source,
+          cached: res.cached,
+        },
+      }));
+    } finally {
+      setIsRefreshingModels(false);
+    }
+  };
 
   const handleProviderSelect = (provider: LLMProvider) => {
     setSelectedProvider(provider);
@@ -420,11 +444,40 @@ export function LLMSettingsModal({ isOpen, onClose }: LLMSettingsModalProps) {
               </div>
             </div>
 
-            {/* Allowlisted Model Selection Dropdown */}
+            {/* Allowlisted Model Selection Dropdown + Live Discovery Refresh */}
             <div>
-              <label htmlFor="byok-model-select" className="block text-xs font-semibold text-ink mb-1.5">
-                Model
-              </label>
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <label htmlFor="byok-model-select" className="block text-xs font-semibold text-ink">
+                    Model
+                  </label>
+                  {discoveryState && (
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        discoveryState.source === "live"
+                          ? "bg-emerald-50 text-emerald-700"
+                          : "bg-surface text-slate"
+                      }`}
+                    >
+                      {discoveryState.source === "live"
+                        ? discoveryState.cached
+                          ? "Live (cached)"
+                          : "Live models"
+                        : "Curated 2026 catalog"}
+                    </span>
+                  )}
+                </div>
+                {providerStatus.configured && (
+                  <button
+                    type="button"
+                    disabled={isRefreshingModels || isSaving}
+                    onClick={() => void handleRefreshLiveModels()}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-sky-deep hover:underline disabled:opacity-50"
+                  >
+                    {isRefreshingModels ? "Refreshing…" : "Refresh live models"}
+                  </button>
+                )}
+              </div>
               <select
                 id="byok-model-select"
                 value={currentModelId}

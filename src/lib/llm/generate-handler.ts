@@ -1,19 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { EncryptionConfigError } from "@/lib/encryption";
 import {
-  ALLOWED_LLM_MODELS,
-  ALLOWED_LLM_PROVIDERS,
-  isAllowedModel,
-  isAllowedProvider,
   type LLMCompletionResponse,
   type LLMMessage,
   type LLMProvider,
 } from "@/lib/llm/types";
 import {
   ByokAuthError,
+  ByokNotConfiguredError,
   ByokPersistenceError,
-  loadDecryptedByokCredentialsForUser,
+  ByokValidationError,
   requireByokUser,
+  resolveAuthorizedByokProvider,
   resolveByokSupabase,
   type ByokSupabaseClient,
 } from "@/lib/llm/byok-service";
@@ -58,6 +56,7 @@ export async function invokeProviderCompletion(params: {
   systemPrompt?: string;
   temperature: number;
   maxTokens: number;
+  cacheSystemPrompt?: boolean;
   fetchImpl: typeof fetch;
   signal: AbortSignal;
 }): Promise<ProviderCallResult> {
@@ -123,53 +122,25 @@ export async function handleGenerateLlm(
     );
   }
 
-  // Validate explicit provider early if caller provided one (never accept "manual" or unknown providers)
-  const requestedProviderRaw = body.provider;
-  if (
-    requestedProviderRaw !== undefined &&
-    requestedProviderRaw !== null &&
-    requestedProviderRaw !== "" &&
-    !isAllowedProvider(requestedProviderRaw)
-  ) {
-    return NextResponse.json(
-      {
-        error: `Unsupported LLM provider. Allowed providers: ${ALLOWED_LLM_PROVIDERS.join(", ")}.`,
-      },
-      { status: 400 }
-    );
-  }
-
-  const requestedProvider: LLMProvider | undefined = isAllowedProvider(
-    requestedProviderRaw
-  )
-    ? requestedProviderRaw
-    : undefined;
-
-  const requestedModelRaw = body.model;
-  if (
-    requestedProvider &&
-    requestedModelRaw !== undefined &&
-    requestedModelRaw !== null &&
-    requestedModelRaw !== "" &&
-    !isAllowedModel(requestedProvider, requestedModelRaw)
-  ) {
-    return NextResponse.json(
-      {
-        error: `Model is not in the allowlist for ${requestedProvider}. Allowed models: ${ALLOWED_LLM_MODELS[requestedProvider].join(", ")}.`,
-      },
-      { status: 400 }
-    );
-  }
-
-  // Strictly decrypt the user's server-stored BYOK Key — NEVER trust plaintext apiKey from request body
-  let stored;
+  let resolvedByok;
   try {
-    stored = await loadDecryptedByokCredentialsForUser(supabase, user.id);
+    resolvedByok = await resolveAuthorizedByokProvider({
+      supabase,
+      userId: user.id,
+      requestedProvider: body.provider,
+      requestedModel: body.model,
+    });
   } catch (error) {
-    if (error instanceof EncryptionConfigError) {
-      return NextResponse.json({ error: error.message }, { status: 500 });
+    if (error instanceof ByokValidationError) {
+      return NextResponse.json({ error: error.message }, { status: 400 });
     }
-    if (error instanceof ByokPersistenceError) {
+    if (error instanceof ByokNotConfiguredError) {
+      return NextResponse.json({ error: error.message }, { status: 422 });
+    }
+    if (
+      error instanceof EncryptionConfigError ||
+      error instanceof ByokPersistenceError
+    ) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
     return NextResponse.json(
@@ -178,43 +149,7 @@ export async function handleGenerateLlm(
     );
   }
 
-  if (!stored) {
-    return NextResponse.json(
-      {
-        error:
-          "No BYOK Key configured on your account. Click Connect to your LLM inside Customize Resume to save an encrypted Anthropic, OpenAI, or Google Gemini API key.",
-      },
-      { status: 422 }
-    );
-  }
-
-  const provider: LLMProvider = requestedProvider ?? stored.activeProvider;
-  const providerCreds = stored.providers[provider];
-
-  if (!providerCreds?.apiKey) {
-    return NextResponse.json(
-      {
-        error: `No BYOK Key configured for ${provider}. Click Connect to your LLM inside Customize Resume to save your encrypted ${provider} API key.`,
-      },
-      { status: 422 }
-    );
-  }
-
-  const model =
-    requestedModelRaw !== undefined &&
-    requestedModelRaw !== null &&
-    requestedModelRaw !== ""
-      ? requestedModelRaw
-      : providerCreds.model;
-
-  if (!isAllowedModel(provider, model)) {
-    return NextResponse.json(
-      {
-        error: `Model is not in the allowlist for ${provider}. Allowed models: ${ALLOWED_LLM_MODELS[provider].join(", ")}.`,
-      },
-      { status: 400 }
-    );
-  }
+  const { provider, model, apiKey } = resolvedByok;
 
   const rawMessages = Array.isArray(body.messages) ? body.messages : [];
   const messages: LLMMessage[] = rawMessages
@@ -239,6 +174,7 @@ export async function handleGenerateLlm(
     typeof body.maxTokens === "number" && Number.isFinite(body.maxTokens)
       ? Math.max(16, Math.min(8192, Math.round(body.maxTokens)))
       : 4096;
+  const cacheSystemPrompt = Boolean(body.cacheSystemPrompt);
   const testOnly = Boolean(body.testOnly);
 
   const payloadMessages: LLMMessage[] = testOnly
@@ -255,12 +191,13 @@ export async function handleGenerateLlm(
 
     const result = await invokeProviderCompletion({
       provider,
-      apiKey: providerCreds.apiKey,
+      apiKey,
       model,
       messages: payloadMessages,
       systemPrompt,
       temperature,
       maxTokens: effectiveMaxTokens,
+      cacheSystemPrompt: testOnly ? false : cacheSystemPrompt,
       fetchImpl,
       signal,
     });
@@ -301,8 +238,15 @@ export function isOpenAiReasoningOrGpt5Model(
     model.startsWith("o1") ||
     model.startsWith("o3") ||
     model.startsWith("o4") ||
-    model.startsWith("gpt-5")
+    model.startsWith("gpt-5") ||
+    model.startsWith("gpt-6")
   );
+}
+
+function anthropicSupportsTemperature(model: string): boolean {
+  // Newer Anthropic 5.x models accept temperature cleanly when sent alone (never paired with top_p/top_k),
+  // while specialized reasoning/narrative variants omit temperature if unsupported.
+  return !model.includes("thinking");
 }
 
 interface ProviderCallParams {
@@ -312,13 +256,23 @@ interface ProviderCallParams {
   systemPrompt?: string;
   temperature: number;
   maxTokens: number;
+  cacheSystemPrompt?: boolean;
   fetchImpl: typeof fetch;
   signal: AbortSignal;
 }
 
 async function callAnthropicRaw(params: ProviderCallParams): Promise<ProviderCallResult> {
-  const { apiKey, model, messages, systemPrompt, temperature, maxTokens, fetchImpl, signal } =
-    params;
+  const {
+    apiKey,
+    model,
+    messages,
+    systemPrompt,
+    temperature,
+    maxTokens,
+    cacheSystemPrompt,
+    fetchImpl,
+    signal,
+  } = params;
 
   const formattedMessages = messages
     .filter((m) => m.role === "user" || m.role === "assistant")
@@ -331,6 +285,28 @@ async function callAnthropicRaw(params: ProviderCallParams): Promise<ProviderCal
     formattedMessages.push({ role: "user", content: "Hello" });
   }
 
+  const requestBody: Record<string, unknown> = {
+    model,
+    max_tokens: maxTokens,
+    messages: formattedMessages,
+  };
+
+  if (anthropicSupportsTemperature(model) && Number.isFinite(temperature)) {
+    requestBody.temperature = Math.max(0, Math.min(1, temperature));
+  }
+
+  if (systemPrompt) {
+    requestBody.system = cacheSystemPrompt
+      ? [
+          {
+            type: "text",
+            text: systemPrompt,
+            cache_control: { type: "ephemeral" },
+          },
+        ]
+      : systemPrompt;
+  }
+
   const res = await fetchImpl("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: {
@@ -338,13 +314,7 @@ async function callAnthropicRaw(params: ProviderCallParams): Promise<ProviderCal
       "x-api-key": apiKey.trim(),
       "anthropic-version": "2023-06-01",
     },
-    body: JSON.stringify({
-      model,
-      max_tokens: maxTokens,
-      temperature,
-      ...(systemPrompt ? { system: systemPrompt } : {}),
-      messages: formattedMessages,
-    }),
+    body: JSON.stringify(requestBody),
     signal,
   });
 
@@ -360,7 +330,12 @@ async function callAnthropicRaw(params: ProviderCallParams): Promise<ProviderCal
     ? (data.content as Array<{ text?: string }>)
     : [];
   const usage = data.usage as
-    | { input_tokens?: number; output_tokens?: number }
+    | {
+        input_tokens?: number;
+        output_tokens?: number;
+        cache_read_input_tokens?: number;
+        cache_creation_input_tokens?: number;
+      }
     | undefined;
 
   const responsePayload: LLMCompletionResponse = {
@@ -371,6 +346,12 @@ async function callAnthropicRaw(params: ProviderCallParams): Promise<ProviderCal
       promptTokens: usage?.input_tokens,
       completionTokens: usage?.output_tokens,
       totalTokens: (usage?.input_tokens || 0) + (usage?.output_tokens || 0),
+      ...(typeof usage?.cache_read_input_tokens === "number"
+        ? { cacheReadTokens: usage.cache_read_input_tokens }
+        : {}),
+      ...(typeof usage?.cache_creation_input_tokens === "number"
+        ? { cacheCreationTokens: usage.cache_creation_input_tokens }
+        : {}),
     },
   };
 

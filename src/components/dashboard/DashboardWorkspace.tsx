@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import type { CareerMemoryRecord } from "@/lib/career-memory-types";
 import type { CloudResumeProfile, JobPosting } from "@/lib/types";
 import type { LanguageProficiencyEntry } from "@/lib/structured-resume";
 import {
@@ -24,6 +25,7 @@ export interface DashboardWorkspaceProps {
   fullName: string | null;
   initialProfiles: CloudResumeProfile[];
   initialActiveProfileId: string | null;
+  careerMemories?: CareerMemoryRecord[];
   candidate?: CandidateDashboardContext;
   candidateLanguages?: readonly LanguageProficiencyEntry[];
   isGuest?: boolean;
@@ -40,6 +42,7 @@ export function DashboardWorkspace({
   fullName,
   initialProfiles,
   initialActiveProfileId,
+  careerMemories = [],
   candidate = DEFAULT_CANDIDATE_DASHBOARD_CONTEXT,
   candidateLanguages,
   isGuest = false,
@@ -51,6 +54,8 @@ export function DashboardWorkspace({
 }: DashboardWorkspaceProps) {
   const [feedJobs, setFeedJobs] = useState<JobPosting[]>(jobs);
   const [profiles, setProfiles] = useState<CloudResumeProfile[]>(initialProfiles);
+  const [liveCareerMemories, setLiveCareerMemories] =
+    useState<CareerMemoryRecord[]>(careerMemories);
   const [activeProfileId, setActiveProfileId] = useState<string | null>(
     initialActiveProfileId ??
       initialProfiles.find((profile) => profile.isActive)?.id ??
@@ -69,6 +74,10 @@ export function DashboardWorkspace({
   useEffect(() => {
     setFeedJobs(jobs);
   }, [jobs]);
+
+  useEffect(() => {
+    setLiveCareerMemories(careerMemories);
+  }, [careerMemories]);
 
   useEffect(() => {
     if (isGuest) return;
@@ -164,6 +173,7 @@ export function DashboardWorkspace({
           jobs={feedJobs}
           profiles={profiles}
           activeProfile={activeProfile}
+          careerMemories={liveCareerMemories}
           candidate={candidate}
           isGuest={isGuest}
           initialSearchQuery={initialRole}
@@ -234,10 +244,12 @@ export function DashboardWorkspace({
           job={tailoringJob}
           profiles={profiles}
           activeProfile={activeProfile}
+          careerMemories={liveCareerMemories}
           candidate={candidate}
           candidateLanguages={candidateLanguages}
           onClose={() => setTailoringJob(null)}
           onProfilesUpdated={handleProfilesUpdated}
+          onCareerMemoriesUpdated={setLiveCareerMemories}
         />
       )}
     </>

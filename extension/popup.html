@@ -1,0 +1,356 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>FlowFRU Browser Extension</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-badge" aria-hidden="true">F</span>
+        <div>
+          <h1 class="brand-title">FlowFRU</h1>
+          <p class="brand-sub">Job Clipper &amp; Application Autofill</p>
+        </div>
+      </div>
+      <button
+        id="btn-toggle-settings"
+        type="button"
+        class="icon-btn hidden"
+        title="Connection &amp; Privacy settings"
+        aria-expanded="false"
+      >
+        Settings
+      </button>
+    </header>
+
+    <main class="container">
+      <!-- Loading -->
+      <section id="view-loading" class="card">
+        <p class="muted">Loading FlowFRU Browser Extension…</p>
+      </section>
+
+      <!-- View 1: First-Open Privacy & EEO Consent Gate -->
+      <section id="view-consent" class="card hidden" aria-labelledby="consent-heading">
+        <span class="pill pill-sky">First-Open Privacy Consent</span>
+        <h2 id="consent-heading" class="section-title">
+          Zero-Leak Privacy Architecture
+        </h2>
+        <p class="body-text">
+          Before connecting or capturing Job Postings, review how FlowFRU isolates your data:
+        </p>
+
+        <ul class="privacy-list">
+          <li>
+            <strong>On-Demand Page Access:</strong> Only reads the active tab when you click this popup or press the shortcut — never injects persistent overlays on LinkedIn or Indeed.
+          </li>
+          <li>
+            <strong>Zero PII on Disk:</strong> Local extension storage holds only your FlowFRU URL, revocable Extension Token, and consent preferences — never phone, address, resume text, or EEO data.
+          </li>
+          <li>
+            <strong>15-Min RAM-Only Profile Cache:</strong> Your Candidate Profile stays in trusted-context session RAM only and wipes instantly on Disconnect or browser close.
+          </li>
+          <li>
+            <strong>Web-Only Tailoring &amp; Safe Autofill:</strong> Resume tailoring stays in the FlowFRU web app, and Application Autofill never clicks final Submit buttons.
+          </li>
+        </ul>
+
+        <div id="consent-pending-handoff" class="notice notice-info hidden">
+          A 1-click connection from FlowFRU <code>/profile</code> is waiting and will complete automatically once you continue.
+        </div>
+
+        <label class="optin-box" for="consent-eeo-opt-in">
+          <input id="consent-eeo-opt-in" type="checkbox" />
+          <span>
+            <strong>Opt in to EEO Response autofill (Optional — OFF by default)</strong>
+            <small>
+              When enabled, voluntary EEO Response fields are fetched zero-cache in-flight only for a single fill and are never written to local or session storage.
+            </small>
+          </span>
+        </label>
+
+        <div id="consent-error" class="notice notice-error hidden" role="alert"></div>
+
+        <button id="btn-accept-consent" type="button" class="btn btn-primary btn-full">
+          Accept &amp; Continue
+        </button>
+      </section>
+
+      <!-- View 2: Connect to FlowFRU -->
+      <section id="view-connect" class="card hidden" aria-labelledby="connect-heading">
+        <span class="pill pill-sky">Connect FlowFRU</span>
+        <h2 id="connect-heading" class="section-title">
+          Pair Your Browser Extension
+        </h2>
+        <p class="body-text">
+          Use 1-click <strong>Connect Extension</strong> from FlowFRU <code>/profile</code>, or paste a scoped Extension Token below.
+        </p>
+
+        <button
+          id="btn-open-profile-connect"
+          type="button"
+          class="btn btn-secondary btn-full"
+        >
+          Open FlowFRU /profile (1-Click Connect)
+        </button>
+
+        <div class="divider"><span>or paste token manually</span></div>
+
+        <form id="form-connect" class="stack">
+          <label class="field">
+            <span>FlowFRU App URL</span>
+            <input
+              id="input-app-base-url"
+              type="url"
+              value="http://localhost:3000"
+              placeholder="http://localhost:3000"
+              required
+            />
+          </label>
+
+          <label class="field">
+            <span>Extension Token</span>
+            <input
+              id="input-extension-token"
+              type="password"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="ffru_ext_..."
+              required
+            />
+          </label>
+
+          <div id="connect-error" class="notice notice-error hidden" role="alert"></div>
+
+          <button id="btn-connect-token" type="submit" class="btn btn-primary btn-full">
+            Verify &amp; Connect
+          </button>
+        </form>
+      </section>
+
+      <!-- View 3: Connected Workspace (Application Autofill + Job Clipper) -->
+      <section id="view-main" class="stack hidden">
+        <!-- Connection Status Summary -->
+        <div class="status-bar">
+          <div class="status-meta">
+            <span class="status-dot" aria-hidden="true"></span>
+            <div class="min-w-0">
+              <div id="status-email" class="status-primary">Connected</div>
+              <div id="status-resume" class="status-secondary">Active Resume: —</div>
+            </div>
+          </div>
+          <span id="status-eeo-badge" class="pill pill-muted">EEO: OFF</span>
+        </div>
+
+        <!-- Collapsible Settings & Disconnect Panel -->
+        <section id="settings-panel" class="card card-subtle hidden" aria-label="Privacy and Connection Settings">
+          <div class="settings-row">
+            <div>
+              <div class="settings-label">EEO Response Autofill</div>
+              <div class="settings-help">Zero-cache in-flight only; never stored locally or in session RAM.</div>
+            </div>
+            <label class="switch" for="settings-eeo-opt-in">
+              <input id="settings-eeo-opt-in" type="checkbox" />
+              <span class="switch-label">Enable</span>
+            </label>
+          </div>
+          <div id="settings-token-meta" class="settings-help"></div>
+          <button
+            id="btn-disconnect-wipe"
+            type="button"
+            class="btn btn-danger btn-full"
+          >
+            Disconnect &amp; Wipe RAM
+          </button>
+        </section>
+
+        <!-- Mode Switcher -->
+        <nav class="tab-bar" role="tablist" aria-label="Extension workspace">
+          <button
+            id="tab-autofill"
+            type="button"
+            role="tab"
+            class="tab-btn"
+            aria-selected="false"
+            aria-controls="panel-autofill"
+          >
+            Application Autofill
+          </button>
+          <button
+            id="tab-clipper"
+            type="button"
+            role="tab"
+            class="tab-btn active"
+            aria-selected="true"
+            aria-controls="panel-clipper"
+          >
+            Clip Job Posting
+          </button>
+        </nav>
+
+        <!-- Tab Panel A: Multi-Step ATS Application Autofill -->
+        <section id="panel-autofill" class="stack hidden" role="tabpanel" aria-labelledby="tab-autofill">
+          <section class="card" aria-labelledby="autofill-heading">
+            <div class="card-header">
+              <div>
+                <h2 id="autofill-heading" class="section-title">Application Autofill</h2>
+                <p id="af-step-summary" class="status-secondary">Inspecting ATS form step…</p>
+              </div>
+              <div class="inline-actions">
+                <span id="af-adapter-badge" class="pill pill-sky">ATS</span>
+                <button id="btn-rescan-step" type="button" class="link-btn">Re-scan</button>
+              </div>
+            </div>
+
+            <div id="af-step-banner" class="notice notice-info hidden" role="status"></div>
+            <div id="af-notice" class="notice notice-info hidden" role="status"></div>
+            <div id="af-error" class="notice notice-error hidden" role="alert"></div>
+
+            <div class="action-row">
+              <button id="btn-fill-step" type="button" class="btn btn-primary btn-grow">
+                Scan &amp; Fill This Step
+              </button>
+              <button id="btn-undo-autofill" type="button" class="btn btn-secondary" disabled>
+                Undo
+              </button>
+            </div>
+          </section>
+
+          <!-- Resume / CV Already-Uploaded Check & ATS Vector PDF Attachment -->
+          <section id="af-resume-card" class="card" aria-labelledby="af-resume-heading">
+            <div class="card-header">
+              <div>
+                <h3 id="af-resume-heading" class="subsection-title">Active ATS Vector PDF</h3>
+                <p id="af-resume-status" class="status-secondary">Checking resume upload input…</p>
+              </div>
+              <span id="af-resume-badge" class="pill pill-muted">Checking</span>
+            </div>
+
+            <div id="af-resume-feedback" class="notice notice-info hidden" role="status"></div>
+
+            <div class="stack-sm">
+              <button id="btn-attach-resume" type="button" class="btn btn-primary btn-full hidden">
+                Attach Active ATS Vector PDF
+              </button>
+              <button id="btn-replace-resume" type="button" class="btn btn-secondary btn-full hidden">
+                Replace with Active ATS Vector PDF
+              </button>
+              <button id="btn-download-resume" type="button" class="btn btn-secondary btn-full">
+                Download Active ATS Vector PDF
+              </button>
+            </div>
+          </section>
+
+          <!-- Voluntary EEO Response (Zero-Cache In-Flight Opt-In) -->
+          <section id="af-eeo-card" class="card card-subtle" aria-labelledby="af-eeo-heading">
+            <div class="card-header">
+              <div>
+                <h3 id="af-eeo-heading" class="subsection-title">Voluntary EEO Response</h3>
+                <p id="af-eeo-status" class="status-secondary">Zero-cache in-flight · OFF by default</p>
+              </div>
+              <button id="btn-fill-eeo" type="button" class="btn btn-secondary btn-sm" disabled>
+                Fill EEO Fields
+              </button>
+            </div>
+            <div id="af-eeo-feedback" class="notice notice-info hidden" role="status"></div>
+          </section>
+
+          <!-- Open-Ended Question Review & Interactive Prompt Box -->
+          <section id="af-open-ended-card" class="card" aria-labelledby="af-open-ended-heading">
+            <div class="card-header">
+              <div>
+                <h3 id="af-open-ended-heading" class="subsection-title">Open-Ended Questions</h3>
+                <p id="af-open-ended-sub" class="status-secondary">
+                  Always reviewed first — never auto-inserted without your click.
+                </p>
+              </div>
+              <span id="af-open-ended-count" class="pill pill-muted">0</span>
+            </div>
+            <div id="open-ended-list" class="stack"></div>
+          </section>
+        </section>
+
+        <!-- Tab Panel B: Job Posting Clipper -->
+        <section id="panel-clipper" class="card" role="tabpanel" aria-labelledby="tab-clipper">
+          <div class="card-header">
+            <div>
+              <h2 id="clipper-heading" class="section-title">Clip Job Posting</h2>
+              <p id="clip-source-badge" class="status-secondary">Scanning active tab…</p>
+            </div>
+            <button id="btn-rescan-job" type="button" class="link-btn">
+              Re-scan
+            </button>
+          </div>
+
+          <div id="clip-page-notice" class="notice notice-warn hidden"></div>
+
+          <form id="form-clip-job" class="stack">
+            <label class="field">
+              <span>Job Title</span>
+              <input id="clip-title" type="text" maxlength="200" placeholder="e.g. Senior Data Engineer" required />
+            </label>
+
+            <div class="grid-2">
+              <label class="field">
+                <span>Company</span>
+                <input id="clip-company" type="text" maxlength="150" placeholder="e.g. Nubank" required />
+              </label>
+
+              <label class="field">
+                <span>Location</span>
+                <input id="clip-location" type="text" maxlength="150" placeholder="e.g. Mexico City (Remote)" />
+              </label>
+            </div>
+
+            <div class="grid-2">
+              <label class="field">
+                <span>Posted Date</span>
+                <input id="clip-posted-at" type="text" maxlength="64" placeholder="YYYY-MM-DD or text" />
+              </label>
+
+              <label class="field">
+                <span>Job Posting URL</span>
+                <input id="clip-url" type="url" maxlength="2048" placeholder="https://..." required />
+              </label>
+            </div>
+
+            <label class="field">
+              <span>Description Snippet</span>
+              <textarea
+                id="clip-description"
+                rows="4"
+                placeholder="Extracted Job Posting description…"
+                required
+              ></textarea>
+            </label>
+
+            <div id="clip-error" class="notice notice-error hidden" role="alert"></div>
+
+            <button id="btn-save-job" type="submit" class="btn btn-primary btn-full">
+              Save to FlowFRU
+            </button>
+          </form>
+
+          <!-- Save Result & Web-App Handoff -->
+          <div id="clip-result" class="result-card hidden" role="status">
+            <div class="result-header">
+              <span id="clip-result-badge" class="pill pill-emerald">Saved</span>
+              <span id="clip-result-text" class="result-title">Job Posting saved to FlowFRU</span>
+            </div>
+            <button id="btn-open-tailor" type="button" class="btn btn-primary btn-full">
+              Open &amp; Tailor in FlowFRU →
+            </button>
+          </div>
+        </section>
+
+        <p class="footer-note">
+          CV tailoring stays in the FlowFRU web app. FlowFRU never clicks final Submit or Apply buttons.
+        </p>
+      </section>
+    </main>
+
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

@@ -17,6 +17,10 @@ import {
   type ResumeProfilesSupabaseClient,
 } from "@/lib/resume-profiles";
 import {
+  mapCareerMemoryRow,
+  type CareerMemoryRecord,
+} from "@/lib/career-memory-types";
+import {
   normalizeLanguageProficiencies,
   type LanguageProficiencyEntry,
 } from "@/lib/structured-resume";
@@ -32,6 +36,7 @@ export interface DashboardPageData {
   fullName: string | null;
   profiles: CloudResumeProfile[];
   activeProfileId: string | null;
+  careerMemories: CareerMemoryRecord[];
   candidate: CandidateDashboardContext;
   candidateLanguages: LanguageProficiencyEntry[];
   isGuest: boolean;
@@ -217,6 +222,7 @@ export async function loadDashboardData(
   let fullName: string | null = null;
   let profiles: CloudResumeProfile[] = [];
   let activeProfileId: string | null = null;
+  let careerMemories: CareerMemoryRecord[] = [];
   let candidateLanguages: LanguageProficiencyEntry[] = [];
   let candidate: CandidateDashboardContext = isGuest
     ? {
@@ -228,7 +234,39 @@ export async function loadDashboardData(
 
   if (user) {
     try {
-      const [profileRes, resumeLibrary] = await Promise.all([
+      const loadVerifiedMemories = async (): Promise<CareerMemoryRecord[]> => {
+        try {
+          const clientAny = supabase as unknown as {
+            from?: (table: string) => {
+              select?: (cols?: string) => {
+                eq: (col: string, val: unknown) => {
+                  eq: (col: string, val: unknown) => {
+                    order: (
+                      col: string,
+                      opts?: { ascending?: boolean }
+                    ) => PromiseLike<{
+                      data: TableRow<"career_memories">[] | null;
+                      error: { message: string } | null;
+                    }>;
+                  };
+                };
+              };
+            };
+          };
+          const query = clientAny.from?.("career_memories")?.select?.("*");
+          if (!query) return [];
+          const { data, error } = await query
+            .eq("user_id", user.id)
+            .eq("status", "verified")
+            .order("updated_at", { ascending: false });
+          if (error || !Array.isArray(data)) return [];
+          return data.map(mapCareerMemoryRow);
+        } catch {
+          return [];
+        }
+      };
+
+      const [profileRes, resumeLibrary, verifiedMemories] = await Promise.all([
         supabase
           .from("profiles")
           .select(
@@ -240,6 +278,7 @@ export async function loadDashboardData(
           supabase: supabase as unknown as ResumeProfilesSupabaseClient,
           user,
         }),
+        loadVerifiedMemories(),
       ]);
 
       const profileRow = profileRes.data;
@@ -269,6 +308,7 @@ export async function loadDashboardData(
 
       profiles = resumeLibrary.profiles;
       activeProfileId = resumeLibrary.activeProfileId;
+      careerMemories = verifiedMemories;
     } catch (err) {
       console.warn(
         "Could not load user profile or cloud Resume Profiles for Dashboard:",
@@ -283,6 +323,7 @@ export async function loadDashboardData(
     fullName,
     profiles,
     activeProfileId,
+    careerMemories,
     candidate,
     candidateLanguages,
     isGuest,

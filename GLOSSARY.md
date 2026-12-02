@@ -80,15 +80,27 @@ _Avoid_: CV draft, resume file, master doc
 The single **Resume Profile** currently selected to compute **Match Scores** across the job feed and supply tailored experience data to the **Candidate Profile** for application autofill.
 _Avoid_: Default CV, primary resume
 
+**Career Memory**:
+A candidate's persistent, user-verified collection of detailed project stories, measurable outcomes, technical trade-offs, and reusable application answers across their career, stored independently of any single **Resume Profile**.
+_Avoid_: Knowledge base, chat history, notes, experience bank
+
 ### Matching & Tailoring
+
+**Career Interview**:
+An interactive, multi-turn AI interview workflow that probes a candidate's roles and projects to capture concrete scope, decisions, and verified metrics into **Career Memory**.
+_Avoid_: Mini-interview, grill session, onboarding chat
 
 **Match Score**:
 A 0–100 rating computed dynamically for a specific pair of **Active Resume** and **Job Posting** across four weighted dimensions: Title/Seniority (25%), Technical Skills (35%), Experience Timeline (25%), and Education/Certifications (15%).
 _Avoid_: Compatibility, fit rating, static job score
 
 **Tailoring Session**:
-An interactive slide-over workflow where a candidate chooses a base **Resume Profile**, selects target sections and missing skills via a **Keyword Checklist**, runs AI rewriting with iterative tweak chat, views before-and-after **Match Score** improvement, and optionally saves the result as their **Active Resume**.
+An interactive slide-over workflow where a candidate chooses a base **Resume Profile**, inspects **Match Score** and writing/keyword diagnostics for a **Job Posting**, selects target sections and missing skills via a **Keyword Checklist**, runs the **Tailoring Harness** with iterative tweak chat or an optional **Career Interview**, views before-and-after improvements, and optionally saves the result as their **Active Resume**.
 _Avoid_: Tailoring call, CV optimization, prompt run
+
+**Tailoring Harness**:
+The unified, verification-gated AI workflow inside a **Tailoring Session** that grounds both quick and deep **Resume Profile** rewrites in the **Active Resume** and verified **Career Memory**, enforces locked biographical facts and **Keyword Checklist** boundaries, and computes deterministic before-and-after quality and **Match Score** diagnostics.
+_Avoid_: Prompt wrapper, AI pipeline, rewrite script
 
 **Keyword Checklist**:
 The list of recommended skills and terms extracted from a **Job Posting** that are missing from the candidate's **Resume Profile**; the candidate ticks only the keywords they genuinely possess before AI rewriting runs.
@@ -101,3 +113,13 @@ _Avoid_: LLM settings, free tier key, provider token
 **ATS Vector PDF**:
 A clean, selectable-text PDF generated directly from a tailored **Resume Profile** with a customizable filename, formatted for reliable parsing by employer **ATS** software.
 _Avoid_: Export file, print view, resume snapshot
+
+### Browser Extension & Autofill
+
+**Browser Extension**:
+The browser companion that captures live **Job Postings** into FlowFRU and performs **Application Autofill** on employer **ATS** forms without modifying **Resume Profiles**.
+_Avoid_: Chrome plugin, scraper extension, helper addon
+
+**Application Autofill**:
+The **Browser Extension** workflow that populates employer **ATS** application forms using a candidate's **Candidate Profile**, **Language Proficiency**, **Citizenship**, opt-in **EEO Response**, and verified **Career Memory**.
+_Avoid_: Form filler, auto-apply bot, quick apply
