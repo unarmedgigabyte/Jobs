@@ -85,15 +85,23 @@
           Pair Your Browser Extension
         </h2>
         <p class="body-text">
-          Use 1-click <strong>Connect Extension</strong> from FlowFRU <code>/profile</code>, or paste a scoped Extension Token below.
+          Sign into FlowFRU in this browser for automatic silent connection, or manage tokens in FlowFRU <code>/settings</code>.
         </p>
+
+        <button
+          id="btn-auto-connect"
+          type="button"
+          class="btn btn-primary btn-full"
+        >
+          Auto-Connect with FlowFRU Session
+        </button>
 
         <button
           id="btn-open-profile-connect"
           type="button"
           class="btn btn-secondary btn-full"
         >
-          Open FlowFRU /profile (1-Click Connect)
+          Open FlowFRU /settings
         </button>
 
         <div class="divider"><span>or paste token manually</span></div>
@@ -272,11 +280,11 @@
           </section>
         </section>
 
-        <!-- Tab Panel B: Job Posting Clipper -->
+        <!-- Tab Panel B: Single-Button External Job Scanner -->
         <section id="panel-clipper" class="card" role="tabpanel" aria-labelledby="tab-clipper">
           <div class="card-header">
             <div>
-              <h2 id="clipper-heading" class="section-title">Clip Job Posting</h2>
+              <h2 id="clipper-heading" class="section-title">External Job Scanner</h2>
               <p id="clip-source-badge" class="status-secondary">Scanning active tab…</p>
             </div>
             <button id="btn-rescan-job" type="button" class="link-btn">
@@ -286,58 +294,24 @@
 
           <div id="clip-page-notice" class="notice notice-warn hidden"></div>
 
-          <form id="form-clip-job" class="stack">
-            <label class="field">
-              <span>Job Title</span>
-              <input id="clip-title" type="text" maxlength="200" placeholder="e.g. Senior Data Engineer" required />
-            </label>
-
-            <div class="grid-2">
-              <label class="field">
-                <span>Company</span>
-                <input id="clip-company" type="text" maxlength="150" placeholder="e.g. Nubank" required />
-              </label>
-
-              <label class="field">
-                <span>Location</span>
-                <input id="clip-location" type="text" maxlength="150" placeholder="e.g. Mexico City (Remote)" />
-              </label>
+          <div id="clip-preview-card" class="card card-subtle stack-sm">
+            <div id="clip-preview-title" class="status-primary">Ready to scan active job page</div>
+            <div id="clip-preview-meta" class="status-secondary">
+              Click below to scan the live page DOM and save a private External Job.
             </div>
+          </div>
 
-            <div class="grid-2">
-              <label class="field">
-                <span>Posted Date</span>
-                <input id="clip-posted-at" type="text" maxlength="64" placeholder="YYYY-MM-DD or text" />
-              </label>
+          <div id="clip-error" class="notice notice-error hidden" role="alert"></div>
 
-              <label class="field">
-                <span>Job Posting URL</span>
-                <input id="clip-url" type="url" maxlength="2048" placeholder="https://..." required />
-              </label>
-            </div>
-
-            <label class="field">
-              <span>Description Snippet</span>
-              <textarea
-                id="clip-description"
-                rows="4"
-                placeholder="Extracted Job Posting description…"
-                required
-              ></textarea>
-            </label>
-
-            <div id="clip-error" class="notice notice-error hidden" role="alert"></div>
-
-            <button id="btn-save-job" type="submit" class="btn btn-primary btn-full">
-              Save to FlowFRU
-            </button>
-          </form>
+          <button id="btn-create-external-job" type="button" class="btn btn-primary btn-full">
+            Create External Job Post for Flow
+          </button>
 
           <!-- Save Result & Web-App Handoff -->
           <div id="clip-result" class="result-card hidden" role="status">
             <div class="result-header">
               <span id="clip-result-badge" class="pill pill-emerald">Saved</span>
-              <span id="clip-result-text" class="result-title">Job Posting saved to FlowFRU</span>
+              <span id="clip-result-text" class="result-title">External Job saved to FlowFRU</span>
             </div>
             <button id="btn-open-tailor" type="button" class="btn btn-primary btn-full">
               Open &amp; Tailor in FlowFRU →

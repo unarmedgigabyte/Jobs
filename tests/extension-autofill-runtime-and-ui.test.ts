@@ -189,6 +189,13 @@ test("Slice 7: popup UI exposes hybrid Application Autofill controls (Scan & Fil
   assert.ok(popupJs.includes("Insert Answer"));
   assert.ok(popupJs.includes("autofill-runtime.js"));
 
+  // Ticket #78: multi-frame injection (allFrames: true) & Scan & Fill This Step stays clickable even when standardFieldCount === 0
+  assert.ok(popupJs.includes("allFrames: true"));
+  assert.ok(
+    !/btnFillStep\.disabled\s*=\s*scan\.standardFieldCount\s*===\s*0/.test(popupJs),
+    "Scan & Fill This Step must remain clickable even when initial scan finds 0 standard fields"
+  );
+
   // Static audit across ALL extension JS files:
   // Zero .submit() invocations anywhere in extension/
   const jsFiles = listJsFiles(EXTENSION_DIR);

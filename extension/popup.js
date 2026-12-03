@@ -42,6 +42,7 @@ const consentPendingHandoff = $("consent-pending-handoff");
 const consentError = $("consent-error");
 const btnAcceptConsent = $("btn-accept-consent");
 
+const btnAutoConnect = $("btn-auto-connect");
 const btnOpenProfileConnect = $("btn-open-profile-connect");
 const formConnect = $("form-connect");
 const inputAppBaseUrl = $("input-app-base-url");
@@ -87,15 +88,10 @@ const openEndedList = $("open-ended-list");
 const clipSourceBadge = $("clip-source-badge");
 const clipPageNotice = $("clip-page-notice");
 const btnRescanJob = $("btn-rescan-job");
-const formClipJob = $("form-clip-job");
-const clipTitle = $("clip-title");
-const clipCompany = $("clip-company");
-const clipLocation = $("clip-location");
-const clipPostedAt = $("clip-posted-at");
-const clipUrl = $("clip-url");
-const clipDescription = $("clip-description");
+const clipPreviewTitle = $("clip-preview-title");
+const clipPreviewMeta = $("clip-preview-meta");
 const clipError = $("clip-error");
-const btnSaveJob = $("btn-save-job");
+const btnCreateExternalJob = $("btn-create-external-job");
 
 const clipResult = $("clip-result");
 const clipResultBadge = $("clip-result-badge");
@@ -110,9 +106,11 @@ const AUTOFILL_RUNTIME_FILES = [
 ];
 
 let currentStatus = null;
-let lastExtractedSource = "extension";
+let lastExtractedJob = null;
 let lastSavedDashboardUrl = "";
 let activeTabId = null;
+let activeTabFrameIds = [];
+let activeAtsFrameId = null;
 let lastAutofillScan = null;
 let lastPdfDownloadCache = null; // In-memory only for current popup session
 
@@ -182,9 +180,9 @@ function sendBackgroundMessage(type, payload = {}) {
   });
 }
 
-function sendTabMessage(tabId, type, payload = {}) {
+function sendTabMessage(tabId, type, payload = {}, frameId = null) {
   return new Promise((resolve) => {
-    chrome.tabs.sendMessage(tabId, { type, payload }, (response) => {
+    const callback = (response) => {
       if (chrome.runtime.lastError) {
         resolve({
           ok: false,
@@ -195,8 +193,57 @@ function sendTabMessage(tabId, type, payload = {}) {
         return;
       }
       resolve(response || { ok: false, error: "Empty response from tab." });
-    });
+    };
+
+    if (typeof frameId === "number") {
+      chrome.tabs.sendMessage(tabId, { type, payload }, { frameId }, callback);
+    } else {
+      chrome.tabs.sendMessage(tabId, { type, payload }, callback);
+    }
   });
+}
+
+function scoreFrameScan(scan) {
+  if (!scan || !scan.ok) return -1;
+  let score = 0;
+  score += (scan.standardFieldCount || 0) * 10;
+  if (scan.resumeStatus?.hasFileInput) score += 8;
+  score += (scan.eeoFieldCount || 0) * 5;
+  score += (scan.openEndedQuestions?.length || 0) * 5;
+  if (scan.adapterName && scan.adapterName !== "Generic Heuristic") score += 6;
+  return score;
+}
+
+async function scanAllInjectedFrames(tabId) {
+  const frameIds =
+    Array.isArray(activeTabFrameIds) && activeTabFrameIds.length > 0
+      ? activeTabFrameIds
+      : [null];
+
+  const responses = await Promise.all(
+    frameIds.map(async (frameId) => ({
+      frameId,
+      res: await sendTabMessage(tabId, "FLOWFRU_AUTOFILL_SCAN", {}, frameId),
+    }))
+  );
+
+  let best = null;
+  let bestScore = -1;
+  for (const item of responses) {
+    if (!item.res || !item.res.ok) continue;
+    const s = scoreFrameScan(item.res);
+    if (s > bestScore) {
+      bestScore = s;
+      best = item;
+    }
+  }
+
+  if (best) {
+    activeAtsFrameId = typeof best.frameId === "number" ? best.frameId : null;
+    return best.res;
+  }
+
+  return responses[0]?.res || { ok: false, error: "Could not scan ATS form." };
 }
 
 async function getActiveWebTab() {
@@ -213,12 +260,21 @@ async function getActiveWebTab() {
 
 async function ensureAutofillRuntimeInjected(tabId) {
   try {
-    await chrome.scripting.executeScript({
-      target: { tabId },
+    const results = await chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
       files: AUTOFILL_RUNTIME_FILES,
     });
+    if (Array.isArray(results) && results.length > 0) {
+      const ids = results
+        .map((r) => r?.frameId)
+        .filter((id) => typeof id === "number");
+      activeTabFrameIds = ids;
+    } else {
+      activeTabFrameIds = [];
+    }
     return true;
   } catch {
+    activeTabFrameIds = [];
     return false;
   }
 }
@@ -400,10 +456,10 @@ function renderOpenEndedQuestions(scan) {
 
       const res = await sendBackgroundMessage("DRAFT_OPEN_ENDED_ANSWER", {
         question: q.label,
-        jobTitle: scan?.jobContext?.jobTitle || clipTitle.value || "",
-        company: scan?.jobContext?.company || clipCompany.value || "",
+        jobTitle: scan?.jobContext?.jobTitle || lastExtractedJob?.title || "",
+        company: scan?.jobContext?.company || lastExtractedJob?.company || "",
         jobDescription:
-          scan?.jobContext?.jobDescription || clipDescription.value || "",
+          scan?.jobContext?.jobDescription || lastExtractedJob?.description || "",
         previousDraft: draftTextarea.value.trim(),
         refinementInstruction: instructionText,
         maxLength: q.maxLength,
@@ -462,10 +518,15 @@ function renderOpenEndedQuestions(scan) {
         showItemStatus("No active ATS tab available.", true);
         return;
       }
-      const res = await sendTabMessage(activeTabId, "FLOWFRU_AUTOFILL_INSERT_ANSWER", {
-        fieldId: q.fieldId,
-        answer: answerText,
-      });
+      const res = await sendTabMessage(
+        activeTabId,
+        "FLOWFRU_AUTOFILL_INSERT_ANSWER",
+        {
+          fieldId: q.fieldId,
+          answer: answerText,
+        },
+        activeAtsFrameId
+      );
       if (!res.ok) {
         showItemStatus(res.error || "Failed to insert answer into page.", true);
         return;
@@ -518,7 +579,9 @@ function renderAutofillScan(scan, { showStepBanner = false } = {}) {
   ];
   if (scan.hasNextStepButton) parts.push("Multi-step wizard");
   afStepSummary.textContent = parts.join(" · ");
-  btnFillStep.disabled = scan.standardFieldCount === 0;
+  // Keep "Scan & Fill This Step" clickable on supported web tabs even when
+  // initial scan finds 0 standard fields (e.g. embedded iframes or non-standard steps).
+  btnFillStep.disabled = false;
 
   if (showStepBanner && scan.unfilledStandardFieldCount > 0) {
     afStepBanner.textContent = `New step detected — ${scan.unfilledStandardFieldCount} unfilled field${scan.unfilledStandardFieldCount === 1 ? "" : "s"} ready to fill.`;
@@ -553,7 +616,7 @@ async function scanActiveTabAutofill({ autoSwitchTab = false } = {}) {
     return;
   }
 
-  const scan = await sendTabMessage(tab.id, "FLOWFRU_AUTOFILL_SCAN");
+  const scan = await scanAllInjectedFrames(tab.id);
   renderAutofillScan(scan);
 
   if (autoSwitchTab && scan && scan.ok) {
@@ -599,8 +662,8 @@ async function handleAttachOrReplaceResume(forceReplace) {
   btnReplaceResume.disabled = true;
 
   const pdfRes = await sendBackgroundMessage("FETCH_ACTIVE_RESUME_PDF", {
-    company: lastAutofillScan?.jobContext?.company || clipCompany.value || "",
-    jobTitle: lastAutofillScan?.jobContext?.jobTitle || clipTitle.value || "",
+    company: lastAutofillScan?.jobContext?.company || lastExtractedJob?.company || "",
+    jobTitle: lastAutofillScan?.jobContext?.jobTitle || lastExtractedJob?.title || "",
   });
 
   if (!pdfRes.ok) {
@@ -619,11 +682,16 @@ async function handleAttachOrReplaceResume(forceReplace) {
   };
 
   await ensureAutofillRuntimeInjected(tab.id);
-  const attachRes = await sendTabMessage(tab.id, "FLOWFRU_AUTOFILL_ATTACH_RESUME", {
-    base64Bytes: pdfRes.base64Bytes,
-    filename: pdfRes.filename,
-    forceReplace,
-  });
+  const attachRes = await sendTabMessage(
+    tab.id,
+    "FLOWFRU_AUTOFILL_ATTACH_RESUME",
+    {
+      base64Bytes: pdfRes.base64Bytes,
+      filename: pdfRes.filename,
+      forceReplace,
+    },
+    activeAtsFrameId
+  );
 
   btnAttachResume.disabled = false;
   btnReplaceResume.disabled = false;
@@ -659,7 +727,26 @@ async function handleAttachOrReplaceResume(forceReplace) {
   await scanActiveTabAutofill();
 }
 
-// ─── Job Posting Clipper ─────────────────────────────────────────────────────
+// ─── Single-Button External Job Scanner ──────────────────────────────────────
+
+function updateClipPreview(extracted, tabUrl = "") {
+  if (!extracted || (!extracted.title && !extracted.description)) {
+    clipPreviewTitle.textContent = "No structured job detected yet";
+    clipPreviewMeta.textContent = tabUrl
+      ? `Click "Create External Job Post for Flow" to scan ${tabUrl} live.`
+      : "Open a Job Posting page to scan and save.";
+    return;
+  }
+  clipPreviewTitle.textContent = extracted.title || "Untitled Job Posting";
+  const metaParts = [
+    extracted.company || "Unknown company",
+    extracted.location || null,
+    extracted.description
+      ? `${extracted.description.length.toLocaleString()} chars`
+      : null,
+  ].filter(Boolean);
+  clipPreviewMeta.textContent = metaParts.join(" · ");
+}
 
 async function scanActiveTabJobPosting() {
   hide(clipError);
@@ -676,20 +763,24 @@ async function scanActiveTabJobPosting() {
   }
 
   if (!tab || !tab.id) {
-    clipSourceBadge.textContent = "Manual entry mode";
+    lastExtractedJob = null;
+    clipSourceBadge.textContent = "No active web tab";
     clipPageNotice.textContent =
-      "No active web tab detected. You can fill in the Job Posting details below.";
+      "Open a Job Posting page (LinkedIn, Indeed, Greenhouse, Lever, Workday, etc.) to scan.";
     show(clipPageNotice);
-    return;
+    updateClipPreview(null);
+    return null;
   }
 
   const tabUrl = tab.url || "";
   if (isRestrictedUrl(tabUrl)) {
+    lastExtractedJob = null;
     clipSourceBadge.textContent = "Restricted browser page";
     clipPageNotice.textContent =
-      "Browser internal pages cannot be scanned. Open a Job Posting page (LinkedIn, Indeed, Greenhouse, Lever, Workday, etc.) to auto-extract.";
+      "Browser internal pages cannot be scanned. Open a Job Posting page to scan and save.";
     show(clipPageNotice);
-    return;
+    updateClipPreview(null);
+    return null;
   }
 
   let results = null;
@@ -699,29 +790,25 @@ async function scanActiveTabJobPosting() {
       func: extractJobPostingFromPage,
     });
   } catch {
-    clipSourceBadge.textContent = "Manual entry fallback";
+    lastExtractedJob = null;
+    clipSourceBadge.textContent = "Scan unavailable";
     clipPageNotice.textContent =
-      "Could not inspect this tab automatically. Review or complete the Job Posting fields below.";
+      "Could not inspect this tab automatically. Try reloading the job page and clicking again.";
     show(clipPageNotice);
-    clipUrl.value = tabUrl;
-    return;
+    updateClipPreview(null, tabUrl);
+    return null;
   }
 
   const extracted = results && results[0] ? results[0].result : null;
   if (!extracted) {
+    lastExtractedJob = null;
     clipSourceBadge.textContent = "No structured metadata detected";
-    clipUrl.value = tabUrl;
-    return;
+    updateClipPreview(null, tabUrl);
+    return null;
   }
 
-  clipTitle.value = extracted.title || "";
-  clipCompany.value = extracted.company || "";
-  clipLocation.value = extracted.location || "";
-  clipPostedAt.value = extracted.postedAt || "";
-  clipUrl.value = extracted.url || tabUrl;
-  clipDescription.value = extracted.description || "";
-  lastExtractedSource = extracted.source || "extension";
-
+  lastExtractedJob = extracted;
+  const sourceLabel = extracted.source || "extension";
   const methodLabel =
     extracted.method === "json-ld"
       ? "schema.org JSON-LD"
@@ -731,7 +818,9 @@ async function scanActiveTabJobPosting() {
           ? "OpenGraph meta"
           : "page heuristics";
 
-  clipSourceBadge.textContent = `${lastExtractedSource} · via ${methodLabel}`;
+  clipSourceBadge.textContent = `${sourceLabel} · via ${methodLabel}`;
+  updateClipPreview(extracted, tabUrl);
+  return extracted;
 }
 
 async function renderByStatus(status) {
@@ -792,7 +881,40 @@ btnFillStep.addEventListener("click", async () => {
   }
 
   btnFillStep.disabled = true;
-  btnFillStep.textContent = "Filling Step…";
+  btnFillStep.textContent = "Scanning & Filling…";
+
+  const injected = await ensureAutofillRuntimeInjected(tab.id);
+  if (!injected) {
+    btnFillStep.disabled = false;
+    btnFillStep.textContent = "Scan & Fill This Step";
+    afError.textContent = "Could not inject autofill runtime into this tab.";
+    show(afError);
+    return;
+  }
+
+  const liveScan = await scanAllInjectedFrames(tab.id);
+  renderAutofillScan(liveScan);
+
+  if (!liveScan.ok) {
+    btnFillStep.disabled = false;
+    btnFillStep.textContent = "Scan & Fill This Step";
+    afError.textContent = liveScan.error || "Could not scan this ATS step.";
+    show(afError);
+    return;
+  }
+
+  if (liveScan.standardFieldCount === 0) {
+    btnFillStep.disabled = false;
+    btnFillStep.textContent = "Scan & Fill This Step";
+    afNotice.textContent =
+      liveScan.resumeStatus?.hasFileInput ||
+      liveScan.eeoFieldCount > 0 ||
+      (liveScan.openEndedQuestions?.length || 0) > 0
+        ? "No standard text/select fields on this step — use Resume, EEO, or Open-Ended sections below."
+        : "No standard ATS fields detected on this step yet.";
+    show(afNotice);
+    return;
+  }
 
   const profileRes = await sendBackgroundMessage("GET_PROFILE_CACHED");
   if (!profileRes.ok) {
@@ -803,11 +925,15 @@ btnFillStep.addEventListener("click", async () => {
     return;
   }
 
-  await ensureAutofillRuntimeInjected(tab.id);
-  const fillRes = await sendTabMessage(tab.id, "FLOWFRU_AUTOFILL_FILL_STANDARD", {
-    profileData: profileRes.data,
-    onlyEmpty: true,
-  });
+  const fillRes = await sendTabMessage(
+    tab.id,
+    "FLOWFRU_AUTOFILL_FILL_STANDARD",
+    {
+      profileData: profileRes.data,
+      onlyEmpty: true,
+    },
+    activeAtsFrameId
+  );
 
   btnFillStep.disabled = false;
   btnFillStep.textContent = "Scan & Fill This Step";
@@ -832,7 +958,12 @@ btnFillStep.addEventListener("click", async () => {
 
 btnUndoAutofill.addEventListener("click", async () => {
   if (!activeTabId) return;
-  const res = await sendTabMessage(activeTabId, "FLOWFRU_AUTOFILL_UNDO");
+  const res = await sendTabMessage(
+    activeTabId,
+    "FLOWFRU_AUTOFILL_UNDO",
+    {},
+    activeAtsFrameId
+  );
   if (res.ok) {
     btnUndoAutofill.disabled = true;
     afNotice.textContent = `Undid ${res.restoredCount || 0} filled field${res.restoredCount === 1 ? "" : "s"}.`;
@@ -855,8 +986,8 @@ btnDownloadResume.addEventListener("click", async () => {
   let pdfData = lastPdfDownloadCache;
   if (!pdfData) {
     const pdfRes = await sendBackgroundMessage("FETCH_ACTIVE_RESUME_PDF", {
-      company: lastAutofillScan?.jobContext?.company || clipCompany.value || "",
-      jobTitle: lastAutofillScan?.jobContext?.jobTitle || clipTitle.value || "",
+      company: lastAutofillScan?.jobContext?.company || lastExtractedJob?.company || "",
+      jobTitle: lastAutofillScan?.jobContext?.jobTitle || lastExtractedJob?.title || "",
     });
     if (!pdfRes.ok) {
       btnDownloadResume.disabled = false;
@@ -903,10 +1034,15 @@ btnFillEeo.addEventListener("click", async () => {
   // Pass EEO in-flight directly to active tab and immediately discard local copy
   let eeoTransient = eeoRes.eeo;
   await ensureAutofillRuntimeInjected(tab.id);
-  const applyRes = await sendTabMessage(tab.id, "FLOWFRU_AUTOFILL_FILL_EEO", {
-    eeoOptIn: true,
-    eeo: eeoTransient,
-  });
+  const applyRes = await sendTabMessage(
+    tab.id,
+    "FLOWFRU_AUTOFILL_FILL_EEO",
+    {
+      eeoOptIn: true,
+      eeo: eeoTransient,
+    },
+    activeAtsFrameId
+  );
   eeoTransient = null;
   btnFillEeo.disabled = false;
 
@@ -945,9 +1081,29 @@ btnAcceptConsent.addEventListener("click", async () => {
   await renderByStatus(res);
 });
 
+if (btnAutoConnect) {
+  btnAutoConnect.addEventListener("click", async () => {
+    hide(connectError);
+    btnAutoConnect.disabled = true;
+    btnAutoConnect.textContent = "Checking FlowFRU Session…";
+    const appBaseUrl = normalizeAppBaseUrl(inputAppBaseUrl.value);
+    const res = await sendBackgroundMessage("AUTO_CONNECT", { appBaseUrl });
+    btnAutoConnect.disabled = false;
+    btnAutoConnect.textContent = "Auto-Connect with FlowFRU Session";
+    if (!res.ok || !res.connected) {
+      connectError.textContent =
+        res.autoConnectResult?.error ||
+        "No active FlowFRU web session found. Sign in to FlowFRU in this browser first.";
+      show(connectError);
+      return;
+    }
+    await renderByStatus(res);
+  });
+}
+
 btnOpenProfileConnect.addEventListener("click", () => {
   const baseUrl = normalizeAppBaseUrl(inputAppBaseUrl.value);
-  chrome.tabs.create({ url: `${baseUrl}/profile#extension-connection` });
+  chrome.tabs.create({ url: `${baseUrl}/settings` });
 });
 
 formConnect.addEventListener("submit", async (event) => {
@@ -1031,40 +1187,39 @@ btnRescanJob.addEventListener("click", () => {
   void scanActiveTabJobPosting();
 });
 
-formClipJob.addEventListener("submit", async (event) => {
-  event.preventDefault();
+btnCreateExternalJob.addEventListener("click", async () => {
   hide(clipError);
   hide(clipResult);
 
-  const built = buildClipJobPayload(
-    { source: lastExtractedSource },
-    {
-      title: clipTitle.value,
-      company: clipCompany.value,
-      location: clipLocation.value,
-      postedAt: clipPostedAt.value,
-      url: clipUrl.value,
-      description: clipDescription.value,
-      source: lastExtractedSource,
-    }
-  );
+  btnCreateExternalJob.disabled = true;
+  btnCreateExternalJob.textContent = "Scanning Page & Saving…";
 
+  const extracted = (await scanActiveTabJobPosting()) || lastExtractedJob;
+  if (!extracted) {
+    btnCreateExternalJob.disabled = false;
+    btnCreateExternalJob.textContent = "Create External Job Post for Flow";
+    clipError.textContent =
+      "Could not scan a Job Posting from this tab. Open a job page and try again.";
+    show(clipError);
+    return;
+  }
+
+  const built = buildClipJobPayload(extracted);
   if (!built.ok) {
+    btnCreateExternalJob.disabled = false;
+    btnCreateExternalJob.textContent = "Create External Job Post for Flow";
     clipError.textContent = built.error;
     show(clipError);
     return;
   }
 
-  btnSaveJob.disabled = true;
-  btnSaveJob.textContent = "Saving to FlowFRU…";
-
   const res = await sendBackgroundMessage("CLIP_JOB", built.payload);
 
-  btnSaveJob.disabled = false;
-  btnSaveJob.textContent = "Save to FlowFRU";
+  btnCreateExternalJob.disabled = false;
+  btnCreateExternalJob.textContent = "Create External Job Post for Flow";
 
   if (!res.ok) {
-    clipError.textContent = res.error || "Could not save Job Posting.";
+    clipError.textContent = res.error || "Could not create External Job.";
     show(clipError);
     return;
   }
@@ -1076,11 +1231,12 @@ formClipJob.addEventListener("submit", async (event) => {
   if (res.status === "duplicate") {
     clipResultBadge.textContent = "Already Saved";
     clipResultBadge.className = "pill pill-sky";
-    clipResultText.textContent = "This Job Posting is already in FlowFRU.";
+    clipResultText.textContent = "This External Job is already in FlowFRU.";
   } else {
     clipResultBadge.textContent = "Created";
     clipResultBadge.className = "pill pill-emerald";
-    clipResultText.textContent = "Job Posting saved to your FlowFRU feed.";
+    clipResultText.textContent =
+      "External Job saved privately to your External & Recommended feeds.";
   }
 
   show(clipResult);

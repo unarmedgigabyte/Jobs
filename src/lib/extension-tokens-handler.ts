@@ -5,8 +5,10 @@ import {
 } from "@/lib/api-auth";
 import type { TableInsert, TableRow } from "@/lib/db-types";
 import {
+  extensionJson,
   generateExtensionToken,
   mapExtensionTokenRow,
+  maskEmailAddress,
   type ExtensionTokenSummary,
 } from "@/lib/extension-auth";
 import { createClient } from "@/lib/supabase/server";
@@ -14,6 +16,7 @@ import { runWithMissingUserRowFallback } from "@/lib/supabase/user-row-fallback"
 
 const MAX_TOKEN_LABEL_LENGTH = 80;
 const DEFAULT_TOKEN_LABEL = "Browser Extension";
+export const AUTO_CONNECT_TOKEN_LABEL = "Browser Extension (Auto-Connect)";
 
 interface DbResult<T> {
   data: T | null;
@@ -23,6 +26,7 @@ interface DbResult<T> {
 interface ExtensionTokensQueryBuilder
   extends PromiseLike<DbResult<TableRow<"extension_tokens">[]>> {
   eq(column: string, value: unknown): ExtensionTokensQueryBuilder;
+  is(column: string, value: null): ExtensionTokensQueryBuilder;
   order(
     column: string,
     options?: { ascending?: boolean; nullsFirst?: boolean }
@@ -243,4 +247,72 @@ export async function handleRevokeExtensionToken(
     revoked: true,
     tokenRecord: mapExtensionTokenRow(updated),
   });
+}
+
+export async function handlePostExtensionAutoConnect(
+  request: NextRequest,
+  deps: ExtensionTokensDeps = {}
+): Promise<NextResponse> {
+  const supabase = await resolveSessionSupabase(deps);
+  const user = await getAuthenticatedUser(supabase);
+  if (!user) {
+    return extensionJson(
+      request,
+      { connected: false, error: "Not signed in to FlowFRU." },
+      401
+    );
+  }
+
+  const generated = generateExtensionToken();
+  const insertRow: TableInsert<"extension_tokens"> = {
+    user_id: user.id,
+    label: AUTO_CONNECT_TOKEN_LABEL,
+    token_hash: generated.hash,
+    token_prefix: generated.prefix,
+  };
+
+  const { result, userUpsertError } = await runWithMissingUserRowFallback(
+    supabase,
+    user,
+    () =>
+      supabase
+        .from("extension_tokens")
+        .insert(insertRow)
+        .select("*")
+        .single()
+  );
+
+  if (userUpsertError || result.error || !result.data) {
+    return extensionJson(
+      request,
+      { connected: false, error: "Failed to auto-connect Browser Extension." },
+      500
+    );
+  }
+
+  return extensionJson(
+    request,
+    {
+      connected: true,
+      token: generated.plaintext,
+      tokenRecord: mapExtensionTokenRow(result.data),
+      maskedEmail: maskEmailAddress(user.email),
+    },
+    201
+  );
+}
+
+export async function revokeAutoConnectedExtensionTokens(
+  supabase: ExtensionTokensSupabaseClient,
+  userId: string,
+  now: () => Date = () => new Date()
+): Promise<void> {
+  if (!userId) return;
+  const revokedAt = now().toISOString();
+  await supabase
+    .from("extension_tokens")
+    .update({ revoked_at: revokedAt })
+    .eq("user_id", userId)
+    .eq("label", AUTO_CONNECT_TOKEN_LABEL)
+    .is("revoked_at", null);
 }

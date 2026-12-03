@@ -396,3 +396,105 @@ test("Slice 4: falls back cleanly to OpenGraph / <title> / meta and validates cl
   });
   assert.equal(invalid.ok, false);
 });
+
+test("Slice 3 (Ticket #78): short og:description never preempts full live DOM / Shadow DOM description, and clean HTML headings/lists are preserved in descriptionHtml", () => {
+  const fullHtml =
+    "<h2>Responsibilities</h2><ul><li>Build <strong>dbt</strong> pipelines</li><li>Own Snowflake models</li></ul><h3>Requirements</h3><p>3+ years SQL &amp; Python</p><script>alert(1)</script>";
+
+  const doc = createMockDocument({
+    url: "https://careers.example.com/jobs/senior-analytics-engineer",
+    title: "Senior Analytics Engineer at ExampleTech | Careers",
+    meta: {
+      "og:title": "Senior Analytics Engineer at ExampleTech",
+      "og:description": "Apply now for Senior Analytics Engineer at ExampleTech.",
+      "og:site_name": "ExampleTech",
+    },
+    elements: [
+      {
+        selector: "main",
+        textContent:
+          "Responsibilities Build dbt pipelines Own Snowflake models Requirements 3+ years SQL & Python",
+        innerText:
+          "Responsibilities\n- Build dbt pipelines\n- Own Snowflake models\n\nRequirements\n3+ years SQL & Python",
+        attrs: {},
+      },
+    ],
+  }) as Record<string, any>;
+
+  // Attach innerHTML to the <main> mock element
+  const origQuerySelector = doc.querySelector;
+  doc.querySelector = (sel: string) => {
+    const found = origQuerySelector(sel);
+    if (found && sel.includes("main")) {
+      found.innerHTML = fullHtml;
+    }
+    return found;
+  };
+
+  const result = extractJobPostingFromPage(doc, doc.location.href) as Record<
+    string,
+    any
+  >;
+  assert.equal(result.title, "Senior Analytics Engineer");
+  assert.equal(result.company, "ExampleTech");
+  // Must NOT be preempted by short og:description
+  assert.ok(result.description.includes("Own Snowflake models"));
+  assert.ok(result.description.includes("3+ years SQL & Python"));
+  assert.ok(!result.description.startsWith("Apply now for Senior"));
+  // Clean semantic HTML preserved in descriptionHtml without <script>
+  assert.ok(result.descriptionHtml.includes("<h2>Responsibilities</h2>"));
+  assert.ok(result.descriptionHtml.includes("<ul>"));
+  assert.ok(result.descriptionHtml.includes("<li>"));
+  assert.ok(!result.descriptionHtml.includes("<script>"));
+
+  const built = buildClipJobPayload(result);
+  assert.equal(built.ok, true);
+  assert.ok(built.payload?.descriptionHtml?.includes("<h2>Responsibilities</h2>"));
+});
+
+test("Slice 3 (Ticket #78): extracts job fields from open Shadow DOM panels", () => {
+  const shadowHost = {
+    shadowRoot: {
+      querySelector(sel: string) {
+        if (sel === "h1") {
+          return { textContent: "Staff Data Engineer", innerText: "Staff Data Engineer" };
+        }
+        if (sel === ".job-description") {
+          return {
+            textContent: "Architect real-time Kafka and Flink ingestion pipelines.",
+            innerText: "Architect real-time Kafka and Flink ingestion pipelines.",
+            innerHTML: "<p>Architect real-time <strong>Kafka</strong> and Flink ingestion pipelines.</p>",
+          };
+        }
+        return null;
+      },
+      querySelectorAll() {
+        return [];
+      },
+    },
+    querySelectorAll() {
+      return [];
+    },
+  };
+
+  const shadowDoc = {
+    title: "Careers",
+    location: { href: "https://jobs.shadowcorp.io/role/99" },
+    body: shadowHost,
+    querySelectorAll(sel: string) {
+      if (sel === "*") return [shadowHost];
+      return [];
+    },
+    querySelector() {
+      return null;
+    },
+  };
+
+  const res = extractJobPostingFromPage(shadowDoc, shadowDoc.location.href) as Record<
+    string,
+    any
+  >;
+  assert.equal(res.title, "Staff Data Engineer");
+  assert.ok(res.description.includes("Kafka and Flink ingestion pipelines"));
+  assert.ok(res.descriptionHtml.includes("<strong>Kafka</strong>"));
+});

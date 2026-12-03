@@ -111,19 +111,17 @@ test("Slice 5: popup UI honors first-open consent (EEO OFF by default), Job Clip
     "EEO Response opt-in checkbox must be OFF (unchecked) by default"
   );
 
-  // Required controls & labels
+  // Required controls & labels (Ticket #78 single-button External Job scanner)
   assert.ok(popupHtml.includes("Disconnect &amp; Wipe RAM") || popupHtml.includes("Disconnect & Wipe RAM"));
-  assert.ok(popupHtml.includes("Save to FlowFRU"));
+  assert.ok(popupHtml.includes("Create External Job Post for Flow"));
   assert.ok(
     popupHtml.includes("Open &amp; Tailor in FlowFRU") ||
       popupHtml.includes("Open & Tailor in FlowFRU")
   );
-  assert.ok(popupHtml.includes('id="clip-title"'));
-  assert.ok(popupHtml.includes('id="clip-company"'));
-  assert.ok(popupHtml.includes('id="clip-location"'));
-  assert.ok(popupHtml.includes('id="clip-posted-at"'));
-  assert.ok(popupHtml.includes('id="clip-url"'));
-  assert.ok(popupHtml.includes('id="clip-description"'));
+  assert.ok(popupHtml.includes('id="btn-create-external-job"'));
+  assert.ok(!popupHtml.includes('id="form-clip-job"'));
+  assert.ok(!popupHtml.includes('id="clip-title"'));
+  assert.ok(!popupHtml.includes('id="clip-description"'));
 
   // On-demand executeScript clipping
   assert.ok(popupJs.includes("chrome.scripting.executeScript"));
