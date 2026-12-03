@@ -175,7 +175,7 @@ test("buildParsedCvCreatePayload converts parsed PDF/DOCX structuredContent into
   };
 
   const firstPayload = buildParsedCvCreatePayload(parsed, "carlos_mendez_cv.pdf", 0);
-  assert.equal(firstPayload.name, "Carlos Méndez — Resume");
+  assert.equal(firstPayload.name, "carlos_mendez_cv");
   assert.equal(firstPayload.targetRole, "Analytics Engineer");
   assert.equal(firstPayload.isActive, true);
   assert.equal(firstPayload.structuredContent.experience.length, 1);
@@ -183,7 +183,8 @@ test("buildParsedCvCreatePayload converts parsed PDF/DOCX structuredContent into
   assert.ok(firstPayload.content.includes("## Professional Experience"));
   assert.deepEqual(firstPayload.parsedSkills, ["SQL", "Python", "Snowflake", "C++"]);
 
-  const secondPayload = buildParsedCvCreatePayload(parsed, "carlos_v2.docx", 2);
+  const secondPayload = buildParsedCvCreatePayload(parsed, "Carlos_V2.DOCX", 2);
+  assert.equal(secondPayload.name, "Carlos_V2");
   assert.equal(secondPayload.isActive, false);
 });
 

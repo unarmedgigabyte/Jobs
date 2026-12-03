@@ -9,7 +9,11 @@ import type {
   StructuredResumeContent,
 } from "@/lib/types";
 import type { LanguageProficiencyEntry } from "@/lib/structured-resume";
-import { mergeParsedLanguageProficiencies } from "@/lib/structured-inputs";
+import {
+  mergeParsedLanguageProficiencies,
+  TARGET_ROLE_OPTIONS,
+} from "@/lib/structured-inputs";
+import { BilingualCombobox } from "@/components/forms";
 import {
   MAX_RESUME_PROFILES,
   ResumeProfileApiError,
@@ -743,15 +747,13 @@ export function ResumeProfileManager({
                 />
               </div>
               <div>
-                <label className="mb-1.5 block text-xs font-semibold text-slate">
-                  Target Role
-                </label>
-                <input
-                  type="text"
+                <BilingualCombobox
+                  id="create-cv-target-role"
+                  label="Target Role"
                   value={newProfileTargetRole}
-                  onChange={(e) => setNewProfileTargetRole(e.target.value)}
+                  onChange={setNewProfileTargetRole}
+                  options={TARGET_ROLE_OPTIONS}
                   placeholder="e.g. Analytics Engineer"
-                  className="w-full rounded-xl border border-ink/15 px-3.5 py-2.5 text-sm text-ink focus:border-sky-deep focus:outline-none focus:ring-2 focus:ring-sky-soft"
                 />
               </div>
               <div className="flex justify-end gap-2 pt-2">

@@ -19,6 +19,7 @@ import {
   type OnboardingDraft,
   type PersistedOnboardingDraft,
 } from "@/lib/onboarding";
+import { formatUploadedResumeProfileName } from "@/lib/cv-workspace";
 import {
   createLanguageProficiencyFromGeneral,
   extractSyncedCareerSnapshot,
@@ -463,6 +464,19 @@ export async function saveCareerStepDraft(
   return writeOnboardingDraft(draft, authedDeps);
 }
 
+export async function saveEeoStepDraft(
+  formData: FormData,
+  deps: OnboardingServiceDeps = {}
+): Promise<OnboardingDraft> {
+  const authedDeps = await resolveAuthOnboardingDeps(deps);
+  const draft = await readOnboardingDraft(authedDeps);
+  draft.gender = String(formData.get("gender") ?? "").trim();
+  draft.raceEthnicity = String(formData.get("raceEthnicity") ?? "").trim();
+  draft.veteranStatus = String(formData.get("veteranStatus") ?? "").trim();
+  draft.disabilityStatus = String(formData.get("disabilityStatus") ?? "").trim();
+  return writeOnboardingDraft(draft, authedDeps);
+}
+
 export interface OnboardingCompletionResult {
   redirectTo: string;
 }
@@ -576,11 +590,14 @@ export async function completeOnboarding(
 
   // 4. Create first cloud Resume Profile marked as the Active Resume
   const resumeContent = buildResumeMarkdownFromDraft(draft);
-  const resumeName = draft.headline?.trim()
-    ? `${draft.headline.trim()} Resume`
-    : draft.fullName?.trim()
-      ? `${draft.fullName.trim()} Resume`
-      : "Active Resume";
+  const uploadedResumeName = formatUploadedResumeProfileName(draft.resumeFileName);
+  const resumeName = uploadedResumeName
+    ? uploadedResumeName
+    : draft.headline?.trim()
+      ? `${draft.headline.trim()} Resume`
+      : draft.fullName?.trim()
+        ? `${draft.fullName.trim()} Resume`
+        : "Active Resume";
   const parsedSkills =
     structuredContent.skills.length > 0 ? structuredContent.skills : draft.skills ?? [];
 

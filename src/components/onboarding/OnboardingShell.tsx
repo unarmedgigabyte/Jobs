@@ -1,5 +1,7 @@
+"use client";
+
 import Link from "next/link";
-import type { ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 
 export const ONBOARDING_STEPS = [
   { number: 1, label: "Resume", href: "/onboarding/resume" },
@@ -22,6 +24,38 @@ export function OnboardingShell({
   children: ReactNode;
 }) {
   const currentMeta = ONBOARDING_STEPS[step - 1];
+  const cardRef = useRef<HTMLDivElement>(null);
+  const [navigatingTo, setNavigatingTo] = useState<number | null>(null);
+
+  function handleStepClick(targetStep: number, targetHref: string) {
+    const form = cardRef.current?.querySelector("form");
+    if (!form) {
+      window.location.assign(targetHref);
+      return;
+    }
+
+    setNavigatingTo(targetStep);
+    let redirectInput = form.querySelector<HTMLInputElement>('input[name="redirectTo"]');
+    if (!redirectInput) {
+      redirectInput = document.createElement("input");
+      redirectInput.type = "hidden";
+      redirectInput.name = "redirectTo";
+      form.appendChild(redirectInput);
+    }
+    redirectInput.value = targetHref;
+
+    const prevNoValidate = form.noValidate;
+    form.noValidate = true;
+    try {
+      if (typeof form.requestSubmit === "function") {
+        form.requestSubmit();
+      } else {
+        form.submit();
+      }
+    } finally {
+      form.noValidate = prevNoValidate;
+    }
+  }
 
   return (
     <div className="min-h-screen bg-gradient-to-b from-[#EDF6FF] via-[#F7FBFF] to-white px-4 py-8 sm:px-6 sm:py-12">
@@ -56,7 +90,7 @@ export function OnboardingShell({
                         ? "border-sky-deep/30 bg-sky-soft/90 text-sky-deep shadow-2xs"
                         : isCompleted
                           ? "border-emerald-200 bg-emerald-50/80 text-emerald-700 hover:bg-emerald-100/70"
-                          : "border-line bg-white/80 text-slate/80"
+                          : "border-line bg-white/80 text-slate/80 hover:border-sky-deep/35 hover:bg-sky-soft/50 hover:text-sky-deep"
                     }`}
                   >
                     <span
@@ -93,12 +127,28 @@ export function OnboardingShell({
 
                 return (
                   <li key={item.number} className="flex items-center gap-1.5 sm:gap-2">
-                    {isCompleted ? (
-                      <Link href={item.href} title={`Go back to ${item.label}`}>
-                        {pillContent}
-                      </Link>
+                    {isCurrent ? (
+                      <span aria-current="step">{pillContent}</span>
                     ) : (
-                      <span aria-current={isCurrent ? "step" : undefined}>{pillContent}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleStepClick(item.number, item.href)}
+                        disabled={navigatingTo !== null}
+                        data-step-nav={item.number}
+                        title={
+                          isCompleted
+                            ? `Save & go back to ${item.label}`
+                            : `Save & continue to ${item.label}`
+                        }
+                        aria-label={
+                          isCompleted
+                            ? `Go back to step ${item.number}: ${item.label}`
+                            : `Go to step ${item.number}: ${item.label}`
+                        }
+                        className="cursor-pointer disabled:cursor-wait disabled:opacity-70"
+                      >
+                        {pillContent}
+                      </button>
                     )}
                     {idx < ONBOARDING_STEPS.length - 1 && (
                       <span
@@ -135,7 +185,10 @@ export function OnboardingShell({
         </div>
 
         {/* Main Jobright-styled Card */}
-        <div className="rounded-3xl border border-line/90 bg-white p-6 shadow-[0_20px_50px_-24px_rgba(16,24,38,0.14)] sm:p-9">
+        <div
+          ref={cardRef}
+          className="rounded-3xl border border-line/90 bg-white p-6 shadow-[0_20px_50px_-24px_rgba(16,24,38,0.14)] sm:p-9"
+        >
           {children}
         </div>
       </div>

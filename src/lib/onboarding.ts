@@ -102,6 +102,24 @@ export function normalizeNullableIsoCode(value: string | null | undefined): stri
   return trimmed ? trimmed : null;
 }
 
+export const ONBOARDING_STEP_PATHS = [
+  "/onboarding/resume",
+  "/onboarding/name",
+  "/onboarding/career",
+  "/onboarding/eeo",
+] as const;
+
+export function resolveOnboardingStepRedirect(
+  value: FormDataEntryValue | null | undefined,
+  fallbackPath: string
+): string {
+  if (typeof value !== "string") return fallbackPath;
+  const trimmed = value.trim();
+  return (ONBOARDING_STEP_PATHS as readonly string[]).includes(trimmed)
+    ? trimmed
+    : fallbackPath;
+}
+
 export function resolveOnboardingRedirect(next?: string): string {
   const safePath = sanitizeNextPath(next);
   if (!safePath || safePath === "/onboarding" || safePath.startsWith("/onboarding/")) {

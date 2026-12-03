@@ -728,3 +728,31 @@ test("buildStructuredResumeFromDraft merges Step 2 contact/location and Step 3 L
   assert.equal(merged.contact.linkedin, "https://linkedin.com/in/luish");
   assert.equal(merged.experience[0].company, "Mercado Libre");
 });
+
+test("completeOnboarding preserves uploaded CV filename (stripped of .pdf/.docx) as initial Resume Profile name", async () => {
+  const key = randomBytes(32).toString("base64");
+  await withMasterKey(key, async () => {
+    const store = createInMemorySupabaseStore();
+    const user = seedAuthUser(store, { email: "sofia@example.com" });
+    const supabase = store.asUser(user.id);
+
+    await saveResumeStepDraft(
+      makeFormData({
+        fullName: "Sofía Ramírez",
+        resumeFileName: "Sofia_Ramirez_Analytics_2026.PDF",
+        summary: "Senior Analytics Engineer",
+      }),
+      { supabase }
+    );
+    await saveCareerStepDraft(
+      makeFormData({
+        headline: "Senior Analytics Engineer",
+      }),
+      { supabase }
+    );
+    await completeOnboarding(makeFormData({}), { supabase });
+
+    assert.equal(store.tables.resume_profiles.length, 1);
+    assert.equal(store.tables.resume_profiles[0].name, "Sofia_Ramirez_Analytics_2026");
+  });
+});

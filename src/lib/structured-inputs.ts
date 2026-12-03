@@ -524,6 +524,81 @@ export const COMMON_LANGUAGE_OPTIONS: readonly BilingualCatalogOption[] = [
   { value: "Hindi", subtitle: "Hindi", aliases: ["hi"] },
 ];
 
+export const TARGET_ROLE_OPTIONS: readonly BilingualCatalogOption[] = [
+  // Data & Analytics
+  { value: "Data Analyst", subtitle: "Analista de Datos", aliases: ["analista de datos", "data analytics", "da"] },
+  { value: "Senior Data Analyst", subtitle: "Analista de Datos Senior", aliases: ["sr data analyst", "analista de datos senior"] },
+  { value: "Business Intelligence Analyst", subtitle: "Analista de Inteligencia de Negocios", aliases: ["bi analyst", "analista bi", "inteligencia de negocios"] },
+  { value: "Analytics Engineer", subtitle: "Ingeniero de Analítica", aliases: ["ingeniero de analitica", "dbt engineer"] },
+  { value: "Data Engineer", subtitle: "Ingeniero de Datos", aliases: ["ingeniero de datos", "etl engineer", "de"] },
+  { value: "Senior Data Engineer", subtitle: "Ingeniero de Datos Senior", aliases: ["sr data engineer", "ingeniero de datos senior"] },
+  { value: "Data Scientist", subtitle: "Científico de Datos", aliases: ["cientifico de datos", "ds"] },
+  { value: "Senior Data Scientist", subtitle: "Científico de Datos Senior", aliases: ["sr data scientist", "cientifico de datos senior"] },
+  { value: "Machine Learning Engineer", subtitle: "Ingeniero de Machine Learning", aliases: ["ml engineer", "mle", "ingeniero ml", "aprendizaje automatico"] },
+  { value: "AI Engineer", subtitle: "Ingeniero de Inteligencia Artificial", aliases: ["ingeniero ia", "llm engineer", "genai engineer"] },
+  { value: "Research Scientist", subtitle: "Científico de Investigación", aliases: ["cientifico de investigacion", "ai researcher"] },
+  { value: "Quantitative Analyst", subtitle: "Analista Cuantitativo", aliases: ["quant", "analista cuantitativo"] },
+  { value: "Product Analyst", subtitle: "Analista de Producto", aliases: ["analista de producto"] },
+  { value: "Marketing Analyst", subtitle: "Analista de Marketing", aliases: ["analista de marketing", "growth analyst"] },
+  { value: "Financial Analyst", subtitle: "Analista Financiero", aliases: ["analista financiero", "fp&a"] },
+  { value: "Operations Analyst", subtitle: "Analista de Operaciones", aliases: ["analista de operaciones", "ops analyst"] },
+
+  // Software & Engineering
+  { value: "Software Engineer", subtitle: "Ingeniero de Software", aliases: ["swe", "desarrollador de software", "programador", "ingeniero de software"] },
+  { value: "Senior Software Engineer", subtitle: "Ingeniero de Software Senior", aliases: ["sr software engineer", "senior swe", "desarrollador senior"] },
+  { value: "Staff Software Engineer", subtitle: "Ingeniero de Software Staff", aliases: ["staff swe", "ingeniero staff"] },
+  { value: "Principal Software Engineer", subtitle: "Ingeniero de Software Principal", aliases: ["principal swe", "arquitecto principal"] },
+  { value: "Frontend Engineer", subtitle: "Ingeniero Frontend", aliases: ["frontend developer", "desarrollador frontend", "react developer"] },
+  { value: "Backend Engineer", subtitle: "Ingeniero Backend", aliases: ["backend developer", "desarrollador backend"] },
+  { value: "Full Stack Engineer", subtitle: "Ingeniero Full Stack", aliases: ["full stack developer", "fullstack", "desarrollador full stack"] },
+  { value: "Mobile Engineer", subtitle: "Ingeniero Mobile", aliases: ["mobile developer", "desarrollador movil"] },
+  { value: "iOS Engineer", subtitle: "Ingeniero iOS", aliases: ["ios developer", "swift developer"] },
+  { value: "Android Engineer", subtitle: "Ingeniero Android", aliases: ["android developer", "kotlin developer"] },
+  { value: "DevOps Engineer", subtitle: "Ingeniero DevOps", aliases: ["devops", "ingeniero devops"] },
+  { value: "Site Reliability Engineer", subtitle: "Ingeniero de Confiabilidad (SRE)", aliases: ["sre", "reliability engineer"] },
+  { value: "Platform Engineer", subtitle: "Ingeniero de Plataforma", aliases: ["platform", "ingeniero de plataforma"] },
+  { value: "Cloud Architect", subtitle: "Arquitecto Cloud", aliases: ["arquitecto en la nube", "aws architect"] },
+  { value: "Solutions Architect", subtitle: "Arquitecto de Soluciones", aliases: ["arquitecto de soluciones", "sa"] },
+  { value: "Security Engineer", subtitle: "Ingeniero de Seguridad", aliases: ["cybersecurity engineer", "infosec", "ciberseguridad"] },
+  { value: "QA Engineer", subtitle: "Ingeniero de Calidad (QA)", aliases: ["quality assurance", "tester", "qa"] },
+  { value: "SDET", subtitle: "Ingeniero de Automatización de Pruebas", aliases: ["test automation engineer", "qa automation"] },
+  { value: "Embedded Software Engineer", subtitle: "Ingeniero de Software Embebido", aliases: ["embedded engineer", "sistemas embebidos"] },
+  { value: "Firmware Engineer", subtitle: "Ingeniero de Firmware", aliases: ["firmware"] },
+
+  // Product, Design & Leadership
+  { value: "Product Manager", subtitle: "Gerente de Producto", aliases: ["pm", "gerente de producto"] },
+  { value: "Senior Product Manager", subtitle: "Gerente de Producto Senior", aliases: ["sr pm", "senior pm"] },
+  { value: "Technical Product Manager", subtitle: "Gerente de Producto Técnico", aliases: ["tpm", "product manager tecnico"] },
+  { value: "Product Owner", subtitle: "Product Owner", aliases: ["po", "dueno de producto"] },
+  { value: "Program Manager", subtitle: "Gerente de Programa", aliases: ["gerente de programa"] },
+  { value: "Technical Program Manager", subtitle: "Gerente Técnico de Programas", aliases: ["tpm"] },
+  { value: "Engineering Manager", subtitle: "Gerente de Ingeniería", aliases: ["em", "gerente de ingenieria"] },
+  { value: "VP of Engineering", subtitle: "VP de Ingeniería", aliases: ["vp engineering", "director de ingenieria"] },
+  { value: "UX Designer", subtitle: "Diseñador UX", aliases: ["disenador ux", "user experience"] },
+  { value: "UI/UX Designer", subtitle: "Diseñador UI/UX", aliases: ["disenador ui ux"] },
+  { value: "Product Designer", subtitle: "Diseñador de Producto", aliases: ["disenador de producto"] },
+  { value: "UX Researcher", subtitle: "Investigador UX", aliases: ["investigador ux"] },
+
+  // Engineering, Hardware & Operations
+  { value: "Aerospace Engineer", subtitle: "Ingeniero Aeroespacial", aliases: ["ingeniero aeroespacial", "avionics"] },
+  { value: "Mechanical Engineer", subtitle: "Ingeniero Mecánico", aliases: ["ingeniero mecanico"] },
+  { value: "Electrical Engineer", subtitle: "Ingeniero Eléctrico", aliases: ["ingeniero electrico"] },
+  { value: "Systems Engineer", subtitle: "Ingeniero de Sistemas", aliases: ["ingeniero de sistemas"] },
+  { value: "Controls Engineer", subtitle: "Ingeniero de Control", aliases: ["ingeniero de control", "automation"] },
+  { value: "Robotics Engineer", subtitle: "Ingeniero en Robótica", aliases: ["ingeniero robotica"] },
+  { value: "Mechatronics Engineer", subtitle: "Ingeniero Mecatrónico", aliases: ["ingeniero mecatronico"] },
+  { value: "Industrial Engineer", subtitle: "Ingeniero Industrial", aliases: ["ingeniero industrial"] },
+  { value: "Supply Chain Analyst", subtitle: "Analista de Cadena de Suministro", aliases: ["cadena de suministro", "logistics analyst"] },
+
+  // Business & Go-to-Market
+  { value: "Business Analyst", subtitle: "Analista de Negocios", aliases: ["ba", "analista de negocios"] },
+  { value: "Project Manager", subtitle: "Gerente de Proyectos", aliases: ["gerente de proyectos", "pmo"] },
+  { value: "Scrum Master", subtitle: "Scrum Master", aliases: ["agile coach", "scrum"] },
+  { value: "Operations Manager", subtitle: "Gerente de Operaciones", aliases: ["gerente de operaciones"] },
+  { value: "Sales Engineer", subtitle: "Ingeniero de Ventas", aliases: ["solutions engineer", "presales"] },
+  { value: "Customer Success Manager", subtitle: "Gerente de Éxito del Cliente", aliases: ["csm", "customer success"] },
+];
+
 function normalizeSearchToken(value: string): string {
   return stripDiacritics(value).toLowerCase().replace(/\s+/g, " ").trim();
 }
