@@ -8,6 +8,7 @@ import {
   getResumeExtension,
   parseCvTextWithHeuristics,
 } from "@/lib/cv-parser";
+import { extractPdfStyleProfile } from "@/lib/pdf/style-dna";
 
 export interface CvParseAuthClient {
   auth: {
@@ -89,11 +90,15 @@ export async function parseResumeUploadRequest(
     }
 
     const buffer = Buffer.from(arrayBuffer);
-    // Extract text in memory and discard the raw binary without persisting to object storage.
+    // Extract text and visual style DNA in memory; original binary is persisted separately via /api/resumes/[id]/original.
     const rawText = await extractTextFromFile(buffer, entry.name);
     const parsed = parseCvTextWithHeuristics(rawText);
+    const styleProfile = ext === "pdf" ? extractPdfStyleProfile(buffer) : undefined;
 
-    return NextResponse.json(parsed, { status: 200 });
+    return NextResponse.json(
+      styleProfile ? { ...parsed, styleProfile } : parsed,
+      { status: 200 }
+    );
   } catch (error) {
     if (error instanceof UnsupportedResumeFormatError) {
       return NextResponse.json({ error: error.message }, { status: 400 });

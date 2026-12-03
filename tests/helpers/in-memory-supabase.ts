@@ -212,6 +212,9 @@ function applyRowDefaults(table: CanonicalTableName, input: AnyRow): AnyRow {
         parsed_skills: base.parsed_skills ?? [],
         is_active: base.is_active ?? false,
         is_master: base.is_master ?? false,
+        original_file_path: base.original_file_path ?? null,
+        style_profile: base.style_profile ?? null,
+        has_user_edits: base.has_user_edits ?? false,
         created_at: base.created_at ?? now,
         updated_at: base.updated_at ?? now,
       };
@@ -1266,17 +1269,40 @@ export interface InMemoryAuthClient {
   }>;
 }
 
+export interface InMemoryStorageBucketApi {
+  upload(
+    path: string,
+    fileBody: ArrayBuffer | ArrayBufferView | Blob,
+    options?: { contentType?: string; upsert?: boolean }
+  ): Promise<{ data: { path: string } | null; error: { message: string } | null }>;
+  download(
+    path: string
+  ): Promise<{ data: Blob | null; error: { message: string } | null }>;
+  remove(
+    paths: string[]
+  ): Promise<{ data: Array<{ name: string }> | null; error: { message: string } | null }>;
+}
+
 export interface InMemorySupabaseClient {
   role: SupabaseRole;
   auth: InMemoryAuthClient;
+  storage?: {
+    from(bucket: string): InMemoryStorageBucketApi;
+  };
   from: <TTable extends CanonicalTableName>(
     table: TTable
   ) => InMemoryQueryBuilder<TTable>;
 }
 
+interface StoredObject {
+  bytes: Uint8Array;
+  contentType: string;
+}
+
 export class InMemorySupabaseStore {
   readonly authUsers = new Map<string, StoredAuthUser>();
   readonly oauthCodes = new Map<string, string>();
+  readonly storageBuckets = new Map<string, Map<string, StoredObject>>();
   readonly tables: TableStore = {
     users: [],
     profiles: [],
@@ -1470,11 +1496,83 @@ export class InMemorySupabaseStore {
       },
     };
 
+    const canAccessStoragePath = (objectPath: string): boolean => {
+      if (role === "service_role") return true;
+      if (role !== "authenticated" || !currentUserId) return false;
+      const firstSegment = objectPath.split("/")[0];
+      return firstSegment === currentUserId;
+    };
+
+    const toUint8Array = async (
+      body: ArrayBuffer | ArrayBufferView | Blob
+    ): Promise<Uint8Array> => {
+      if (body instanceof ArrayBuffer) return new Uint8Array(body.slice(0));
+      if (ArrayBuffer.isView(body)) {
+        return new Uint8Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength));
+      }
+      const ab = await body.arrayBuffer();
+      return new Uint8Array(ab);
+    };
+
+    const storage = {
+      from: (bucket: string): InMemoryStorageBucketApi => {
+        if (!this.storageBuckets.has(bucket)) {
+          this.storageBuckets.set(bucket, new Map());
+        }
+        const bucketMap = this.storageBuckets.get(bucket)!;
+
+        return {
+          upload: async (objectPath, fileBody, uploadOptions) => {
+            if (!canAccessStoragePath(objectPath)) {
+              return { data: null, error: { message: "new row violates row-level security policy" } };
+            }
+            if (bucketMap.has(objectPath) && !uploadOptions?.upsert) {
+              return { data: null, error: { message: "The resource already exists" } };
+            }
+            const bytes = await toUint8Array(fileBody);
+            bucketMap.set(objectPath, {
+              bytes,
+              contentType: uploadOptions?.contentType ?? "application/octet-stream",
+            });
+            return { data: { path: objectPath }, error: null };
+          },
+          download: async (objectPath) => {
+            if (!canAccessStoragePath(objectPath)) {
+              return { data: null, error: { message: "Object not found or access denied" } };
+            }
+            const stored = bucketMap.get(objectPath);
+            if (!stored) {
+              return { data: null, error: { message: "Object not found" } };
+            }
+            const copy = new Uint8Array(stored.bytes.byteLength);
+            copy.set(stored.bytes);
+            return {
+              data: new Blob([copy], { type: stored.contentType }),
+              error: null,
+            };
+          },
+          remove: async (paths) => {
+            const removed: Array<{ name: string }> = [];
+            for (const objectPath of paths) {
+              if (!canAccessStoragePath(objectPath)) {
+                return { data: null, error: { message: "Access denied" } };
+              }
+              if (bucketMap.delete(objectPath)) {
+                removed.push({ name: objectPath });
+              }
+            }
+            return { data: removed, error: null };
+          },
+        };
+      },
+    };
+
     return {
       get role() {
         return role;
       },
       auth,
+      storage,
       from: <TTable extends CanonicalTableName>(table: TTable) =>
         new InMemoryQueryBuilder<TTable>(
           this,

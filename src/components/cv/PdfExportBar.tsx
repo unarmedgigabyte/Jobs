@@ -12,6 +12,11 @@ export interface PdfExportBarProps {
   jobTitle?: string;
   compact?: boolean;
   candidateLanguages?: readonly LanguageProficiencyEntry[];
+  onDownloadPdf?: (options: {
+    templateFormat: "name-company-role" | "name-role" | "name-resume" | "custom";
+    fileName: string;
+    resolvedFileName: string;
+  }) => void;
 }
 
 export function PdfExportBar({
@@ -20,6 +25,7 @@ export function PdfExportBar({
   jobTitle,
   compact = false,
   candidateLanguages,
+  onDownloadPdf,
 }: PdfExportBarProps) {
   const [template, setTemplate] = useState<
     "name-company-role" | "name-role" | "name-resume" | "custom"
@@ -36,6 +42,14 @@ export function PdfExportBar({
   });
 
   function download() {
+    if (onDownloadPdf) {
+      onDownloadPdf({
+        templateFormat: template,
+        fileName: filename,
+        resolvedFileName,
+      });
+      return;
+    }
     const { doc, fileName } = buildCvPdfExport(profile, {
       candidateName: profile.name,
       company,
@@ -54,7 +68,7 @@ export function PdfExportBar({
       }`}
     >
       <label className="text-xs font-semibold text-slate" htmlFor="pdf-template">
-        ATS Vector PDF
+        PDF filename
       </label>
       <select
         id="pdf-template"
