@@ -113,6 +113,7 @@ export function withExtensionCors<T extends Response>(
 
   if (isAllowedExtensionOrigin(origin)) {
     response.headers.set("Access-Control-Allow-Origin", origin);
+    response.headers.set("Access-Control-Allow-Credentials", "true");
     response.headers.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
     response.headers.set(
       "Access-Control-Allow-Headers",

@@ -205,6 +205,65 @@ export async function connectWithToken(deps, { appBaseUrl, token }) {
   };
 }
 
+export async function attemptSilentAutoConnect(deps, { appBaseUrl } = {}) {
+  const consentCheck = await requireConsent(deps.chromeApi);
+  if (!consentCheck.ok) return consentCheck;
+
+  const stored = await getConnectionConfig(deps.chromeApi);
+  const effectiveBaseUrl = normalizeAppBaseUrl(appBaseUrl || stored.appBaseUrl);
+
+  let fetchFn;
+  try {
+    fetchFn = resolveFetch(deps.fetchImpl);
+  } catch {
+    return {
+      ok: false,
+      code: "NETWORK_ERROR",
+      error: "fetch implementation is unavailable.",
+    };
+  }
+
+  let response;
+  try {
+    response = await fetchFn(`${effectiveBaseUrl}/api/extension/auto-connect`, {
+      method: "POST",
+      credentials: "include",
+      cache: "no-store",
+    });
+  } catch {
+    return {
+      ok: false,
+      code: "NETWORK_ERROR",
+      error: `Could not reach FlowFRU at ${effectiveBaseUrl}.`,
+    };
+  }
+
+  const data = await parseJsonSafe(response);
+  if (!response.ok || !data || data.connected !== true || !data.token) {
+    return {
+      ok: false,
+      status: response.status,
+      code: response.status === 401 ? "NOT_SIGNED_IN" : "AUTO_CONNECT_FAILED",
+      error:
+        (data && typeof data.error === "string" && data.error) ||
+        "Not signed in to FlowFRU.",
+    };
+  }
+
+  const connected = await connectWithToken(deps, {
+    appBaseUrl: effectiveBaseUrl,
+    token: data.token,
+  });
+  if (!connected.ok) return connected;
+
+  return {
+    ok: true,
+    autoConnected: true,
+    appBaseUrl: connected.appBaseUrl,
+    health: connected.health,
+  };
+}
+
 export async function clipJobToFlowFru(deps, jobPayload) {
   const conn = await requireConnection(deps.chromeApi);
   if (!conn.ok) return conn;
@@ -222,6 +281,10 @@ export async function clipJobToFlowFru(deps, jobPayload) {
       typeof jobPayload?.description === "string"
         ? jobPayload.description.trim()
         : "",
+    ...(typeof jobPayload?.descriptionHtml === "string" &&
+    jobPayload.descriptionHtml.trim()
+      ? { descriptionHtml: jobPayload.descriptionHtml.trim() }
+      : {}),
     source:
       typeof jobPayload?.source === "string" && jobPayload.source.trim()
         ? jobPayload.source.trim()

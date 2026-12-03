@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, getRequestAuthUser } from "@/lib/supabase/server";
+import {
+  revokeAutoConnectedExtensionTokens,
+  type ExtensionTokensSupabaseClient,
+} from "@/lib/extension-tokens-handler";
 
 export interface AccountProviderInfo {
   email: string;
@@ -200,6 +204,11 @@ export async function handleSignOutAllDevices(
   if (authError || !user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+
+  await revokeAutoConnectedExtensionTokens(
+    supabase as unknown as ExtensionTokensSupabaseClient,
+    user.id
+  ).catch(() => null);
 
   const { error } = await supabase.auth.signOut({ scope: "global" });
   if (error) {
