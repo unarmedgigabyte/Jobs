@@ -25,6 +25,7 @@ import {
   type LanguageProficiencyEntry,
 } from "@/lib/structured-resume";
 import type { CloudResumeProfile, JobPosting } from "@/lib/types";
+import { mapUserJobStateRow, type UserJobStateRecord } from "@/lib/user-job-states";
 import {
   DEFAULT_CANDIDATE_DASHBOARD_CONTEXT,
   isWorldwideLocationQuery,
@@ -266,20 +267,54 @@ export async function loadDashboardData(
         }
       };
 
-      const [profileRes, resumeLibrary, verifiedMemories] = await Promise.all([
-        supabase
-          .from("profiles")
-          .select(
-            "full_name, primary_citizenship, secondary_citizenship, apply_scope, apply_countries, hide_restricted_citizenship_jobs, languages_json"
-          )
-          .eq("user_id", user.id)
-          .maybeSingle(),
-        listResumeProfiles({
-          supabase: supabase as unknown as ResumeProfilesSupabaseClient,
-          user,
-        }),
-        loadVerifiedMemories(),
-      ]);
+      const loadUserJobStates = async (): Promise<
+        Map<string, UserJobStateRecord>
+      > => {
+        try {
+          const clientAny = supabase as unknown as {
+            from?: (table: string) => {
+              select?: (cols?: string) => {
+                eq: (
+                  col: string,
+                  val: unknown
+                ) => PromiseLike<{
+                  data: TableRow<"user_job_states">[] | null;
+                  error: { message: string } | null;
+                }>;
+              };
+            };
+          };
+          const query = clientAny.from?.("user_job_states")?.select?.("*");
+          if (!query) return new Map();
+          const { data, error } = await query.eq("user_id", user.id);
+          if (error || !Array.isArray(data)) return new Map();
+          const map = new Map<string, UserJobStateRecord>();
+          for (const row of data) {
+            const mapped = mapUserJobStateRow(row);
+            map.set(mapped.jobPostingId, mapped);
+          }
+          return map;
+        } catch {
+          return new Map();
+        }
+      };
+
+      const [profileRes, resumeLibrary, verifiedMemories, jobStateMap] =
+        await Promise.all([
+          supabase
+            .from("profiles")
+            .select(
+              "full_name, primary_citizenship, secondary_citizenship, apply_scope, apply_countries, hide_restricted_citizenship_jobs, languages_json"
+            )
+            .eq("user_id", user.id)
+            .maybeSingle(),
+          listResumeProfiles({
+            supabase: supabase as unknown as ResumeProfilesSupabaseClient,
+            user,
+          }),
+          loadVerifiedMemories(),
+          loadUserJobStates(),
+        ]);
 
       const profileRow = profileRes.data;
       fullName =
@@ -309,6 +344,16 @@ export async function loadDashboardData(
       profiles = resumeLibrary.profiles;
       activeProfileId = resumeLibrary.activeProfileId;
       careerMemories = verifiedMemories;
+
+      if (jobStateMap.size > 0 || jobs.length > 0) {
+        for (const job of jobs) {
+          const st = jobStateMap.get(job.id);
+          job.isLiked = st?.isLiked ?? false;
+          job.likedAt = st?.likedAt ?? null;
+          job.isApplied = st?.isApplied ?? false;
+          job.appliedAt = st?.appliedAt ?? null;
+        }
+      }
     } catch (err) {
       console.warn(
         "Could not load user profile or cloud Resume Profiles for Dashboard:",

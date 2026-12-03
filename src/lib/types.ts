@@ -85,6 +85,16 @@ export type JobPosting = {
   multidimensionalScore?: MultidimensionalScoreBreakdown;
   /** Secondary Tailoring Potential unlocked by verified Career Memory (never inflates matchScore). */
   tailoringPotential?: TailoringPotentialSummary;
+  /** Owner user ID when captured as a private External Job. */
+  submittedByUserId?: string | null;
+  /** True when the posting is a candidate-captured External Job. */
+  isExternal?: boolean;
+  /** Per-user Liked state from user_job_states. */
+  isLiked?: boolean;
+  likedAt?: string | null;
+  /** Per-user Applied state from user_job_states. */
+  isApplied?: boolean;
+  appliedAt?: string | null;
 };
 
 export type CvDiffEntry = {
