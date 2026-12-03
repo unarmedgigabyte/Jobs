@@ -48,67 +48,70 @@ function withMasterKey<T>(
   });
 }
 
-test("Slice 1.1: 2026 BYOK model allowlists expose exact current Anthropic, OpenAI, and Gemini models and retire legacy IDs", () => {
-  // Anthropic 2026 catalog
+test("Slice 1.1: 2026 BYOK model allowlists expose exact current OpenRouter, Anthropic, OpenAI, and Gemini models", () => {
+  // OpenRouter catalog
+  assert.equal(getDefaultModelForProvider("openrouter"), "openrouter/free");
+  assert.equal(isAllowedModel("openrouter", "openrouter/free"), true);
+
+  // Anthropic catalog
   assert.deepEqual(ALLOWED_LLM_MODELS.anthropic, [
-    "claude-sonnet-5-5",
-    "claude-haiku-5-5",
-    "claude-opus-5-5",
-    "claude-fable-5-2",
+    "claude-sonnet-4-5-20250929",
+    "claude-sonnet-4-20250514",
+    "claude-3-7-sonnet-20250219",
+    "claude-3-5-haiku-20241022",
   ]);
-  assert.equal(getDefaultModelForProvider("anthropic"), "claude-sonnet-5-5");
-  assert.equal(isAllowedModel("anthropic", "claude-sonnet-4-5-20250929"), false);
-  assert.equal(isAllowedModel("anthropic", "claude-3-7-sonnet-20250219"), false);
+  assert.equal(getDefaultModelForProvider("anthropic"), "claude-sonnet-4-5-20250929");
+  assert.equal(isAllowedModel("anthropic", "claude-sonnet-4-5-20250929"), true);
+  assert.equal(isAllowedModel("anthropic", "claude-3-7-sonnet-20250219"), true);
 
-  // OpenAI 2026 catalog
+  // OpenAI catalog
   assert.deepEqual(ALLOWED_LLM_MODELS.openai, [
-    "gpt-6.2-sol",
-    "gpt-6.2-astra",
-    "gpt-6.1-sol",
-    "gpt-6.1-terra",
-    "gpt-6-luna",
+    "gpt-4o",
+    "gpt-4o-mini",
+    "gpt-4.1",
+    "gpt-4.1-mini",
+    "o3-mini",
   ]);
-  assert.equal(getDefaultModelForProvider("openai"), "gpt-6.2-sol");
-  assert.equal(isAllowedModel("openai", "gpt-4.1"), false);
-  assert.equal(isAllowedModel("openai", "gpt-4o"), false);
-  assert.equal(isAllowedModel("openai", "gpt-5"), false);
+  assert.equal(getDefaultModelForProvider("openai"), "gpt-4o");
+  assert.equal(isAllowedModel("openai", "gpt-4.1"), true);
+  assert.equal(isAllowedModel("openai", "gpt-4o"), true);
+  assert.equal(isAllowedModel("openai", "gpt-5"), true);
 
-  // Google Gemini 2026 catalog
+  // Google Gemini catalog
   assert.deepEqual(ALLOWED_LLM_MODELS.gemini, [
-    "gemini-4-hydrogen",
-    "gemini-4-neon",
-    "gemini-4-carbon",
-    "gemini-3.8-flash",
-    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash",
+    "gemini-2.5-pro",
+    "gemini-2.5-flash-lite",
+    "gemini-2.0-flash",
   ]);
-  assert.equal(getDefaultModelForProvider("gemini"), "gemini-4-hydrogen");
-  assert.equal(isAllowedModel("gemini", "gemini-2.5-flash"), false);
-  assert.equal(isAllowedModel("gemini", "gemini-2.0-flash"), false);
+  assert.equal(getDefaultModelForProvider("gemini"), "gemini-2.5-flash");
+  assert.equal(isAllowedModel("gemini", "gemini-2.5-flash"), true);
+  assert.equal(isAllowedModel("gemini", "gemini-2.0-flash"), true);
 
   // Every provider has a recommended entry in SUPPORTED_MODELS
-  for (const provider of ["anthropic", "openai", "gemini"] as const) {
+  for (const provider of ["openrouter", "anthropic", "openai", "gemini"] as const) {
     assert.ok(SUPPORTED_MODELS[provider].some((m) => m.recommended));
   }
 });
 
-test("Slice 1.2: legacy saved model IDs migrate cleanly to current 2026 recommended defaults without 404 or 400 errors", async () => {
+test("Slice 1.2: fictional legacy model IDs migrate cleanly to real defaults while real models are preserved", async () => {
   assert.equal(
-    resolveCurrentModelId("anthropic", "claude-sonnet-4-5-20250929"),
-    "claude-sonnet-5-5"
+    resolveCurrentModelId("anthropic", "claude-sonnet-5-5"),
+    "claude-sonnet-4-5-20250929"
   );
   assert.equal(
-    resolveCurrentModelId("anthropic", "claude-haiku-5-5"),
-    "claude-haiku-5-5"
+    resolveCurrentModelId("anthropic", "claude-3-5-haiku-20241022"),
+    "claude-3-5-haiku-20241022"
   );
-  assert.equal(resolveCurrentModelId("openai", "gpt-4.1"), "gpt-6.2-sol");
-  assert.equal(resolveCurrentModelId("openai", "gpt-4o-mini"), "gpt-6.2-sol");
+  assert.equal(resolveCurrentModelId("openai", "gpt-6.2-sol"), "gpt-4o");
+  assert.equal(resolveCurrentModelId("openai", "gpt-4o-mini"), "gpt-4o-mini");
+  assert.equal(
+    resolveCurrentModelId("gemini", "gemini-4-hydrogen"),
+    "gemini-2.5-flash"
+  );
   assert.equal(
     resolveCurrentModelId("gemini", "gemini-2.5-flash"),
-    "gemini-4-hydrogen"
-  );
-  assert.equal(
-    resolveCurrentModelId("gemini", "gemini-3.8-flash"),
-    "gemini-3.8-flash"
+    "gemini-2.5-flash"
   );
 
   const masterKey = randomBytes(32).toString("base64");
@@ -121,21 +124,21 @@ test("Slice 1.2: legacy saved model IDs migrate cleanly to current 2026 recommen
       createPublicUser: true,
     });
 
-    // Seed an existing account row encrypted with retired 2025 model IDs
+    // Seed an existing account row encrypted with previously stored fictional model IDs
     const legacyStored = {
       activeProvider: "anthropic",
       providers: {
         anthropic: {
           apiKey: anthropicSecret,
-          model: "claude-3-7-sonnet-20250219",
+          model: "claude-sonnet-5-5",
         },
         openai: {
           apiKey: "sk-proj-legacy-1111",
-          model: "gpt-4o",
+          model: "gpt-6.2-sol",
         },
         gemini: {
           apiKey: "AIzaSy-legacy-2222",
-          model: "gemini-2.0-flash",
+          model: "gemini-4-hydrogen",
         },
       },
     };
@@ -148,19 +151,19 @@ test("Slice 1.2: legacy saved model IDs migrate cleanly to current 2026 recommen
 
     const supabase = store.asUser(user.id);
 
-    // GET /api/byok reports migrated 2026 defaults
+    // GET /api/byok reports migrated real defaults
     const statusRes = await handleGetByok(
       new NextRequest("http://localhost:3000/api/byok", { method: "GET" }),
       { supabase }
     );
     assert.equal(statusRes.status, 200);
     const statusBody = await statusRes.json();
-    assert.equal(statusBody.activeModel, "claude-sonnet-5-5");
-    assert.equal(statusBody.providers.anthropic.model, "claude-sonnet-5-5");
-    assert.equal(statusBody.providers.openai.model, "gpt-6.2-sol");
-    assert.equal(statusBody.providers.gemini.model, "gemini-4-hydrogen");
+    assert.equal(statusBody.activeModel, "claude-sonnet-4-5-20250929");
+    assert.equal(statusBody.providers.anthropic.model, "claude-sonnet-4-5-20250929");
+    assert.equal(statusBody.providers.openai.model, "gpt-4o");
+    assert.equal(statusBody.providers.gemini.model, "gemini-2.5-flash");
 
-    // POST /api/llm/generate seamlessly calls Anthropic with migrated claude-sonnet-5-5
+    // POST /api/llm/generate seamlessly calls Anthropic with migrated claude-sonnet-4-5-20250929
     let capturedModel = "";
     const genRes = await handleGenerateLlm(
       new NextRequest("http://localhost:3000/api/llm/generate", {
@@ -186,7 +189,7 @@ test("Slice 1.2: legacy saved model IDs migrate cleanly to current 2026 recommen
       }
     );
     assert.equal(genRes.status, 200);
-    assert.equal(capturedModel, "claude-sonnet-5-5");
+    assert.equal(capturedModel, "claude-sonnet-4-5-20250929");
   });
 });
 
@@ -209,7 +212,7 @@ test("Slice 1.3: Anthropic prompt caching sends ephemeral cache_control and Open
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           provider: "anthropic",
-          model: "claude-sonnet-5-5",
+          model: "claude-sonnet-4-5-20250929",
           apiKey: anthropicKey,
         }),
       }),
@@ -221,7 +224,7 @@ test("Slice 1.3: Anthropic prompt caching sends ephemeral cache_control and Open
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           provider: "openai",
-          model: "gpt-6.2-sol",
+          model: "gpt-5",
           apiKey: openaiKey,
         }),
       }),
@@ -236,7 +239,7 @@ test("Slice 1.3: Anthropic prompt caching sends ephemeral cache_control and Open
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           provider: "anthropic",
-          model: "claude-sonnet-5-5",
+          model: "claude-sonnet-4-5-20250929",
           systemPrompt: "Strict ATS rubric prompt",
           cacheSystemPrompt: true,
           messages: [{ role: "user", content: "Tailor resume" }],
@@ -274,7 +277,7 @@ test("Slice 1.3: Anthropic prompt caching sends ephemeral cache_control and Open
     const antPayload = await antRes.json();
     assert.equal(antPayload.usage.cacheReadTokens, 80);
 
-    // 2. OpenAI gpt-6.2-sol sends max_completion_tokens and omits legacy max_tokens & temperature
+    // 2. OpenAI gpt-5 sends max_completion_tokens and omits legacy max_tokens & temperature
     let openaiBody: Record<string, unknown> = {};
     const oaiRes = await handleGenerateLlm(
       new NextRequest("http://localhost:3000/api/llm/generate", {
@@ -282,7 +285,7 @@ test("Slice 1.3: Anthropic prompt caching sends ephemeral cache_control and Open
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           provider: "openai",
-          model: "gpt-6.2-sol",
+          model: "gpt-5",
           messages: [{ role: "user", content: "Tailor resume" }],
         }),
       }),
@@ -343,7 +346,7 @@ test("Slice 1.4: GET /api/byok/models enforces auth, discovers live models with 
     assert.equal(fallbackUnconfigured.status, 200);
     const unconfBody = await fallbackUnconfigured.json();
     assert.equal(unconfBody.source, "fallback");
-    assert.equal(unconfBody.models[0].id, "claude-sonnet-5-5");
+    assert.equal(unconfBody.models[0].id, "claude-sonnet-4-5-20250929");
 
     // 4. Save Anthropic + Gemini keys
     await handleSaveByok(
@@ -352,7 +355,7 @@ test("Slice 1.4: GET /api/byok/models enforces auth, discovers live models with 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           provider: "anthropic",
-          model: "claude-sonnet-5-5",
+          model: "claude-sonnet-4-5-20250929",
           apiKey: anthropicKey,
         }),
       }),
@@ -364,7 +367,7 @@ test("Slice 1.4: GET /api/byok/models enforces auth, discovers live models with 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           provider: "gemini",
-          model: "gemini-4-hydrogen",
+          model: "gemini-2.5-flash",
           apiKey: geminiKey,
         }),
       }),
@@ -381,8 +384,8 @@ test("Slice 1.4: GET /api/byok/models enforces auth, discovers live models with 
         return new Response(
           JSON.stringify({
             data: [
-              { id: "claude-sonnet-5-5", display_name: "Claude Sonnet 5.5" },
-              { id: "claude-haiku-5-5", display_name: "Claude Haiku 5.5" },
+              { id: "claude-sonnet-4-5-20250929", display_name: "Claude Sonnet 4.5" },
+              { id: "claude-3-5-haiku-20241022", display_name: "Claude 3.5 Haiku" },
             ],
           }),
           { status: 200, headers: { "Content-Type": "application/json" } }
@@ -395,7 +398,7 @@ test("Slice 1.4: GET /api/byok/models enforces auth, discovers live models with 
           JSON.stringify({
             models: [
               {
-                name: "models/gemini-4-hydrogen",
+                name: "models/gemini-2.5-flash",
                 displayName: "Gemini 4 Hydrogen",
                 supportedGenerationMethods: ["generateContent"],
               },
@@ -423,7 +426,7 @@ test("Slice 1.4: GET /api/byok/models enforces auth, discovers live models with 
     assert.equal(liveBody1.source, "live");
     assert.equal(liveBody1.cached, false);
     assert.equal(anthropicFetchCount, 1);
-    assert.ok(liveBody1.models.some((m: { id: string }) => m.id === "claude-sonnet-5-5"));
+    assert.ok(liveBody1.models.some((m: { id: string }) => m.id === "claude-sonnet-4-5-20250929"));
 
     // Second request uses cache -> zero additional upstream fetches
     const liveRes2 = await handleGetByokModels(
@@ -453,7 +456,7 @@ test("Slice 1.4: GET /api/byok/models enforces auth, discovers live models with 
     assert.equal(gemRes.status, 200);
     const gemBody = await gemRes.json();
     assert.equal(gemBody.source, "live");
-    assert.ok(gemBody.models.some((m: { id: string }) => m.id === "gemini-4-hydrogen"));
+    assert.ok(gemBody.models.some((m: { id: string }) => m.id === "gemini-2.5-flash"));
     assert.equal(
       gemBody.models.some((m: { id: string }) => m.id === "text-embedding-004"),
       false
@@ -484,14 +487,14 @@ test("Slice 1.5: live-discovered chat model snapshots work end-to-end across BYO
   resetByokModelsCacheForTests();
 
   // Direct allowlist & migration contract
-  assert.equal(isAllowedModel("anthropic", "claude-sonnet-5-6-20261101"), true);
-  assert.equal(isAllowedModel("openai", "gpt-6.3-sol"), true);
+  assert.equal(isAllowedModel("anthropic", "claude-sonnet-4-6-20261101"), true);
+  assert.equal(isAllowedModel("openai", "gpt-5.3-chat"), true);
   assert.equal(isAllowedModel("gemini", "gemini-4.1-hydrogen"), true);
   assert.equal(
-    resolveCurrentModelId("anthropic", "claude-sonnet-5-6-20261101"),
-    "claude-sonnet-5-6-20261101"
+    resolveCurrentModelId("anthropic", "claude-sonnet-4-6-20261101"),
+    "claude-sonnet-4-6-20261101"
   );
-  assert.equal(resolveCurrentModelId("openai", "gpt-6.3-sol"), "gpt-6.3-sol");
+  assert.equal(resolveCurrentModelId("openai", "gpt-5.3-chat"), "gpt-5.3-chat");
   assert.equal(
     resolveCurrentModelId("gemini", "gemini-4.1-hydrogen"),
     "gemini-4.1-hydrogen"
@@ -501,10 +504,10 @@ test("Slice 1.5: live-discovered chat model snapshots work end-to-end across BYO
   assert.equal(isAllowedModel("openai", "whisper-1"), false);
   assert.equal(isAllowedModel("openai", "text-embedding-3-large"), false);
   assert.equal(isAllowedModel("openai", "gpt-6-audio-preview"), false);
-  assert.equal(isAllowedModel("openai", "claude-sonnet-5-5"), false);
-  assert.equal(isAllowedModel("anthropic", "gpt-6.2-sol"), false);
+  assert.equal(isAllowedModel("openai", "claude-sonnet-4-5-20250929"), false);
+  assert.equal(isAllowedModel("anthropic", "gpt-5"), false);
   assert.equal(isAllowedModel("gemini", "gemini-embedding-001"), false);
-  assert.equal(isAllowedModel("gemini", "gemini-4-tts"), false);
+  assert.equal(isAllowedModel("gemini", "gemini-2.5-tts"), false);
   assert.equal(isAllowedModel("anthropic", "../evil"), false);
   assert.equal(isAllowedModel("openai", "../evil"), false);
 
@@ -525,7 +528,7 @@ test("Slice 1.5: live-discovered chat model snapshots work end-to-end across BYO
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           provider: "anthropic",
-          model: "claude-sonnet-5-5",
+          model: "claude-sonnet-4-5-20250929",
           apiKey: "sk-ant-live-snap-1111",
         }),
       }),
@@ -542,8 +545,8 @@ test("Slice 1.5: live-discovered chat model snapshots work end-to-end across BYO
           new Response(
             JSON.stringify({
               data: [
-                { id: "claude-sonnet-5-6-20261101", display_name: "Claude Sonnet 5.6" },
-                { id: "gpt-6.3-sol", display_name: "Cross Provider Noise" },
+                { id: "claude-sonnet-4-6-20261101", display_name: "Claude Sonnet 4.6" },
+                { id: "gpt-5.3-chat", display_name: "Cross Provider Noise" },
                 { id: "../evil", display_name: "Bad Path" },
               ],
             }),
@@ -554,10 +557,10 @@ test("Slice 1.5: live-discovered chat model snapshots work end-to-end across BYO
     assert.equal(modelsRes.status, 200);
     const modelsBody = await modelsRes.json();
     assert.ok(
-      modelsBody.models.some((m: { id: string }) => m.id === "claude-sonnet-5-6-20261101")
+      modelsBody.models.some((m: { id: string }) => m.id === "claude-sonnet-4-6-20261101")
     );
     assert.equal(
-      modelsBody.models.some((m: { id: string }) => m.id === "gpt-6.3-sol"),
+      modelsBody.models.some((m: { id: string }) => m.id === "gpt-5.3-chat"),
       false
     );
     assert.equal(
@@ -587,7 +590,7 @@ test("Slice 1.5: live-discovered chat model snapshots work end-to-end across BYO
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           provider: "anthropic",
-          model: "claude-sonnet-5-6-20261101",
+          model: "claude-sonnet-4-6-20261101",
           apiKey: "sk-ant-live-snap-1111",
         }),
       }),
@@ -603,7 +606,7 @@ test("Slice 1.5: live-discovered chat model snapshots work end-to-end across BYO
       }
     );
     assert.equal(okTestRes.status, 200);
-    assert.equal(testedModel, "claude-sonnet-5-6-20261101");
+    assert.equal(testedModel, "claude-sonnet-4-6-20261101");
 
     // 4. PUT /api/byok saves live-discovered snapshot and GET /api/byok preserves it (does NOT reset to default)
     const saveLiveRes = await handleSaveByok(
@@ -612,14 +615,14 @@ test("Slice 1.5: live-discovered chat model snapshots work end-to-end across BYO
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           provider: "anthropic",
-          model: "claude-sonnet-5-6-20261101",
+          model: "claude-sonnet-4-6-20261101",
         }),
       }),
       { supabase }
     );
     assert.equal(saveLiveRes.status, 200);
     const saveLiveBody = await saveLiveRes.json();
-    assert.equal(saveLiveBody.activeModel, "claude-sonnet-5-6-20261101");
+    assert.equal(saveLiveBody.activeModel, "claude-sonnet-4-6-20261101");
 
     const getStatusRes = await handleGetByok(
       new NextRequest("http://localhost:3000/api/byok", { method: "GET" }),
@@ -627,7 +630,7 @@ test("Slice 1.5: live-discovered chat model snapshots work end-to-end across BYO
     );
     assert.equal(getStatusRes.status, 200);
     const getStatusBody = await getStatusRes.json();
-    assert.equal(getStatusBody.activeModel, "claude-sonnet-5-6-20261101");
+    assert.equal(getStatusBody.activeModel, "claude-sonnet-4-6-20261101");
 
     // 5. POST /api/tailoring/run succeeds with saved live-discovered snapshot and rejects cross-provider model with 400
     const badTailorRes = await handleRunTailoringHarness(
@@ -637,7 +640,7 @@ test("Slice 1.5: live-discovered chat model snapshots work end-to-end across BYO
         body: JSON.stringify({
           mode: "quick",
           provider: "anthropic",
-          model: "gpt-6.3-sol",
+          model: "gpt-5.3-chat",
           baseStructured: {
             contact: { fullName: "Ana Gomez", email: "ana@example.com" },
             summary: "Data analyst experienced in SQL.",
@@ -694,7 +697,7 @@ test("Slice 1.5: live-discovered chat model snapshots work end-to-end across BYO
       }
     );
     assert.equal(okTailorRes.status, 200);
-    assert.equal(harnessModel, "claude-sonnet-5-6-20261101");
+    assert.equal(harnessModel, "claude-sonnet-4-6-20261101");
 
     // 6. Career Interview turn works with live-discovered snapshot
     const createdSession = await createCareerInterviewSession(
@@ -728,8 +731,8 @@ test("Slice 1.5: live-discovered chat model snapshots work end-to-end across BYO
         },
       }
     );
-    assert.equal(interviewModel, "claude-sonnet-5-6-20261101");
-    assert.equal(turnResult.turnUsage.model, "claude-sonnet-5-6-20261101");
+    assert.equal(interviewModel, "claude-sonnet-4-6-20261101");
+    assert.equal(turnResult.turnUsage.model, "claude-sonnet-4-6-20261101");
 
     // 7. Extension draft-answer works with live-discovered snapshot and rejects disallowed model with 400
     const serviceClient = store.asServiceRole();
@@ -784,7 +787,7 @@ test("Slice 1.5: live-discovered chat model snapshots work end-to-end across BYO
       }
     );
     assert.equal(okDraftRes.status, 200);
-    assert.equal(draftModel, "claude-sonnet-5-6-20261101");
+    assert.equal(draftModel, "claude-sonnet-4-6-20261101");
   });
 
   resetByokModelsCacheForTests();

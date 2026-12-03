@@ -61,6 +61,8 @@ export async function invokeProviderCompletion(params: {
   signal: AbortSignal;
 }): Promise<ProviderCallResult> {
   switch (params.provider) {
+    case "openrouter":
+      return callOpenRouterRaw(params);
     case "anthropic":
       return callAnthropicRaw(params);
     case "openai":
@@ -358,9 +360,28 @@ async function callAnthropicRaw(params: ProviderCallParams): Promise<ProviderCal
   return { ok: true, status: 200, payload: responsePayload };
 }
 
-async function callOpenAIRaw(params: ProviderCallParams): Promise<ProviderCallResult> {
-  const { apiKey, model, messages, systemPrompt, temperature, maxTokens, fetchImpl, signal } =
-    params;
+async function callOpenAICompatibleRaw(
+  params: ProviderCallParams & {
+    provider: "openai" | "openrouter";
+    endpoint: string;
+    extraHeaders?: Record<string, string>;
+    errorLabel: string;
+  }
+): Promise<ProviderCallResult> {
+  const {
+    provider,
+    endpoint,
+    extraHeaders,
+    errorLabel,
+    apiKey,
+    model,
+    messages,
+    systemPrompt,
+    temperature,
+    maxTokens,
+    fetchImpl,
+    signal,
+  } = params;
 
   const formattedMessages: { role: string; content: string }[] = [];
   if (systemPrompt) {
@@ -374,7 +395,8 @@ async function callOpenAIRaw(params: ProviderCallParams): Promise<ProviderCallRe
     formattedMessages.push({ role: "user", content: "Hello" });
   }
 
-  const isReasoningModel = isOpenAiReasoningOrGpt5Model("openai", model);
+  const isReasoningModel =
+    provider === "openai" && isOpenAiReasoningOrGpt5Model("openai", model);
 
   const requestBody: Record<string, unknown> = {
     model,
@@ -388,11 +410,12 @@ async function callOpenAIRaw(params: ProviderCallParams): Promise<ProviderCallRe
     requestBody.temperature = temperature;
   }
 
-  const res = await fetchImpl("https://api.openai.com/v1/chat/completions", {
+  const res = await fetchImpl(endpoint, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${apiKey.trim()}`,
+      ...(extraHeaders ?? {}),
     },
     body: JSON.stringify(requestBody),
     signal,
@@ -402,7 +425,7 @@ async function callOpenAIRaw(params: ProviderCallParams): Promise<ProviderCallRe
 
   if (!res.ok) {
     const errObj = data.error as { message?: string } | undefined;
-    const errorMsg = errObj?.message || `OpenAI API error (${res.status})`;
+    const errorMsg = errObj?.message || `${errorLabel} API error (${res.status})`;
     return { ok: false, status: res.status, error: errorMsg };
   }
 
@@ -415,7 +438,7 @@ async function callOpenAIRaw(params: ProviderCallParams): Promise<ProviderCallRe
 
   const responsePayload: LLMCompletionResponse = {
     content: choices[0]?.message?.content || "",
-    provider: "openai",
+    provider,
     model,
     usage: {
       promptTokens: usage?.prompt_tokens,
@@ -425,6 +448,32 @@ async function callOpenAIRaw(params: ProviderCallParams): Promise<ProviderCallRe
   };
 
   return { ok: true, status: 200, payload: responsePayload };
+}
+
+async function callOpenAIRaw(params: ProviderCallParams): Promise<ProviderCallResult> {
+  return callOpenAICompatibleRaw({
+    ...params,
+    provider: "openai",
+    endpoint: "https://api.openai.com/v1/chat/completions",
+    errorLabel: "OpenAI",
+  });
+}
+
+async function callOpenRouterRaw(params: ProviderCallParams): Promise<ProviderCallResult> {
+  const referer =
+    process.env.NEXT_PUBLIC_SITE_URL ||
+    process.env.NEXT_PUBLIC_APP_URL ||
+    "https://flowfru.app";
+  return callOpenAICompatibleRaw({
+    ...params,
+    provider: "openrouter",
+    endpoint: "https://openrouter.ai/api/v1/chat/completions",
+    extraHeaders: {
+      "HTTP-Referer": referer,
+      "X-Title": "FlowFRU",
+    },
+    errorLabel: "OpenRouter",
+  });
 }
 
 async function callGeminiRaw(params: ProviderCallParams): Promise<ProviderCallResult> {

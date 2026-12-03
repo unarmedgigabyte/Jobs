@@ -65,6 +65,14 @@ function getServerByokStatusSnapshot(): ByokStatusCacheSnapshot {
   return INITIAL_SNAPSHOT;
 }
 
+export function resetByokStatusCache(): void {
+  inflightFetch = null;
+  emitSnapshot({
+    status: createEmptyByokStatus(),
+    isLoaded: false,
+  });
+}
+
 export function resetByokStatusCacheForTests(): void {
   inflightFetch = null;
   currentSnapshot = {
@@ -143,9 +151,6 @@ export async function refreshByokStatus(
       return next;
     })
     .catch((err) => {
-      if (!currentSnapshot.isLoaded) {
-        emitSnapshot({ status: currentSnapshot.status, isLoaded: true });
-      }
       throw err;
     })
     .finally(() => {
@@ -259,18 +264,32 @@ export async function testByokConnection(
 
 export async function fetchByokModels(
   provider: LLMProvider,
-  options: { refresh?: boolean } = {},
+  options: { refresh?: boolean; apiKey?: string } = {},
   fetchImpl: typeof fetch = fetch
 ): Promise<ByokModelsResponse> {
-  const params = new URLSearchParams({ provider });
-  if (options.refresh) {
-    params.set("refresh", "1");
-  }
+  const candidateKey = options.apiKey?.trim();
   try {
-    const res = await fetchImpl(`/api/byok/models?${params.toString()}`, {
-      method: "GET",
-      cache: "no-store",
-    });
+    const res = candidateKey
+      ? await fetchImpl("/api/byok/models", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          cache: "no-store",
+          body: JSON.stringify({
+            provider,
+            apiKey: candidateKey,
+            refresh: Boolean(options.refresh),
+          }),
+        })
+      : await (() => {
+          const params = new URLSearchParams({ provider });
+          if (options.refresh) {
+            params.set("refresh", "1");
+          }
+          return fetchImpl(`/api/byok/models?${params.toString()}`, {
+            method: "GET",
+            cache: "no-store",
+          });
+        })();
     if (!res.ok) {
       return {
         provider,
