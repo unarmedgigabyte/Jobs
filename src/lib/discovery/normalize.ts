@@ -9,7 +9,7 @@ import {
   normalizeSectorId,
 } from "@/lib/sectors";
 import { hasSkillToken, stripDiacritics } from "@/lib/skill-match";
-import { sanitizeJobDescription } from "@/lib/job-description";
+import { sanitizeJobDescription, sanitizeJobDescriptionHtml } from "@/lib/job-description";
 import { canonicalizeSourceUrl } from "./url";
 import { computeFreshnessVerdict, MS_PER_DAY } from "./freshness";
 import { detectWorkplaceType, isMexicoLocation, isMexicoOrLatamEligible } from "./location";
@@ -431,6 +431,7 @@ export function normalizeToDbJobPosting(
   const company = (job.company ?? "").trim() || "Unknown Company";
   const location = (job.location ?? "").trim() || "Mexico";
   const rawContent = job.content ?? "";
+  const safeHtmlDescription = sanitizeJobDescriptionHtml(rawContent);
   const cleanedDescription = sanitizeJobDescription(rawContent);
   const fullText = `${title} ${location} ${cleanedDescription}`;
   const workplaceType =
@@ -527,7 +528,7 @@ export function normalizeToDbJobPosting(
     itar_restricted: itarRestricted,
     required_skills: requiredSkills,
     experience_years: experienceYears,
-    raw_text: cleanedDescription || rawContent || title,
+    raw_text: safeHtmlDescription || cleanedDescription || rawContent || title,
     status: "active",
     posted_at: postedAt,
     first_seen_at: firstSeenAt,

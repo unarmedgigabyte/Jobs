@@ -222,15 +222,20 @@ const BILINGUAL_TITLE_SYNONYMS: Record<string, readonly string[]> = {
 };
 
 /** Spanish aliases mapped to canonical English skill / standard display labels. */
-const BILINGUAL_SKILL_ALIASES: Record<string, readonly string[]> = {
+export const BILINGUAL_SKILL_ALIASES: Record<string, readonly string[]> = {
   "Data Warehouse": ["almacen de datos", "bodega de datos"],
   "Data Modeling": ["modelado de datos"],
-  "Machine Learning": ["aprendizaje automatico"],
+  "Data Visualization": ["visualizacion de datos"],
+  "Machine Learning": ["aprendizaje automatico", "aprendizaje de maquina"],
   Statistics: ["estadistica", "estadistico"],
   "A/B Testing": ["pruebas a/b"],
+  ETL: ["extraccion transformacion y carga", "integracion de datos"],
   "REST API": ["api rest", "apis rest"],
   Microservices: ["microservicios"],
   "System Design": ["diseno de sistemas"],
+  "CI/CD": ["integracion continua", "despliegue continuo"],
+  "Unit Testing": ["pruebas unitarias"],
+  "Version Control": ["control de versiones"],
   "Data Governance": ["gobierno de datos", "gobernanza de datos"],
   Agile: ["metodologias agiles", "agil"],
 };
@@ -882,7 +887,7 @@ export function evaluateCandidateJobEligibility(
   };
 }
 
-function matcherHasSkillOrAlias(matcher: SkillTextMatcher, skill: string): boolean {
+export function matcherHasSkillOrAlias(matcher: SkillTextMatcher, skill: string): boolean {
   if (matcher.has(skill)) return true;
   const aliases = BILINGUAL_SKILL_ALIASES[skill];
   if (!aliases) return false;

@@ -4,7 +4,12 @@ import type {
   ResumeProfile,
 } from "@/lib/types";
 import { createSkillMatcher, type SkillTextMatcher } from "@/lib/skill-match";
-import { DOMAIN_STANDARDS, TECHNICAL_SKILLS_CATALOG } from "@/lib/scoring";
+import {
+  DOMAIN_STANDARDS,
+  TECHNICAL_SKILLS_CATALOG,
+  matcherHasSkillOrAlias,
+} from "@/lib/scoring";
+import { extractStructuredJobSections } from "@/lib/job-description";
 import {
   createCloudResumeProfile,
   updateCloudResumeProfile,
@@ -69,10 +74,93 @@ function addUniqueKeyword(target: string[], seenLower: Set<string>, raw: string)
   target.push(cleaned);
 }
 
+const DYNAMIC_TECH_STOPWORDS = new Set([
+  "and", "or", "the", "with", "in", "on", "for", "of", "to", "a", "an", "as",
+  "such", "including", "using", "via", "from", "years", "year", "experience",
+  "knowledge", "skills", "skill", "strong", "solid", "proven", "ability",
+  "team", "teams", "data", "software", "engineering", "analytics", "business",
+  "degree", "bachelor", "master", "english", "spanish", "fluency", "fluent",
+  "required", "preferred", "plus", "bonus", "tools", "technologies", "systems",
+  "y", "o", "en", "con", "de", "del", "la", "el", "los", "las", "para", "por",
+  "como", "anos", "años", "experiencia", "conocimientos", "habilidades",
+  "dominio", "herramientas", "tecnologias", "sistemas", "equipo", "ingles",
+  "espanol", "nivel", "avanzado", "intermedio", "licenciatura", "ingenieria",
+  "us", "mx", "cdmx", "usd", "mxn", "hr", "ceo", "cto", "vp", "pm", "am",
+  "pdf", "url", "faq", "eeo", "id", "cv", "phd", "bs", "ba", "ms", "ma", "mba",
+]);
+
+const REQUIREMENT_CUE_LIST_RE =
+  /(?:experience\s+(?:with|in|using)|knowledge\s+of|proficiency\s+in|proficient\s+in|familiarity\s+with|tools?\s+(?:such\s+as|like)|skills?\s+(?:in|with)|experiencia\s+(?:con|en)|dominio\s+de|conocimientos?\s+(?:en|de)|herramientas?\s+(?:como|tales\s+como))\s+([^.;\n]+)/gi;
+
+const CAMEL_OR_DOTTED_TECH_RE =
+  /\b(?:[A-Z][a-z]+[A-Z][A-Za-z0-9]*|[A-Za-z][A-Za-z0-9]*(?:\.[jJ][sS]|\.[pP][yY]|\+\+|#)|[A-Z]{2,8}\d?)\b/g;
+
+function cleanDynamicCandidate(raw: string): string | null {
+  const trimmed = raw
+    .replace(/^[\s•\-*]+/, "")
+    .replace(/[\s.,;:!?()[\]"']+$/g, "")
+    .replace(/^[\s.,;:!?()[\]"']+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!trimmed || trimmed.length < 2 || trimmed.length > 36) return null;
+  if (/^\d+$/.test(trimmed)) return null;
+  const words = trimmed.split(/\s+/);
+  if (words.length > 3) return null;
+  if (words.every((w) => DYNAMIC_TECH_STOPWORDS.has(w.toLowerCase()))) return null;
+  if (DYNAMIC_TECH_STOPWORDS.has(trimmed.toLowerCase())) return null;
+  return trimmed;
+}
+
+function extractDynamicRequirementKeywords(job: Partial<JobPosting>): string[] {
+  const sourceText = job.descriptionHtml || job.description || "";
+  if (!sourceText.trim()) return [];
+  const summary = extractStructuredJobSections(sourceText);
+  const targetBullets = summary.sections
+    .filter((s) => s.key === "requirements" || s.key === "niceToHave")
+    .flatMap((s) => s.bullets);
+
+  if (targetBullets.length === 0) return [];
+
+  const extracted: string[] = [];
+  const seen = new Set<string>();
+  const pushCandidate = (raw: string) => {
+    const clean = cleanDynamicCandidate(raw);
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    extracted.push(clean);
+  };
+
+  for (const bullet of targetBullets) {
+    REQUIREMENT_CUE_LIST_RE.lastIndex = 0;
+    let cueMatch: RegExpExecArray | null;
+    while ((cueMatch = REQUIREMENT_CUE_LIST_RE.exec(bullet)) !== null) {
+      const segment = cueMatch[1];
+      const parts = segment.split(/,|\/|\band\b|\bor\b|\by\b|\bo\b/i);
+      for (const part of parts) {
+        const cleaned = cleanDynamicCandidate(part);
+        // Only keep single-token or capitalized/tech-looking phrases from cue lists
+        if (cleaned && (/^[A-Z]/.test(cleaned) || /[+#.]/.test(cleaned))) {
+          pushCandidate(cleaned);
+        }
+      }
+    }
+
+    CAMEL_OR_DOTTED_TECH_RE.lastIndex = 0;
+    let tokenMatch: RegExpExecArray | null;
+    while ((tokenMatch = CAMEL_OR_DOTTED_TECH_RE.exec(bullet)) !== null) {
+      pushCandidate(tokenMatch[0]);
+    }
+  }
+
+  return extracted;
+}
+
 /**
  * Extracts canonical technical skills and domain keywords from a Job Posting
- * using token-boundary-safe matching (`hasSkillToken`) so punctuation skills
- * (C++, C#, .NET, Power BI, SQL, R) work cleanly without false substring matches.
+ * using token-boundary-safe matching (`hasSkillToken`), bilingual EN/ES aliases,
+ * and dynamic requirement-section tech/tool phrase extraction.
  */
 export function extractKeywordsFromJob(job: Partial<JobPosting>): string[] {
   const result: string[] = [];
@@ -98,10 +186,14 @@ export function extractKeywordsFromJob(job: Partial<JobPosting>): string[] {
   if (jobText.trim()) {
     const jobMatcher = createSkillMatcher(jobText);
     for (const skill of KEYWORD_CATALOG) {
-      if (jobMatcher.has(skill)) {
+      if (matcherHasSkillOrAlias(jobMatcher, skill)) {
         addUniqueKeyword(result, seenLower, skill);
       }
     }
+  }
+
+  for (const dynamicKw of extractDynamicRequirementKeywords(job)) {
+    addUniqueKeyword(result, seenLower, dynamicKw);
   }
 
   return result;
@@ -117,10 +209,10 @@ function resumeHasKeyword(
   if (parsedSkillsSet.has(lower)) {
     return true;
   }
-  if (parsedSkillsMatcher.has(keyword)) {
+  if (matcherHasSkillOrAlias(parsedSkillsMatcher, keyword)) {
     return true;
   }
-  return resumeMatcher.has(keyword);
+  return matcherHasSkillOrAlias(resumeMatcher, keyword);
 }
 
 /**

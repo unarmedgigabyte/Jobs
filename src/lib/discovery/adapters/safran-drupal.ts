@@ -1,5 +1,6 @@
+import { sanitizeJobDescription } from "@/lib/job-description";
 import type { AtsAdapter, CompanyEntry, FetchResult, JobAdapter, JobFilter, RawJob } from "../types";
-import { atsFetch } from "./ats-http";
+import { ATS_MAX_CONCURRENCY, atsFetch, mapWithConcurrency } from "./ats-http";
 
 // Safran's careers site (safran-group.com/jobs) is NOT on Greenhouse,
 // Lever, or Workday — it's a custom career board built on Drupal 10
@@ -93,7 +94,31 @@ export class SafranDrupalJobAdapter implements JobAdapter {
       }
     }
 
-    return { status: "ok", jobs };
+    const maybeJobs = await mapWithConcurrency(
+      jobs,
+      ATS_MAX_CONCURRENCY,
+      async (job): Promise<RawJob | null> => {
+        try {
+          const detailRes = await atsFetch(filter?.fetchImpl, job.url, {
+            headers: { "user-agent": "flowfru-discovery/0.1" },
+          });
+          if (!detailRes.ok) return null;
+          const detailHtml = await detailRes.text();
+          const containerMatch =
+            detailHtml.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i) ??
+            detailHtml.match(/<article\b[^>]*>([\s\S]*?)<\/article>/i) ??
+            detailHtml.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);
+          const contentHtml = (containerMatch?.[1] ?? detailHtml).trim();
+          const plainText = sanitizeJobDescription(contentHtml);
+          if (plainText.length < 20) return null;
+          return { ...job, content: contentHtml };
+        } catch {
+          return null;
+        }
+      }
+    );
+
+    return { status: "ok", jobs: maybeJobs.filter((j): j is RawJob => j !== null) };
   }
 }
 

@@ -115,10 +115,10 @@ export class WorkdayJobAdapter implements JobAdapter {
     const targetList = filter?.limit ? matched.slice(0, filter.limit) : matched;
     const now = filter?.now ?? new Date();
 
-    const jobs: RawJob[] = await mapWithConcurrency(
+    const maybeJobs = await mapWithConcurrency(
       targetList,
       ATS_MAX_CONCURRENCY,
-      async (posting) => {
+      async (posting): Promise<RawJob | null> => {
         let description: string | null = null;
         let detailStartDate: string | null = null;
         let detailPostedOn: string | null = null;
@@ -126,14 +126,19 @@ export class WorkdayJobAdapter implements JobAdapter {
           const detailRes = await atsFetch(filter?.fetchImpl, `${base}/job${posting.externalPath}`, {
             headers: { "user-agent": "flowfru-discovery/0.1" },
           });
-          if (detailRes.ok) {
-            const detail = (await detailRes.json()) as WdJobDetail;
-            description = detail.jobPostingInfo?.jobDescription ?? null;
-            detailStartDate = detail.jobPostingInfo?.startDate ?? null;
-            detailPostedOn = detail.jobPostingInfo?.postedOn ?? null;
+          if (!detailRes.ok) {
+            return null;
           }
+          const detail = (await detailRes.json()) as WdJobDetail;
+          description = detail.jobPostingInfo?.jobDescription ?? null;
+          detailStartDate = detail.jobPostingInfo?.startDate ?? null;
+          detailPostedOn = detail.jobPostingInfo?.postedOn ?? null;
         } catch {
-          // ignore single posting detail failure (including timeouts)
+          return null;
+        }
+
+        if (!description || !description.trim()) {
+          return null;
         }
 
         // Prefer Workday's exact ISO startDate from the detail payload when present;
@@ -157,6 +162,7 @@ export class WorkdayJobAdapter implements JobAdapter {
       }
     );
 
+    const jobs = maybeJobs.filter((j): j is RawJob => j !== null);
     return { status: "ok", jobs };
   }
 }

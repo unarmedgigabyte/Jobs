@@ -423,8 +423,10 @@ test("Safran and SuccessFactors adapters use atsFetch with timeout signal and in
     fetchImpl: safranRec.fetchImpl,
   });
   assert.equal(safranRes.status, "ok");
-  assert.equal(safranRec.calls.length, 1);
-  assert.ok(safranRec.calls[0].init?.signal instanceof AbortSignal);
+  assert.equal(safranRec.calls.length, 2);
+  for (const call of safranRec.calls) {
+    assert.ok(call.init?.signal instanceof AbortSignal);
+  }
 
   const sfRec = recordingFetch(() =>
     jsonResponse({
