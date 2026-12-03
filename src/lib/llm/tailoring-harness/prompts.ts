@@ -100,6 +100,12 @@ function buildSchemaHint(allowedSections: readonly TailorableSectionKey[]): stri
   return `{\n${lines.join(",\n")}\n}`;
 }
 
+export const ONE_PAGE_PROMPT_BUDGET_BLOCK = `ONE-PAGE BUDGET (STRICT — TARGET SINGLE PAGE):
+- Keep the entire tailored resume concise enough to fit cleanly on a single US Letter page (~420 total words max).
+- Summary: at most 2 crisp sentences (<= 45 words).
+- Experience & Project bullets: <= 22 words per bullet; prioritize the highest-impact 3–4 bullets for recent roles and 2–3 for older roles.
+- Never sacrifice locked biographical fields, grounded metrics, or candidate-verified keywords.`;
+
 export function buildGapPlanPrompt(params: {
   baseStructured: StructuredResumeContent;
   job: Partial<JobPosting>;
@@ -107,8 +113,10 @@ export function buildGapPlanPrompt(params: {
   selectedSections: readonly TailorableSectionKey[];
   verifiedMemories: readonly CareerMemoryRecord[];
   weakBulletPaths: readonly string[];
+  onePageTarget?: boolean;
 }): string {
   const safeJd = sanitizePromptInput(params.job.description ?? "").slice(0, 3500);
+  const onePageEnabled = params.onePageTarget !== false;
   return `Analyze the gaps between this candidate's Base Resume and the Target Job Posting, and map Verified Career Memory evidence to specific editable sections/bullets.
 
 TARGET JOB:
@@ -119,6 +127,7 @@ TARGET JOB:
 EDITABLE SECTIONS: ${params.selectedSections.join(", ")}
 CANDIDATE-VERIFIED KEYWORDS (TICKED): ${params.selectedKeywords.length > 0 ? params.selectedKeywords.join(", ") : "NONE"}
 WEAK / UNQUANTIFIED BULLET PATHS DETECTED: ${params.weakBulletPaths.length > 0 ? params.weakBulletPaths.join(", ") : "none"}
+${onePageEnabled ? `\n${ONE_PAGE_PROMPT_BUDGET_BLOCK}\n` : ""}
 
 VERIFIED CAREER MEMORY:
 ${formatVerifiedMemoriesBlock(params.verifiedMemories)}
@@ -151,6 +160,7 @@ export function buildHarnessRewritePrompt(params: {
   additionalNotes?: string;
   tweakInstruction?: string;
   tweakHistory?: readonly TailoringChatMessage[];
+  onePageTarget?: boolean;
 }): string {
   const frozenSections = TAILORABLE_SECTIONS.filter(
     (s) => !params.selectedSections.includes(s)
@@ -173,12 +183,15 @@ export function buildHarnessRewritePrompt(params: {
       ? "MODE: Deep Tailor — Restructure weak bullets into high-impact Challenge-Action-Result (XYZ/CAR) bullets grounded in Verified Career Memory IDs (cite used IDs in `citedMemoryIds`). Keep every locked field 100% verbatim."
       : "MODE: Quick Rewrite — Single-pass grounded rewrite optimizing editable sections cleanly using Base Resume + Verified Career Memory + Ticked Keywords. Keep every locked field 100% verbatim.";
 
+  const onePageEnabled = params.onePageTarget !== false;
+
   return `${depthInstruction}
 
 SECTION LOCKS:
 - EDITABLE SECTIONS: ${params.selectedSections.join(", ")}
 - FROZEN / IMMUTABLE: ${[...frozenSections, "contact", "education", "certifications", "languages"].join(", ")}
 - LOCKED IDENTITY FIELDS (MUST STAY VERBATIM): experience[].title, experience[].company, experience[].location, experience[].startDate, experience[].endDate, experience[].current, projects[].name, projects[].role, projects[].startDate, projects[].endDate, projects[].url.
+${onePageEnabled ? `\n${ONE_PAGE_PROMPT_BUDGET_BLOCK}\n` : ""}
 
 TARGET JOB POSTING:
 - Title: ${sanitizePromptInput(params.job.title ?? "Target Role")}
@@ -220,7 +233,10 @@ export function buildCriticSelfRepairPrompt(params: {
   targets: readonly RepairTarget[];
   selectedKeywords: readonly string[];
   verifiedMemories: readonly CareerMemoryRecord[];
+  onePageTarget?: boolean;
 }): string {
+  const onePageEnabled = params.onePageTarget !== false;
+  const maxBulletWords = onePageEnabled ? 22 : 35;
   const targetLines = params.targets
     .map(
       (t) =>
@@ -236,7 +252,7 @@ HARD RULES:
 2. NEVER invent numbers, percentages, dollar amounts, or metrics. Only numbers present in ORIGINAL or Verified Career Memory below are allowed.
 3. NEVER introduce unchecked skills. Allowed added keywords: ${params.selectedKeywords.length > 0 ? params.selectedKeywords.join(", ") : "NONE"}.
 4. Fix every weak opener ("Responsible for", "Helped with"), em-dash ("—", "--"), or AI cliché.
-5. Keep bullets <= 35 words, active voice, no first-person pronouns.
+5. Keep bullets <= ${maxBulletWords} words, active voice, no first-person pronouns.${onePageEnabled ? " Keep edits concise to respect the strict one-page resume budget." : ""}
 
 VERIFIED CAREER MEMORY:
 ${formatVerifiedMemoriesBlock(params.verifiedMemories)}

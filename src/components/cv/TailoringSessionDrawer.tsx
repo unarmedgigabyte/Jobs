@@ -382,6 +382,7 @@ export function TailoringSessionDrawer({
 
   const [stage, setStage] = useState<"configure" | "generated">("configure");
   const [tailoringDepth, setTailoringDepth] = useState<TailoringDepth>("quick");
+  const [onePageTarget, setOnePageTarget] = useState(true);
   const [selectedBaseProfileId, setSelectedBaseProfileId] = useState<string>("");
   const [selectedKeywords, setSelectedKeywords] = useState<string[]>([]);
   const [selectedSections, setSelectedSections] = useState<TailorableSectionKey[]>([
@@ -530,6 +531,7 @@ export function TailoringSessionDrawer({
     setSessionResetKey(`${job.id}_${Date.now()}`);
     setStage("configure");
     setTailoringDepth("quick");
+    setOnePageTarget(true);
     setSelectedBaseProfileId(defaultProfileId);
     setSelectedKeywords([]);
     setSelectedSections([...TAILORABLE_SECTIONS]);
@@ -740,6 +742,7 @@ export function TailoringSessionDrawer({
         selectedSections,
         additionalNotes: focusNotesRef.current.trim() || undefined,
         scoringOptions,
+        onePageTarget,
       });
 
       const plan = planUseTailoredCv({ profiles, baseProfile, job });
@@ -827,6 +830,7 @@ export function TailoringSessionDrawer({
           tweakHistory: chatMessages,
           tweakInstruction: instruction,
           scoringOptions,
+          onePageTarget,
         });
 
         setHarnessUsage((prev) =>
@@ -926,6 +930,7 @@ export function TailoringSessionDrawer({
         content: tailoredMarkdown,
         structuredContent: tailoredStructured,
         parsedSkills: tailoredStructured.skills,
+        styleProfile: baseProfile.styleProfile ?? undefined,
       },
       {
         candidateName:
@@ -936,6 +941,7 @@ export function TailoringSessionDrawer({
         jobTitle: job.title || baseProfile.targetRole,
         templateFormat: job.company ? "name-company-role" : "name-role",
         candidateLanguages,
+        onePageTarget,
       }
     );
     doc.save(fileName);
@@ -1325,6 +1331,33 @@ export function TailoringSessionDrawer({
                             Gap plan + XYZ/CAR bullet restructuring citing verified Career Memory +
                             max 1 automatic critic self-repair turn.
                           </p>
+                        </button>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-3 rounded-xl border border-line/80 bg-surface-raised/35 px-3.5 py-2.5">
+                        <div>
+                          <span className="text-xs font-semibold text-ink">
+                            Make 1 Page
+                          </span>
+                          <p className="text-[11px] text-slate">
+                            Keep tailored bullets concise and fit the exported PDF onto a single page.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={onePageTarget}
+                          aria-label="Make 1 Page"
+                          onClick={() => setOnePageTarget((prev) => !prev)}
+                          className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+                            onePageTarget ? "bg-sky-deep" : "bg-slate/30"
+                          }`}
+                        >
+                          <span
+                            className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                              onePageTarget ? "translate-x-4.5" : "translate-x-1"
+                            }`}
+                          />
                         </button>
                       </div>
                     </section>
@@ -1942,6 +1975,26 @@ export function TailoringSessionDrawer({
 
                         {/* Primary Actions */}
                         <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={onePageTarget}
+                            aria-label="Make 1 Page"
+                            onClick={() => setOnePageTarget((prev) => !prev)}
+                            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                              onePageTarget
+                                ? "border-sky-deep/40 bg-sky-soft/50 text-sky-deep"
+                                : "border-line bg-white text-slate hover:text-ink"
+                            }`}
+                          >
+                            <span
+                              className={`h-2 w-2 rounded-full ${
+                                onePageTarget ? "bg-sky-deep" : "bg-slate/40"
+                              }`}
+                            />
+                            Make 1 Page
+                          </button>
+
                           <button
                             type="button"
                             onClick={handleDownloadPdf}

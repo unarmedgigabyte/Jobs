@@ -115,6 +115,15 @@ export interface TailoringHarnessRequest {
   model?: string;
   maxTurnsOverride?: number;
   language?: string;
+  onePageTarget?: boolean;
+}
+
+export interface OnePageBudgetReport {
+  enabled: boolean;
+  totalWords: number;
+  maxWords: number;
+  withinBudget: boolean;
+  overBudgetPaths: string[];
 }
 
 export interface TailoringHarnessResult {
@@ -132,6 +141,7 @@ export interface TailoringHarnessResult {
     lockedFieldViolations: string[];
     bulletWarnings: BulletVerificationWarning[];
     removedAiPhrases: string[];
+    onePageBudget?: OnePageBudgetReport;
   };
   usage: TailoringHarnessUsage;
 }
