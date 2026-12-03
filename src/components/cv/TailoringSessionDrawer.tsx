@@ -264,7 +264,7 @@ const TweakChatComposer = memo(function TweakChatComposer({
               onClick={onOpenLlmModal}
               className="shrink-0 font-semibold underline"
             >
-              Connect to your LLM
+              Connect AI
             </button>
           )}
         </div>
@@ -355,12 +355,14 @@ const DocumentEditorPane = memo(function DocumentEditorPane({
   );
 });
 
+const EMPTY_CAREER_MEMORIES: CareerMemoryRecord[] = [];
+
 export function TailoringSessionDrawer({
   isOpen,
   job,
   profiles,
   activeProfile,
-  careerMemories = [],
+  careerMemories = EMPTY_CAREER_MEMORIES,
   candidate = null,
   candidateLanguages,
   onClose,
@@ -1494,15 +1496,15 @@ export function TailoringSessionDrawer({
                       onValueChange={handleFocusNoteChange}
                     />
 
-                    {/* Inline Missing BYOK CTA */}
+                    {/* Inline Missing AI Connection CTA */}
                     {isByokLoaded && !isByokConfigured && (
                       <div className="flex flex-col gap-3 rounded-2xl border border-sky-deep/25 bg-sky-soft/35 p-4 sm:flex-row sm:items-center sm:justify-between">
                         <div className="min-w-0">
                           <p className="text-xs font-bold text-ink">
-                            Connect to your LLM to start AI tailoring
+                            Connect AI to start AI tailoring
                           </p>
                           <p className="mt-0.5 text-xs text-slate">
-                            Add an encrypted Claude, OpenAI, or Google Gemini BYOK Key once —
+                            Connect OpenRouter (free models available) or an AI provider key once —
                             verified live and stored encrypted in Supabase.
                           </p>
                         </div>
@@ -1511,7 +1513,7 @@ export function TailoringSessionDrawer({
                           onClick={openLlmModal}
                           className="shrink-0 rounded-full bg-sky-deep px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-sky"
                         >
-                          Connect to your LLM
+                          Connect AI
                         </button>
                       </div>
                     )}
@@ -1540,7 +1542,7 @@ export function TailoringSessionDrawer({
                             onClick={openLlmModal}
                             className="shrink-0 font-semibold underline hover:text-rose-950"
                           >
-                            Connect to your LLM
+                            Connect AI
                           </button>
                         )}
                       </div>
@@ -1581,7 +1583,11 @@ export function TailoringSessionDrawer({
 
                     <button
                       type="button"
-                      disabled={isGenerating || selectedSections.length === 0}
+                      disabled={
+                        isGenerating ||
+                        selectedSections.length === 0 ||
+                        !isByokConfigured
+                      }
                       onClick={() => void handleGenerateResume()}
                       className="inline-flex items-center justify-center gap-2 rounded-full bg-sky-deep px-6 py-2.5 text-sm font-semibold text-white shadow-sm shadow-sky-deep/20 transition-all hover:bg-sky disabled:cursor-not-allowed disabled:opacity-50"
                     >
@@ -1872,9 +1878,15 @@ export function TailoringSessionDrawer({
                       {/* Isolated Composer (typing never re-renders drawer or preview) */}
                       <TweakChatComposer
                         resetKey={sessionResetKey}
-                        disabled={isTweaking}
-                        errorMessage={errorMessage}
-                        showByokCtaInError={showByokCtaInError}
+                        disabled={isTweaking || !isByokConfigured}
+                        errorMessage={
+                          isByokLoaded && !isByokConfigured
+                            ? "Connect AI to continue AI Tweak Chat."
+                            : errorMessage
+                        }
+                        showByokCtaInError={
+                          showByokCtaInError || (isByokLoaded && !isByokConfigured)
+                        }
                         onOpenLlmModal={openLlmModal}
                         onSend={(instruction) => void handleSendTweak(instruction)}
                       />

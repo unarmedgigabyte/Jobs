@@ -467,12 +467,50 @@ export async function getCareerInterviewSession(
   return { session, draftMemories };
 }
 
+async function requireCareerInterviewByok(
+  supabase: CareerInterviewSupabaseClient,
+  userId: string,
+  requestedProvider?: unknown,
+  requestedModel?: unknown
+) {
+  try {
+    return await resolveAuthorizedByokProvider({
+      supabase: supabase as unknown as ByokSupabaseClient,
+      userId,
+      requestedProvider,
+      requestedModel,
+      missingAccountMessage:
+        "No AI Connection configured on your account. Connect OpenRouter or an API key to run a Career Interview.",
+      missingProviderMessage: (p) =>
+        `No AI Connection configured for ${p}. Connect ${p} first.`,
+    });
+  } catch (error) {
+    if (error instanceof ByokValidationError) {
+      throw new CareerInterviewValidationError(error.message);
+    }
+    if (error instanceof ByokNotConfiguredError) {
+      throw new CareerInterviewByokError(error.message);
+    }
+    if (
+      error instanceof EncryptionConfigError ||
+      error instanceof ByokPersistenceError
+    ) {
+      throw new CareerInterviewPersistenceError(error.message, { cause: error });
+    }
+    throw new CareerInterviewPersistenceError(
+      "Unable to load encrypted AI Connection credentials.",
+      { cause: error }
+    );
+  }
+}
+
 export async function createCareerInterviewSession(
   input: CreateCareerInterviewSessionInput,
   deps: CareerInterviewDeps = {}
 ): Promise<CareerInterviewSessionDetail> {
   const supabase = await resolveCareerInterviewSupabase(deps);
   const user = await requireCareerInterviewUser(supabase);
+  await requireCareerInterviewByok(supabase, user.id);
 
   const jobPostingId = readOptionalShortString(
     input.jobPostingId,
@@ -799,37 +837,13 @@ export async function executeCareerInterviewTurn(
     );
   }
 
-  // Validate optional provider/model overrides & decrypt server-side BYOK Key (ADR-0003)
-  let resolvedByok;
-  try {
-    resolvedByok = await resolveAuthorizedByokProvider({
-      supabase: supabase as unknown as ByokSupabaseClient,
-      userId: user.id,
-      requestedProvider: input.provider,
-      requestedModel: input.model,
-      missingAccountMessage:
-        "No BYOK Key configured on your account. Connect your Anthropic, OpenAI, or Google Gemini API key to run a Career Interview.",
-      missingProviderMessage: (p) =>
-        `No BYOK Key configured for ${p}. Save an encrypted ${p} API key first.`,
-    });
-  } catch (error) {
-    if (error instanceof ByokValidationError) {
-      throw new CareerInterviewValidationError(error.message);
-    }
-    if (error instanceof ByokNotConfiguredError) {
-      throw new CareerInterviewByokError(error.message);
-    }
-    if (
-      error instanceof EncryptionConfigError ||
-      error instanceof ByokPersistenceError
-    ) {
-      throw new CareerInterviewPersistenceError(error.message, { cause: error });
-    }
-    throw new CareerInterviewPersistenceError(
-      "Unable to load encrypted BYOK credentials.",
-      { cause: error }
-    );
-  }
+  // Validate optional provider/model overrides & decrypt server-side AI Connection credentials (ADR-0003)
+  const resolvedByok = await requireCareerInterviewByok(
+    supabase,
+    user.id,
+    input.provider,
+    input.model
+  );
 
   const { provider, model, apiKey } = resolvedByok;
 
