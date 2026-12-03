@@ -7,7 +7,7 @@ Job discovery, resume matching, and AI-assisted resume tailoring workspace focus
 ### Jobs & Discovery
 
 **Job Posting**:
-A single open role available for discovery, scoring, and resume tailoring, whether collected automatically from an external source or added as a **Manual Job Entry**.
+A single open role available for discovery, scoring, and resume tailoring, whether collected automatically from an external source or captured as an **External Job**.
 _Avoid_: Listing, opening, vacancy, job card
 
 **Sector**:
@@ -34,9 +34,9 @@ _Avoid_: Scraper, spider, board fetcher
 A curated list of specific target employers polled directly via **ATS Adapters**, independent of broad job feeds.
 _Avoid_: Company registry, board list
 
-**Manual Job Entry**:
-A **Job Posting** added directly by a candidate via link auto-extraction (official **ATS** APIs or public job metadata) or pasted role details so it can be scored and tailored alongside automatically ingested roles.
-_Avoid_: Community listing, scraped URL, job submission
+**External Job**:
+A private **Job Posting** captured directly by a candidate via a public link auto-extractor or the **Browser Extension**'s one-click page scanner (with no manual form entry), visible in both their **External** tab and their general job feed.
+_Avoid_: Manual Job Entry, community listing, scraped URL, job submission
 
 **ITAR Restriction**:
 A flag on a **Job Posting** indicating the role requires specific nationality, export-control eligibility, or security clearance.
@@ -106,9 +106,9 @@ _Avoid_: Prompt wrapper, AI pipeline, rewrite script
 The list of recommended skills and terms extracted from a **Job Posting** that are missing from the candidate's **Resume Profile**; the candidate ticks only the keywords they genuinely possess before AI rewriting runs.
 _Avoid_: Missing keywords, skill tags
 
-**BYOK Key**:
-A user-supplied AI provider API key stored encrypted on the candidate's account to power **Tailoring Sessions** directly under their own provider billing.
-_Avoid_: LLM settings, free tier key, provider token
+**AI Connection**:
+A candidate's server-encrypted AI provider credential—connected primarily via one-click OpenRouter OAuth (unlocking free and paid multi-provider models) or optionally via a free Google AI Studio key or direct Anthropic/OpenAI key—used to power **Tailoring Sessions**, **Career Interviews**, and **Application Autofill** open-ended drafts.
+_Avoid_: BYOK Key, LLM settings, billing key, raw token
 
 **ATS Vector PDF**:
 A clean, selectable-text PDF generated directly from a tailored **Resume Profile** with a customizable filename, formatted for reliable parsing by employer **ATS** software.
