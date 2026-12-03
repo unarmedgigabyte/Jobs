@@ -174,6 +174,9 @@ export interface Database {
           parsed_skills: string[];
           is_active: boolean;
           is_master: boolean;
+          original_file_path: string | null;
+          style_profile: Json | null;
+          has_user_edits: boolean;
           created_at: string;
           updated_at: string;
         };
@@ -187,6 +190,9 @@ export interface Database {
           parsed_skills?: string[];
           is_active?: boolean;
           is_master?: boolean;
+          original_file_path?: string | null;
+          style_profile?: Json | null;
+          has_user_edits?: boolean;
           created_at?: string;
           updated_at?: string;
         };
@@ -200,6 +206,9 @@ export interface Database {
           parsed_skills?: string[];
           is_active?: boolean;
           is_master?: boolean;
+          original_file_path?: string | null;
+          style_profile?: Json | null;
+          has_user_edits?: boolean;
           created_at?: string;
           updated_at?: string;
         };

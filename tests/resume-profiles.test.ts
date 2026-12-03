@@ -708,6 +708,9 @@ test("structuredContent persists on create/update, auto-renders content, and upg
     parsed_skills: ["SQL"],
     is_active: false,
     is_master: false,
+    original_file_path: null,
+    style_profile: null,
+    has_user_edits: false,
     created_at: "2026-01-01T00:00:00.000Z",
     updated_at: "2026-01-01T00:00:00.000Z",
   });

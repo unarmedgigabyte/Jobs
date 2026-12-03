@@ -208,7 +208,10 @@ export interface CvPdfExportArtifact {
 }
 
 export function buildCvPdfExport(
-  profile: Pick<ResumeProfile, "name" | "targetRole" | "content" | "structuredContent" | "parsedSkills">,
+  profile: Pick<
+    ResumeProfile,
+    "name" | "targetRole" | "content" | "structuredContent" | "parsedSkills" | "styleProfile"
+  >,
   options: PdfExportOptions = {}
 ): CvPdfExportArtifact {
   const resolvedStructured = resolveStructuredResumeContent({
@@ -244,6 +247,7 @@ export function buildCvPdfExport(
     hasStructuredFields ? resolvedStructured : profile.content,
     {
       ...options,
+      styleProfile: options.styleProfile ?? profile.styleProfile ?? undefined,
       candidateName,
       jobTitle,
       templateFormat,

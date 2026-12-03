@@ -1,4 +1,5 @@
 import type { StructuredResumeContent } from "./structured-resume";
+import type { PdfStyleProfile } from "./pdf/style-dna";
 
 export type MultidimensionalScoreBreakdown = {
   overall: number; // 0-100 composite percentage
@@ -124,6 +125,9 @@ export type ResumeProfile = {
   parsedSkills?: string[];
   isActive?: boolean;
   isMaster?: boolean;
+  originalFilePath?: string | null;
+  styleProfile?: PdfStyleProfile | null;
+  hasUserEdits?: boolean;
   createdAt?: string;
 };
 
@@ -136,6 +140,9 @@ export type CloudResumeProfile = {
   parsedSkills: string[];
   isActive: boolean;
   isMaster: boolean;
+  originalFilePath?: string | null;
+  styleProfile?: PdfStyleProfile | null;
+  hasUserEdits?: boolean;
   createdAt: string;
   updatedAt: string;
 };
