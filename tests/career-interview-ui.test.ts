@@ -1,9 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import React from "react";
+import React, { act } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+// @ts-expect-error @types/react-dom is not installed in devDependencies
+import { createRoot } from "react-dom/client";
 import { CareerInterviewModal } from "../src/components/memory/CareerInterviewModal";
 import { CareerMemoryWorkspace } from "../src/components/memory/CareerMemoryWorkspace";
+import { TailoringSessionDrawer } from "../src/components/cv/TailoringSessionDrawer";
+import {
+  BYOK_STATUS_CHANGED_EVENT,
+  resetByokStatusCacheForTests,
+} from "../src/lib/llm/byok-client";
+import { createEmptyByokStatus } from "../src/lib/llm/types";
 import type { CareerMemoryRecord } from "../src/lib/career-memory-types";
 import type { CareerInterviewSessionRecord } from "../src/lib/career-interview-types";
 import { readFileSync } from "node:fs";
@@ -11,6 +19,188 @@ import path from "node:path";
 
 // tsx compiles Next.js "jsx": "preserve" files with classic React.createElement
 (globalThis as { React?: typeof React }).React = React;
+
+function installMinimalDom() {
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevHTMLElement = globalThis.HTMLElement;
+  const prevActEnv = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean })
+    .IS_REACT_ACT_ENVIRONMENT;
+
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT =
+    true;
+
+  class FakeNode {
+    nodeType: number;
+    nodeName: string;
+    tagName: string;
+    namespaceURI = "http://www.w3.org/1999/xhtml";
+    childNodes: FakeNode[] = [];
+    parentNode: FakeNode | null = null;
+    ownerDocument: FakeDocument | null = null;
+    textContentValue = "";
+    style: Record<string, string> = {};
+    attributes = new Map<string, string>();
+    disabled = false;
+    value = "";
+    checked = false;
+    type = "";
+    htmlFor = "";
+    className = "";
+    id = "";
+
+    constructor(nodeType: number, nodeName: string) {
+      this.nodeType = nodeType;
+      this.nodeName = nodeName;
+      this.tagName = nodeName;
+    }
+
+    get textContent(): string {
+      if (this.nodeType === 3) return this.textContentValue;
+      if (this.childNodes.length === 0) return this.textContentValue;
+      return this.childNodes.map((c) => c.textContent).join("");
+    }
+    set textContent(v: string) {
+      this.textContentValue = String(v ?? "");
+      if (this.nodeType === 1) {
+        this.childNodes = [];
+      }
+    }
+    get nodeValue(): string {
+      return this.textContentValue;
+    }
+    set nodeValue(v: string) {
+      this.textContentValue = String(v ?? "");
+    }
+
+    appendChild(child: FakeNode): FakeNode {
+      if (child.parentNode) {
+        child.parentNode.removeChild(child);
+      }
+      child.parentNode = this;
+      this.childNodes.push(child);
+      return child;
+    }
+
+    insertBefore(child: FakeNode, ref: FakeNode | null): FakeNode {
+      if (!ref) return this.appendChild(child);
+      if (child.parentNode) {
+        child.parentNode.removeChild(child);
+      }
+      const idx = this.childNodes.indexOf(ref);
+      child.parentNode = this;
+      if (idx === -1) {
+        this.childNodes.push(child);
+      } else {
+        this.childNodes.splice(idx, 0, child);
+      }
+      return child;
+    }
+
+    removeChild(child: FakeNode): FakeNode {
+      const idx = this.childNodes.indexOf(child);
+      if (idx !== -1) {
+        this.childNodes.splice(idx, 1);
+        child.parentNode = null;
+      }
+      return child;
+    }
+
+    setAttribute(name: string, val: string) {
+      this.attributes.set(name, String(val));
+      if (name === "disabled") this.disabled = true;
+    }
+    removeAttribute(name: string) {
+      this.attributes.delete(name);
+      if (name === "disabled") this.disabled = false;
+    }
+    getAttribute(name: string): string | null {
+      return this.attributes.get(name) ?? null;
+    }
+    hasAttribute(name: string): boolean {
+      return this.attributes.has(name);
+    }
+    addEventListener() {}
+    removeEventListener() {}
+    focus() {}
+    scrollIntoView() {}
+    get options(): FakeNode[] {
+      return this.querySelectorAll("option");
+    }
+    querySelectorAll(tag: string): FakeNode[] {
+      const target = tag.toUpperCase();
+      const out: FakeNode[] = [];
+      const walk = (n: FakeNode) => {
+        for (const c of n.childNodes) {
+          if (c.nodeType === 1 && c.nodeName === target) out.push(c);
+          walk(c);
+        }
+      };
+      walk(this);
+      return out;
+    }
+  }
+
+  class FakeDocument extends FakeNode {
+    body: FakeNode;
+    activeElement: FakeNode | null = null;
+    constructor() {
+      super(9, "#document");
+      this.body = new FakeNode(1, "BODY");
+      this.body.ownerDocument = this;
+      this.appendChild(this.body);
+    }
+    createElement(tag: string): FakeNode {
+      const el = new FakeNode(1, tag.toUpperCase());
+      el.ownerDocument = this;
+      return el;
+    }
+    createElementNS(_ns: string, tag: string): FakeNode {
+      return this.createElement(tag);
+    }
+    createTextNode(text: string): FakeNode {
+      const t = new FakeNode(3, "#text");
+      t.ownerDocument = this;
+      t.textContentValue = text;
+      return t;
+    }
+    createComment(): FakeNode {
+      const c = new FakeNode(8, "#comment");
+      c.ownerDocument = this;
+      return c;
+    }
+    addEventListener() {}
+    removeEventListener() {}
+  }
+
+  const fakeDoc = new FakeDocument();
+  const eventTarget = new EventTarget();
+  const fakeWindow = {
+    document: fakeDoc,
+    HTMLIFrameElement: class {},
+    location: { pathname: "/memory", search: "" },
+    addEventListener: eventTarget.addEventListener.bind(eventTarget),
+    removeEventListener: eventTarget.removeEventListener.bind(eventTarget),
+    dispatchEvent: eventTarget.dispatchEvent.bind(eventTarget),
+  };
+
+  (globalThis as unknown as { document: unknown }).document = fakeDoc;
+  (globalThis as unknown as { window: unknown }).window = fakeWindow;
+  (globalThis as unknown as { HTMLElement: unknown }).HTMLElement = FakeNode;
+
+  return {
+    document: fakeDoc,
+    window: fakeWindow,
+    restore() {
+      (globalThis as unknown as { document: unknown }).document = prevDocument;
+      (globalThis as unknown as { window: unknown }).window = prevWindow;
+      (globalThis as unknown as { HTMLElement: unknown }).HTMLElement =
+        prevHTMLElement;
+      (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT =
+        prevActEnv;
+    },
+  };
+}
 
 const SAMPLE_SESSION: CareerInterviewSessionRecord = {
   id: "sess-1",
@@ -236,4 +426,245 @@ test("Slice 4: TailoringSessionDrawer exposes the Deepen with Career Interview e
   );
   const afterCovered = findCareerMemoryCoveredKeywords(["dbt", "Spark"], refreshed);
   assert.deepEqual(afterCovered.coveredSkills, ["dbt"]);
+});
+
+test("Ticket #74: CareerInterviewModal renders stably without Maximum update depth exceeded when optional array props are omitted, gates start when AI Connection is inactive, and unlocks immediately upon connecting", async () => {
+  const dom = installMinimalDom();
+  const prevFetch = globalThis.fetch;
+  resetByokStatusCacheForTests();
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/api/byok")) {
+      return new Response(JSON.stringify(createEmptyByokStatus()), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (url.includes("/api/career-interview/sessions")) {
+      return new Response(JSON.stringify({ sessions: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return new Response("{}", { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const container = dom.document.createElement("div");
+    dom.document.body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+
+    // 1. Mount from Career Memory workspace (all optional array props omitted)
+    await act(async () => {
+      root.render(
+        React.createElement(CareerInterviewModal, {
+          open: true,
+          onClose: () => {},
+        })
+      );
+    });
+
+    const buttonsBefore = dom.document.body.querySelectorAll("button");
+    const startBtnBefore = buttonsBefore.find((b) =>
+      b.textContent.includes("Start Career Interview")
+    );
+    assert.ok(startBtnBefore, "Start Career Interview button should render");
+    assert.equal(
+      startBtnBefore.disabled,
+      true,
+      "Start Career Interview must be disabled when AI Connection is inactive"
+    );
+    assert.ok(
+      buttonsBefore.some((b) => b.textContent.includes("Connect AI")),
+      "Connect AI CTA button must render when AI Connection is inactive"
+    );
+
+    // 2. Connect OpenRouter via BYOK status event -> must unlock immediately without reload
+    await act(async () => {
+      const connected = createEmptyByokStatus();
+      connected.configured = true;
+      connected.activeProvider = "openrouter";
+      connected.activeModel = "openrouter/free";
+      dom.window.dispatchEvent(
+        new CustomEvent(BYOK_STATUS_CHANGED_EVENT, { detail: connected })
+      );
+    });
+
+    const startBtnAfter = dom.document.body
+      .querySelectorAll("button")
+      .find((b) => b.textContent.includes("Start Career Interview"));
+    assert.ok(startBtnAfter);
+    assert.equal(
+      startBtnAfter.disabled,
+      false,
+      "Start Career Interview must unlock immediately once AI Connection is active"
+    );
+
+    // 3. Mount in jobContext mode (Tailoring Session drawer entry point, optional array props omitted)
+    await act(async () => {
+      root.render(
+        React.createElement(CareerInterviewModal, {
+          open: true,
+          onClose: () => {},
+          jobContext: {
+            jobPostingId: "job-nubank",
+            jobTitle: "Staff Data Engineer",
+            jobCompany: "Nubank",
+          },
+        })
+      );
+    });
+
+    const jobStartBtn = dom.document.body
+      .querySelectorAll("button")
+      .find((b) => b.textContent.includes("Start Job-Focused Career Interview"));
+    assert.ok(jobStartBtn);
+    assert.equal(jobStartBtn.disabled, false);
+
+    await act(async () => {
+      root.unmount();
+    });
+  } finally {
+    globalThis.fetch = prevFetch;
+    resetByokStatusCacheForTests();
+    dom.restore();
+  }
+});
+
+test("Ticket #74: TailoringSessionDrawer disables Generate Resume with a Connect AI prompt when AI Connection is inactive and unlocks immediately upon connecting", async () => {
+  const dom = installMinimalDom();
+  const prevFetch = globalThis.fetch;
+  resetByokStatusCacheForTests();
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/api/byok")) {
+      return new Response(JSON.stringify(createEmptyByokStatus()), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return new Response("{}", { status: 404 });
+  }) as typeof fetch;
+
+  const sampleJob = {
+    id: "job-nubank",
+    title: "Staff Data Engineer",
+    company: "Nubank",
+    location: "Mexico City",
+    country_code: "MX",
+    sector: "data" as const,
+    workplace_type: "hybrid" as const,
+    source: "greenhouse",
+    source_url: "https://boards.greenhouse.io/nubank/jobs/1",
+    required_skills: ["dbt", "Spark"],
+    raw_text: "Build dbt and Spark pipelines.",
+    created_at: "2026-12-01T00:00:00.000Z",
+    updated_at: "2026-12-01T00:00:00.000Z",
+    first_seen_at: "2026-12-01T00:00:00.000Z",
+    last_seen_at: "2026-12-01T00:00:00.000Z",
+    is_active: true,
+    is_itar_restricted: false,
+    freshness_verdict: "fresh" as const,
+    match_score: 72,
+  };
+
+  const sampleProfile = {
+    id: "prof-1",
+    user_id: "u1",
+    name: "Primary Data CV",
+    target_role: "Senior Data Engineer",
+    content: "# Ana\n- Built ETL pipelines.",
+    structured_content: {
+      contact: { fullName: "Ana", email: "ana@test.dev", phone: "", location: "CDMX" },
+      summary: "Data engineer",
+      skills: ["SQL", "Python"],
+      experience: [
+        {
+          id: "exp-1",
+          title: "Senior Data Engineer",
+          company: "Kueski",
+          location: "Guadalajara",
+          startDate: "2022",
+          endDate: "Present",
+          current: true,
+          bullets: ["Built ETL pipelines."],
+        },
+      ],
+      education: [],
+      projects: [],
+    },
+    parsed_skills: ["SQL", "Python"],
+    is_active: true,
+    created_at: "2026-12-01T00:00:00.000Z",
+    updated_at: "2026-12-01T00:00:00.000Z",
+  };
+
+  try {
+    const container = dom.document.createElement("div");
+    dom.document.body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+
+    await act(async () => {
+      root.render(
+        React.createElement(TailoringSessionDrawer, {
+          isOpen: true,
+          job: sampleJob as unknown as Parameters<typeof TailoringSessionDrawer>[0]["job"],
+          profiles: [
+            sampleProfile as unknown as Parameters<
+              typeof TailoringSessionDrawer
+            >[0]["profiles"][number],
+          ],
+          activeProfile: sampleProfile as unknown as Parameters<
+            typeof TailoringSessionDrawer
+          >[0]["activeProfile"],
+          onClose: () => {},
+        })
+      );
+    });
+
+    const buttonsBefore = dom.document.body.querySelectorAll("button");
+    const generateBtnBefore = buttonsBefore.find((b) =>
+      b.textContent.includes("Generate Resume")
+    );
+    assert.ok(generateBtnBefore, "Generate Resume button should render");
+    assert.equal(
+      generateBtnBefore.disabled,
+      true,
+      "Generate Resume must be disabled when AI Connection is inactive"
+    );
+    assert.ok(
+      buttonsBefore.some((b) => b.textContent.includes("Connect AI")),
+      "Connect AI prompt button must render when AI Connection is inactive"
+    );
+
+    await act(async () => {
+      const connected = createEmptyByokStatus();
+      connected.configured = true;
+      connected.activeProvider = "openrouter";
+      connected.activeModel = "openrouter/free";
+      dom.window.dispatchEvent(
+        new CustomEvent(BYOK_STATUS_CHANGED_EVENT, { detail: connected })
+      );
+    });
+
+    const generateBtnAfter = dom.document.body
+      .querySelectorAll("button")
+      .find((b) => b.textContent.includes("Generate Resume"));
+    assert.ok(generateBtnAfter);
+    assert.equal(
+      generateBtnAfter.disabled,
+      false,
+      "Generate Resume must unlock immediately once AI Connection is active"
+    );
+
+    await act(async () => {
+      root.unmount();
+    });
+  } finally {
+    globalThis.fetch = prevFetch;
+    resetByokStatusCacheForTests();
+    dom.restore();
+  }
 });

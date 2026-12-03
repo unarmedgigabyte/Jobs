@@ -54,6 +54,10 @@ const CORE_PHASES: readonly CareerInterviewPhase[] = [
   "measurable_outcomes",
 ];
 
+const EMPTY_ROLE_OPTIONS: LinkedRoleOption[] = [];
+const EMPTY_DRAFT_MEMORIES: CareerMemoryRecord[] = [];
+const EMPTY_SESSIONS: CareerInterviewSessionRecord[] = [];
+
 function getPhaseIndex(phase: CareerInterviewPhase): number {
   if (phase === "wrap_up") return 3;
   return CORE_PHASES.indexOf(phase);
@@ -558,17 +562,21 @@ function DraftMemoryReviewCard({
 export function CareerInterviewModal({
   open,
   onClose,
-  roleOptions = [],
+  roleOptions = EMPTY_ROLE_OPTIONS,
   activeResumeName = null,
   jobContext = null,
   initialSessionId = null,
   initialSession = null,
-  initialDraftMemories = [],
-  existingSessions = [],
+  initialDraftMemories = EMPTY_DRAFT_MEMORIES,
+  existingSessions = EMPTY_SESSIONS,
   onSessionChanged,
   onMemoriesChanged,
 }: CareerInterviewModalProps) {
-  const { status: byokStatus, isLoaded: byokLoaded } = useByokStatus();
+  const {
+    status: byokStatus,
+    isConfigured: isByokConfigured,
+    isLoaded: byokLoaded,
+  } = useByokStatus();
   const [byokModalOpen, setByokModalOpen] = useState(false);
 
   // Active session state
@@ -610,6 +618,8 @@ export function CareerInterviewModal({
   const [infoBanner, setInfoBanner] = useState<string | null>(null);
 
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const initialDraftMemoriesRef = useRef(initialDraftMemories);
+  initialDraftMemoriesRef.current = initialDraftMemories;
 
   // Sync external initialSession when provided
   useEffect(() => {
@@ -620,7 +630,7 @@ export function CareerInterviewModal({
 
     if (initialSession) {
       setSession(initialSession);
-      setDraftMemories(initialDraftMemories);
+      setDraftMemories(initialDraftMemoriesRef.current);
       return;
     }
 
@@ -652,7 +662,7 @@ export function CareerInterviewModal({
 
     // No pre-selected session: reset to launcher and refresh resumable sessions
     setSession(null);
-    setDraftMemories([]);
+    setDraftMemories(EMPTY_DRAFT_MEMORIES);
 
     const query = jobContext?.jobPostingId
       ? `?jobPostingId=${encodeURIComponent(jobContext.jobPostingId)}`
@@ -672,7 +682,6 @@ export function CareerInterviewModal({
     open,
     initialSession,
     initialSessionId,
-    initialDraftMemories,
     jobContext?.jobPostingId,
   ]);
 
@@ -728,6 +737,14 @@ export function CareerInterviewModal({
   }, [onSessionChanged]);
 
   const handleStartSession = async () => {
+    if (!isByokConfigured) {
+      setShowByokCta(true);
+      setErrorBanner(
+        "Connect an AI provider before starting a Career Interview."
+      );
+      return;
+    }
+
     setStarting(true);
     setErrorBanner(null);
     setShowByokCta(false);
@@ -785,6 +802,9 @@ export function CareerInterviewModal({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.session) {
+        if (res.status === 422) {
+          setShowByokCta(true);
+        }
         setErrorBanner(
           typeof data.error === "string"
             ? data.error
@@ -1090,11 +1110,11 @@ export function CareerInterviewModal({
                   }`}
                 />
                 <span>
-                  {byokStatus.configured && byokStatus.activeProvider
-                    ? `BYOK · ${byokStatus.activeProvider}`
+                  {isByokConfigured && byokStatus.activeProvider
+                    ? `AI · ${byokStatus.activeProvider}`
                     : byokLoaded
-                      ? "Connect BYOK Key"
-                      : "BYOK Key"}
+                      ? "Connect AI"
+                      : "AI Connection"}
                 </span>
               </button>
 
@@ -1146,9 +1166,41 @@ export function CareerInterviewModal({
                 {errorBanner && (
                   <div
                     role="alert"
-                    className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
                   >
-                    {errorBanner}
+                    <span>{errorBanner}</span>
+                    {showByokCta && (
+                      <button
+                        type="button"
+                        onClick={() => setByokModalOpen(true)}
+                        className="rounded-full bg-sky-deep px-3 py-1 text-xs font-semibold text-white hover:bg-sky"
+                      >
+                        Connect AI
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {byokLoaded && !isByokConfigured && (
+                  <div
+                    role="status"
+                    className="flex flex-col gap-3 rounded-2xl border border-sky-deep/25 bg-sky-soft/35 p-4 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-ink">
+                        Connect AI to start a Career Interview
+                      </p>
+                      <p className="mt-0.5 text-xs text-slate">
+                        Connect OpenRouter (free models available) or an AI provider key once to power your interactive Career Interview.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setByokModalOpen(true)}
+                      className="shrink-0 rounded-full bg-sky-deep px-4 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-sky"
+                    >
+                      Connect AI
+                    </button>
                   </div>
                 )}
 
@@ -1207,8 +1259,8 @@ export function CareerInterviewModal({
                       <button
                         type="button"
                         onClick={() => void handleStartSession()}
-                        disabled={starting}
-                        className="rounded-full bg-sky-deep px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-sky disabled:opacity-60"
+                        disabled={starting || !isByokConfigured}
+                        className="rounded-full bg-sky-deep px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-sky disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         {starting
                           ? "Starting Interview…"
@@ -1434,8 +1486,8 @@ export function CareerInterviewModal({
                       <button
                         type="button"
                         onClick={() => void handleStartSession()}
-                        disabled={starting}
-                        className="rounded-full bg-sky-deep px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-sky disabled:opacity-60"
+                        disabled={starting || !isByokConfigured}
+                        className="rounded-full bg-sky-deep px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-sky disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         {starting
                           ? "Starting Interview…"
@@ -1620,7 +1672,7 @@ export function CareerInterviewModal({
                             onClick={() => setByokModalOpen(true)}
                             className="rounded-full bg-sky-deep px-3 py-1 text-[11px] font-semibold text-white hover:bg-sky"
                           >
-                            Connect BYOK Key
+                            Connect AI
                           </button>
                         )}
                       </div>
@@ -1644,12 +1696,18 @@ export function CareerInterviewModal({
                       value={answerDraft}
                       onChange={(e) => setAnswerDraft(e.target.value)}
                       onKeyDown={handleComposerKeyDown}
-                      disabled={sendingTurn || session.status === "completed"}
+                      disabled={
+                        sendingTurn ||
+                        session.status === "completed" ||
+                        !isByokConfigured
+                      }
                       aria-label="Your interview answer"
                       placeholder={
                         session.status === "completed"
                           ? "Session completed. Click Reopen above to continue."
-                          : "Answer concisely with concrete scope, decisions, or numbers… (Enter to send)"
+                          : !isByokConfigured
+                            ? "Connect AI above to continue this interview."
+                            : "Answer concisely with concrete scope, decisions, or numbers… (Enter to send)"
                       }
                       className="min-h-[54px] flex-1 resize-none rounded-2xl border border-line bg-surface-raised/50 px-3.5 py-2.5 text-sm text-ink placeholder:text-slate/70 focus:border-sky-deep focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-soft disabled:opacity-60"
                     />
@@ -1659,9 +1717,10 @@ export function CareerInterviewModal({
                       disabled={
                         sendingTurn ||
                         session.status === "completed" ||
+                        !isByokConfigured ||
                         !answerDraft.trim()
                       }
-                      className="inline-flex h-11 shrink-0 items-center justify-center rounded-full bg-sky-deep px-5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-sky disabled:opacity-50"
+                      className="inline-flex h-11 shrink-0 items-center justify-center rounded-full bg-sky-deep px-5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-sky disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       {sendingTurn ? "Thinking…" : "Send"}
                     </button>
