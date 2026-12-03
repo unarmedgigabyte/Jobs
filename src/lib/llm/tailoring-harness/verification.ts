@@ -706,6 +706,31 @@ export function enforceLockedFieldsAndVerify(params: {
     sanitized.skills = admitted;
   }
 
+  const verifyBulletList = (
+    sectionPrefix: string,
+    baseBullets: string[],
+    candBullets: string[]
+  ): string[] => {
+    if (onePageTarget && candBullets.length > 0 && candBullets.length <= baseBullets.length) {
+      return candBullets
+        .filter((b): b is string => typeof b === "string" && Boolean(b.trim()))
+        .map((candBullet, bIdx) =>
+          checkUnit(
+            `${sectionPrefix}.bullets[${bIdx}]`,
+            baseBullets[bIdx] ?? baseBullets[0] ?? "",
+            candBullet
+          ).text
+        );
+    }
+    return baseBullets.map((baseBullet, bIdx) => {
+      const candBullet = candBullets[bIdx];
+      if (typeof candBullet !== "string" || !candBullet.trim()) {
+        return baseBullet;
+      }
+      return checkUnit(`${sectionPrefix}.bullets[${bIdx}]`, baseBullet, candBullet).text;
+    });
+  };
+
   // 5. Experience section — HARD-LOCK biographical identity (title, company, location, dates, current)
   if (allowedSections.has("experience") && candidateStructured.experience.length > 0) {
     if (candidateStructured.experience.length !== baseStructured.experience.length) {
@@ -757,30 +782,11 @@ export function enforceLockedFieldsAndVerify(params: {
           );
         }
 
-        const verifiedBullets =
-          onePageTarget &&
-          candEntry.bullets.length > 0 &&
-          candEntry.bullets.length <= baseEntry.bullets.length
-            ? candEntry.bullets
-                .filter((b): b is string => typeof b === "string" && Boolean(b.trim()))
-                .map((candBullet, bIdx) =>
-                  checkUnit(
-                    `experience[${idx}].bullets[${bIdx}]`,
-                    baseEntry.bullets[bIdx] ?? baseEntry.bullets[0] ?? "",
-                    candBullet
-                  ).text
-                )
-            : baseEntry.bullets.map((baseBullet, bIdx) => {
-                const candBullet = candEntry.bullets[bIdx];
-                if (typeof candBullet !== "string" || !candBullet.trim()) {
-                  return baseBullet;
-                }
-                return checkUnit(
-                  `experience[${idx}].bullets[${bIdx}]`,
-                  baseBullet,
-                  candBullet
-                ).text;
-              });
+        const verifiedBullets = verifyBulletList(
+          `experience[${idx}]`,
+          baseEntry.bullets,
+          candEntry.bullets
+        );
 
         // Always restore ALL locked identity fields strictly from baseEntry
         return {
@@ -842,30 +848,11 @@ export function enforceLockedFieldsAndVerify(params: {
           );
         }
 
-        const verifiedBullets =
-          onePageTarget &&
-          candProj.bullets.length > 0 &&
-          candProj.bullets.length <= baseProj.bullets.length
-            ? candProj.bullets
-                .filter((b): b is string => typeof b === "string" && Boolean(b.trim()))
-                .map((candBullet, bIdx) =>
-                  checkUnit(
-                    `projects[${idx}].bullets[${bIdx}]`,
-                    baseProj.bullets[bIdx] ?? baseProj.bullets[0] ?? "",
-                    candBullet
-                  ).text
-                )
-            : baseProj.bullets.map((baseBullet, bIdx) => {
-                const candBullet = candProj.bullets[bIdx];
-                if (typeof candBullet !== "string" || !candBullet.trim()) {
-                  return baseBullet;
-                }
-                return checkUnit(
-                  `projects[${idx}].bullets[${bIdx}]`,
-                  baseBullet,
-                  candBullet
-                ).text;
-              });
+        const verifiedBullets = verifyBulletList(
+          `projects[${idx}]`,
+          baseProj.bullets,
+          candProj.bullets
+        );
 
         return {
           ...baseProj,

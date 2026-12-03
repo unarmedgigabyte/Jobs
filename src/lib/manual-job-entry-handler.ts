@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedUser, type SessionAuthSupabaseClient } from "@/lib/api-auth";
 import type { TableInsert, TableRow } from "@/lib/db-types";
@@ -39,10 +40,17 @@ export interface ManualEntrySupabaseClient extends SessionAuthSupabaseClient {
         value: string
       ): { maybeSingle(): DbResult<JobPostingRow | null> };
     };
-    upsert(
-      values: TableInsert<"job_postings">,
-      options?: { onConflict?: string }
+    insert(
+      values: TableInsert<"job_postings">
     ): { select(columns?: string): { single(): DbResult<JobPostingRow | null> } };
+    update(
+      values: Partial<TableInsert<"job_postings">>
+    ): {
+      eq(
+        column: "id",
+        value: string
+      ): { select(columns?: string): { single(): DbResult<JobPostingRow | null> } };
+    };
   };
 }
 
@@ -114,54 +122,56 @@ export async function handlePostManualJobEntry(
 
   if (isUrlOnlyCapture) {
     const extracted = await extractJobFromUrl(url, extractOptions);
-    if (extracted.status === "blocked") {
-      const guidance =
-        "This site requires sign-in or blocks automated capture. Use the FlowFRU Browser Extension to capture this External Job in one click.";
-      return json(
-        {
-          success: false,
-          status: "blocked",
-          blocked: true,
-          url: extracted.url,
-          error: guidance,
-          message: guidance,
-        },
-        422
-      );
-    }
-    if (extracted.status === "ssrf_blocked" || extracted.status === "invalid_url") {
-      return json(
-        { success: false, status: extracted.status, error: extracted.reason },
-        400
-      );
-    }
-    if (extracted.status === "timeout") {
-      return json(
-        {
-          success: false,
-          status: "timeout",
-          url: extracted.url ?? url,
-          error: extracted.reason,
-          message: extracted.reason,
-        },
-        504
-      );
-    }
-    if (extracted.status === "too_large") {
-      return json(
-        {
-          success: false,
-          status: "too_large",
-          url: extracted.url ?? url,
-          error: extracted.reason,
-          message: extracted.reason,
-        },
-        413
-      );
-    }
     if (extracted.status !== "extracted") {
-      return json(
-        {
+      const blockedGuidance =
+        "This site requires sign-in or blocks automated capture. Use the FlowFRU Browser Extension to capture this External Job in one click.";
+      const statusResponses: Record<
+        string,
+        { httpStatus: number; body: Record<string, unknown> }
+      > = {
+        blocked: {
+          httpStatus: 422,
+          body: {
+            success: false,
+            status: "blocked",
+            blocked: true,
+            url: extracted.url,
+            error: blockedGuidance,
+            message: blockedGuidance,
+          },
+        },
+        ssrf_blocked: {
+          httpStatus: 400,
+          body: { success: false, status: extracted.status, error: extracted.reason },
+        },
+        invalid_url: {
+          httpStatus: 400,
+          body: { success: false, status: extracted.status, error: extracted.reason },
+        },
+        timeout: {
+          httpStatus: 504,
+          body: {
+            success: false,
+            status: "timeout",
+            url: extracted.url ?? url,
+            error: extracted.reason,
+            message: extracted.reason,
+          },
+        },
+        too_large: {
+          httpStatus: 413,
+          body: {
+            success: false,
+            status: "too_large",
+            url: extracted.url ?? url,
+            error: extracted.reason,
+            message: extracted.reason,
+          },
+        },
+      };
+      const mapped = statusResponses[extracted.status] ?? {
+        httpStatus: 422,
+        body: {
           success: false,
           status: extracted.status,
           blocked: false,
@@ -169,8 +179,8 @@ export async function handlePostManualJobEntry(
           error: extracted.reason,
           message: extracted.reason,
         },
-        422
-      );
+      };
+      return json(mapped.body, mapped.httpStatus);
     }
 
     title = extracted.job.title.slice(0, MAX_TITLE_LENGTH);
@@ -201,6 +211,10 @@ export async function handlePostManualJobEntry(
     return json({ success: true, duplicate: true, job: mapJobPostingRow(existing) }, 200);
   }
 
+  const privateJobId =
+    existing?.id ??
+    `manual_${user.id}_${createHash("sha256").update(sourceUrl).digest("hex").slice(0, 16)}`;
+
   const row = normalizeToDbJobPosting(
     {
       id: sourceUrl,
@@ -218,22 +232,34 @@ export async function handlePostManualJobEntry(
       source: "manual",
       enabledSectorsOnly: false,
       fallbackSector: "tech",
-      existingId: existing?.id ?? null,
+      existingId: privateJobId,
       existingFirstSeenAt: existing?.first_seen_at ?? null,
       existingPostedAt: existing?.posted_at ?? null,
     }
   );
   if (!row) return json({ success: false, error: "Could not classify job posting" }, 400);
 
+  const payload: TableInsert<"job_postings"> = {
+    ...row,
+    submitted_by_user_id: user.id,
+  };
+
   const {
     result: { data: saved, error },
     userUpsertError,
   } = await runWithMissingUserRowFallback(client, user, () =>
-    client
-      .from("job_postings")
-      .upsert({ ...row, submitted_by_user_id: user.id }, { onConflict: "source_url" })
-      .select("*")
-      .single()
+    existing
+      ? client
+          .from("job_postings")
+          .update(payload)
+          .eq("id", existing.id)
+          .select("*")
+          .single()
+      : client
+          .from("job_postings")
+          .insert(payload)
+          .select("*")
+          .single()
   );
   if (userUpsertError) {
     return json({ success: false, error: "Could not save job posting" }, 500);

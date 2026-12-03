@@ -58,6 +58,7 @@ export interface TailoringEngineParams {
   additionalNotes?: string;
   provider?: LLMProvider;
   model?: string;
+  onePageTarget?: boolean;
 }
 
 const KEYWORD_CATALOG: readonly string[] = [
@@ -299,7 +300,7 @@ export function extractBulletsFromMarkdown(
  * - Instructs the model to never fabricate or claim unverified skills.
  */
 export function buildTailoringPrompt(params: TailoringEngineParams): string {
-  const { profile, job, selectedKeywords, additionalNotes } = params;
+  const { profile, job, selectedKeywords, additionalNotes, onePageTarget } = params;
 
   const checklist = buildKeywordChecklist(profile, job);
   const verifiedTickedKeywords: string[] = [];
@@ -348,7 +349,11 @@ ${job.description?.trim() || "Use the target title and candidate-verified skills
 \`\`\`markdown
 ${profile.content.trim()}
 \`\`\`
-${additionalNotes?.trim() ? `\n### CANDIDATE'S FOCUS NOTES:\n${additionalNotes.trim()}\n` : ""}
+${additionalNotes?.trim() ? `\n### CANDIDATE'S FOCUS NOTES:\n${additionalNotes.trim()}\n` : ""}${
+  onePageTarget
+    ? `\n### ONE-PAGE BUDGET:\nKeep every rewritten bullet concise (1-2 lines, ~16-24 words max) so the tailored Resume Profile fits cleanly onto 1 page.\n`
+    : ""
+}
 ---
 
 ### REQUIRED OUTPUT FORMAT:

@@ -141,17 +141,25 @@ test("Manual Job Entry deduplicates on canonical URL and never overwrites anothe
   const bobFeed = await queryPublicJobs({}, store.asUser(bob.id));
   assert.equal(bobFeed.jobs.some((j) => j.submittedByUserId === alice.id), false);
 
+  // Bob can also privately capture the same source_url without a 409 conflict;
+  // Alice's row stays isolated and untouched.
   const other = await handlePostManualJobEntry(
-    manualRequest({ ...validEntry, title: "Hijacked" }),
+    manualRequest({ ...validEntry, title: "Bob Private Copy" }),
     store.asUser(bob.id)
   );
-  assert.equal(other.status, 409);
+  assert.equal(other.status, 201);
   const otherBody = await other.json();
-  assert.equal(otherBody.success, false);
-  assert.equal(otherBody.job, undefined);
-  assert.equal(store.tables.job_postings.length, 1);
+  assert.equal(otherBody.success, true);
+  assert.equal(otherBody.job.title, "Bob Private Copy");
+  assert.equal(otherBody.job.submittedByUserId, bob.id);
+  assert.equal(store.tables.job_postings.length, 2);
   assert.equal(store.tables.job_postings[0].title, "Data Analyst");
   assert.equal(store.tables.job_postings[0].submitted_by_user_id, alice.id);
+  assert.equal(store.tables.job_postings[1].submitted_by_user_id, bob.id);
+
+  const bobFeedAfter = await queryPublicJobs({}, store.asUser(bob.id));
+  assert.equal(bobFeedAfter.jobs.some((j) => j.submittedByUserId === alice.id), false);
+  assert.equal(bobFeedAfter.jobs.some((j) => j.submittedByUserId === bob.id), true);
 });
 
 test("Manual Job Entry accepts unclassified roles without rejecting with 400 and honors optional user-supplied sector", async () => {

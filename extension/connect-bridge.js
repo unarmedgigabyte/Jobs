@@ -18,9 +18,18 @@
   let lastForwardedToken = "";
   let lastForwardedAt = 0;
 
+  function isAllowedConnectPathname(pathname) {
+    return (
+      pathname === "/profile" ||
+      pathname.startsWith("/profile/") ||
+      pathname === "/settings" ||
+      pathname.startsWith("/settings/")
+    );
+  }
+
   function forwardHandoff(detail) {
     if (!detail || typeof detail !== "object") return;
-    if (!window.location.pathname.startsWith("/profile")) return;
+    if (!isAllowedConnectPathname(window.location.pathname)) return;
 
     const token = typeof detail.token === "string" ? detail.token.trim() : "";
     if (!token || !token.startsWith("ffru_ext_")) return;

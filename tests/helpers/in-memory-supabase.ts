@@ -450,10 +450,50 @@ function getUniqueKeys(table: CanonicalTableName): string[] {
     case "extension_tokens":
       return ["id", "token_hash"];
     case "job_postings":
-      return ["id", "source_url"];
+      return ["id"];
     case "user_job_states":
       return ["id"];
   }
+}
+
+function checkJobPostingsPartialUnique(
+  rows: AnyRow[],
+  candidate: AnyRow,
+  skipIndex = -1
+): PostgrestLikeError | null {
+  const sourceUrl = candidate.source_url;
+  if (typeof sourceUrl !== "string" || !sourceUrl) return null;
+
+  const ownerId = candidate.submitted_by_user_id ?? null;
+  if (ownerId === null) {
+    const dupPublic = rows.some(
+      (r, idx) =>
+        idx !== skipIndex &&
+        (r.submitted_by_user_id ?? null) === null &&
+        r.source_url === sourceUrl
+    );
+    if (dupPublic) {
+      return makeError(
+        "23505",
+        'duplicate key value violates unique constraint "idx_job_postings_public_source_url_unique"'
+      );
+    }
+    return null;
+  }
+
+  const dupPrivate = rows.some(
+    (r, idx) =>
+      idx !== skipIndex &&
+      r.submitted_by_user_id === ownerId &&
+      r.source_url === sourceUrl
+  );
+  if (dupPrivate) {
+    return makeError(
+      "23505",
+      'duplicate key value violates unique constraint "idx_job_postings_private_user_source_url_unique"'
+    );
+  }
+  return null;
 }
 
 function matchIlike(value: unknown, pattern: string): boolean {
@@ -1072,6 +1112,11 @@ export class InMemoryQueryBuilder<
                 }
               }
             }
+            if (table === "job_postings") {
+              const dupErr = checkJobPostingsPartialUnique(rows, merged, existingIdx);
+              if (dupErr) return { data: null, error: dupErr };
+            }
+
             if (table === "resume_profiles") {
               const limitErr = this.checkResumeProfileCap(rows, merged);
               if (limitErr) return { data: null, error: limitErr };
@@ -1097,6 +1142,10 @@ export class InMemoryQueryBuilder<
               };
             }
           }
+        }
+        if (table === "job_postings") {
+          const dupErr = checkJobPostingsPartialUnique(rows, candidate);
+          if (dupErr) return { data: null, error: dupErr };
         }
         if (table === "user_job_states") {
           const dupComposite = rows.some(
@@ -1172,6 +1221,11 @@ export class InMemoryQueryBuilder<
               };
             }
           }
+        }
+
+        if (table === "job_postings") {
+          const dupErr = checkJobPostingsPartialUnique(rows, updated, i);
+          if (dupErr) return { data: null, error: dupErr };
         }
 
         if (table === "resume_profiles") {

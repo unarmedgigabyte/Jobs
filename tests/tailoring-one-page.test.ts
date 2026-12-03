@@ -19,7 +19,9 @@ import { handleSaveByok } from "../src/lib/llm/byok-handler";
 import { runTailoringHarnessClient } from "../src/lib/llm/tailoring-drawer-session";
 import { generateStructuredAtsVectorPdf } from "../src/lib/pdf/vector-pdf";
 import { TailoringSessionDrawer } from "../src/components/cv/TailoringSessionDrawer";
+import { TailoringSessionWorkspace } from "../src/components/cv/TailoringSessionWorkspace";
 import { PdfExportBar } from "../src/components/cv/PdfExportBar";
+import { buildTailoringPrompt } from "../src/lib/llm/tailoring-engine";
 import {
   createInMemorySupabaseStore,
   seedAuthUser,
@@ -602,4 +604,65 @@ test("Slice 4: runTailoringHarnessClient defaults onePageTarget to true and Tail
     })
   );
   assert.doesNotMatch(pdfBarHtml, /Make 1 Page/i);
+});
+
+test("Slice 4b: TailoringSessionWorkspace renders Make 1 Page ON by default and buildTailoringPrompt honors onePageTarget", () => {
+  const baseStructured = makeBaseStructured();
+  const cloudProfile: CloudResumeProfile = {
+    id: "prof-ws-1",
+    name: "Sofía Base",
+    targetRole: "Senior Data Analyst",
+    content: "# Sofía Hernández\n- Built SQL pipelines",
+    structuredContent: baseStructured,
+    parsedSkills: baseStructured.skills,
+    isActive: true,
+    isMaster: true,
+    createdAt: "2026-12-01T00:00:00.000Z",
+    updatedAt: "2026-12-01T00:00:00.000Z",
+  };
+
+  const fullJob: JobPosting = {
+    id: "job-ws-1",
+    title: "Lead Analytics Engineer",
+    company: "Nubank",
+    location: "CDMX, Mexico",
+    remote: false,
+    source: "company-watchlist",
+    postedAt: "2026-12-01T00:00:00.000Z",
+    matchScore: 70,
+    keySkillsMatched: ["SQL", "dbt"],
+    keySkillsMissing: ["Airflow"],
+    requiredSkills: ["SQL", "dbt", "Airflow"],
+    description: "Build dbt models, SQL pipelines, and Airflow orchestration.",
+    url: "https://nubank.com.br/jobs/1",
+    countryCode: "MX",
+    workplaceType: "hybrid",
+    sector: "data",
+  };
+
+  const wsHtml = renderToStaticMarkup(
+    React.createElement(TailoringSessionWorkspace, {
+      job: fullJob,
+      profiles: [cloudProfile],
+      activeProfile: cloudProfile,
+    })
+  );
+  assert.match(wsHtml, /Make 1 Page/);
+  assert.match(wsHtml, /aria-checked="true"/);
+
+  const onePagePrompt = buildTailoringPrompt({
+    profile: cloudProfile,
+    job: fullJob,
+    selectedKeywords: ["Airflow"],
+    onePageTarget: true,
+  });
+  assert.match(onePagePrompt, /ONE-PAGE BUDGET/i);
+
+  const multiPagePrompt = buildTailoringPrompt({
+    profile: cloudProfile,
+    job: fullJob,
+    selectedKeywords: ["Airflow"],
+    onePageTarget: false,
+  });
+  assert.doesNotMatch(multiPagePrompt, /ONE-PAGE BUDGET/i);
 });

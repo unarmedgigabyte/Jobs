@@ -268,3 +268,58 @@ test("Slice 2: background GET_STATUS silently auto-connects using active FlowFRU
   assert.equal(localData.has("extensionToken"), false);
 });
 
+test("CONNECT_HANDOFF succeeds from both /profile and /settings FlowFRU pages and rejects unrelated paths", async () => {
+  const { chromeApi } = createMockChromeForAutoConnect();
+  await saveConsentState(chromeApi, { consentAccepted: true, eeoAutofillOptIn: false });
+
+  const fetchImpl = async (url: string) => {
+    if (url.endsWith("/api/extension/health")) {
+      return new Response(
+        JSON.stringify({
+          connected: true,
+          maskedEmail: "s***a@flowfru.mx",
+          activeResumeTitle: "Data Engineer CV",
+          tokenLabel: "Extension",
+          tokenPrefix: "ffru_ext_dddddddd",
+          hasByokKey: true,
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response(JSON.stringify({ error: "Not found" }), { status: 404 });
+  };
+
+  const controller = createBackgroundController({ chromeApi, fetchImpl });
+  const token = "ffru_ext_" + "d".repeat(64);
+
+  const settingsRes = (await controller.handleMessage(
+    {
+      type: "CONNECT_HANDOFF",
+      payload: { token, appBaseUrl: "http://localhost:3000", tokenPrefix: "ffru_ext_dddddddd" },
+    },
+    { url: "http://localhost:3000/settings?tab=extension" }
+  )) as Record<string, any>;
+  assert.equal(settingsRes.ok, true);
+  assert.equal(settingsRes.ack, true);
+
+  const profileRes = (await controller.handleMessage(
+    {
+      type: "CONNECT_HANDOFF",
+      payload: { token, appBaseUrl: "http://localhost:3000", tokenPrefix: "ffru_ext_dddddddd" },
+    },
+    { url: "http://localhost:3000/profile" }
+  )) as Record<string, any>;
+  assert.equal(profileRes.ok, true);
+  assert.equal(profileRes.ack, true);
+
+  const otherRes = (await controller.handleMessage(
+    {
+      type: "CONNECT_HANDOFF",
+      payload: { token, appBaseUrl: "http://localhost:3000", tokenPrefix: "ffru_ext_dddddddd" },
+    },
+    { url: "http://localhost:3000/jobs" }
+  )) as Record<string, any>;
+  assert.equal(otherRes.ok, false);
+  assert.equal(otherRes.code, "ORIGIN_MISMATCH");
+});
+

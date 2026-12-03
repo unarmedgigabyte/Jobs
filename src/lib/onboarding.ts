@@ -1,5 +1,6 @@
 import type { Json } from "@/lib/db-types";
 import type { EncryptedField } from "@/lib/encryption";
+import type { PdfStyleProfile } from "@/lib/pdf/style-dna";
 import { sanitizeNextPath } from "@/lib/redirect-next";
 import {
   createEmptyStructuredResume,
@@ -29,6 +30,8 @@ export type OnboardingDraft = {
   languageProficiencies?: LanguageProficiencyEntry[];
   rawText?: string;
   resumeFileName?: string;
+  styleProfile?: PdfStyleProfile | null;
+  originalFilePath?: string | null;
 
   // Step 2 — Contact & Location
   address?: string;

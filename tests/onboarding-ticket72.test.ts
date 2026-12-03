@@ -8,6 +8,7 @@ import { ResumeStepForm } from "../src/components/onboarding/ResumeStepForm";
 import { CvSplitEditor } from "../src/components/cv/CvSplitEditor";
 import { resolveOnboardingStepRedirect } from "../src/lib/onboarding";
 import {
+  completeOnboarding,
   readOnboardingDraft,
   saveCareerStepDraft,
   saveEeoStepDraft,
@@ -217,6 +218,75 @@ test("saveEeoStepDraft persists EEO draft without completing onboarding, and Ste
     assert.equal(draft.raceEthnicity, "Hispanic or Latino");
     assert.equal(draft.languageProficiencies?.length, 2);
     assert.equal(draft.languageProficiencies?.[1].speaking, "B2");
+  } finally {
+    if (prevKey === undefined) delete process.env.ENCRYPTION_MASTER_KEY;
+    else process.env.ENCRYPTION_MASTER_KEY = prevKey;
+  }
+});
+
+test("saveResumeStepDraft and completeOnboarding persist styleProfile and original PDF into resume_profiles", async () => {
+  const prevKey = process.env.ENCRYPTION_MASTER_KEY;
+  process.env.ENCRYPTION_MASTER_KEY = randomBytes(32).toString("base64");
+  try {
+    const store = createInMemorySupabaseStore();
+    const user = seedAuthUser(store, { email: "pdf-onboard@example.com", createPublicUser: true });
+    const supabase = store.asUser(user.id);
+
+    const sampleStyleProfile = {
+      version: 1,
+      fontFamily: "sans",
+      accentColor: "#1d4ed8",
+      textColor: "#111827",
+      mutedColor: "#4b5563",
+      layout: "two-column",
+      headingStyle: "uppercase-rule",
+      headerAlignment: "left",
+      density: "balanced",
+      baseFontSizePt: 10,
+      marginPt: 36,
+    } as const;
+
+    const formHtml = renderToStaticMarkup(
+      React.createElement(ResumeStepForm, {
+        initialDraft: { styleProfile: sampleStyleProfile },
+      })
+    );
+    assert.match(formHtml, /name="styleProfile"/);
+    assert.match(formHtml, /name="originalPdf"/);
+
+    const pdfBytes = Buffer.from("%PDF-1.4\n%fake-onboarding-pdf\n%%EOF");
+    const pdfFile = new File([pdfBytes], "sofia-cv.pdf", { type: "application/pdf" });
+
+    const step1Form = new FormData();
+    step1Form.set("fullName", "Sofía Garza");
+    step1Form.set("email", "pdf-onboard@example.com");
+    step1Form.set("resumeFileName", "sofia-cv.pdf");
+    step1Form.set("styleProfile", JSON.stringify(sampleStyleProfile));
+    step1Form.set("originalPdf", pdfFile);
+
+    await saveResumeStepDraft(step1Form, { supabase });
+
+    const draft = await readOnboardingDraft({ supabase });
+    assert.deepEqual(draft.styleProfile, sampleStyleProfile);
+    assert.ok(draft.originalFilePath?.startsWith(`${user.id}/`));
+
+    const step4Form = new FormData();
+    step4Form.set("gender", "Prefer not to say");
+    await completeOnboarding(step4Form, { supabase });
+
+    assert.equal(store.tables.resume_profiles.length, 1);
+    const created = store.tables.resume_profiles[0];
+    assert.deepEqual(created.style_profile, sampleStyleProfile);
+    assert.equal(created.original_file_path, draft.originalFilePath);
+    assert.equal(created.has_user_edits, false);
+
+    assert.ok(supabase.storage);
+    const { data: downloaded } = await supabase.storage
+      .from("resume-originals")
+      .download(created.original_file_path as string);
+    assert.ok(downloaded);
+    const downloadedBuf = Buffer.from(await downloaded.arrayBuffer());
+    assert.deepEqual(downloadedBuf, pdfBytes);
   } finally {
     if (prevKey === undefined) delete process.env.ENCRYPTION_MASTER_KEY;
     else process.env.ENCRYPTION_MASTER_KEY = prevKey;

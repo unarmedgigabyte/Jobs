@@ -41,11 +41,16 @@ function extractOrigin(url) {
   }
 }
 
-function isProfilePath(url) {
+function isAllowedConnectPath(url) {
   if (typeof url !== "string" || !url) return false;
   try {
     const parsed = new URL(url);
-    return parsed.pathname === "/profile" || parsed.pathname.startsWith("/profile/");
+    return (
+      parsed.pathname === "/profile" ||
+      parsed.pathname.startsWith("/profile/") ||
+      parsed.pathname === "/settings" ||
+      parsed.pathname.startsWith("/settings/")
+    );
   } catch {
     return false;
   }
@@ -218,12 +223,12 @@ export function createBackgroundController(options = {}) {
           !senderOrigin ||
           !requestedOrigin ||
           senderOrigin !== requestedOrigin ||
-          !isProfilePath(senderUrl)
+          !isAllowedConnectPath(senderUrl)
         ) {
           return {
             ok: false,
             code: "ORIGIN_MISMATCH",
-            error: "1-click connection handoff is only accepted from FlowFRU /profile.",
+            error: "1-click connection handoff is only accepted from FlowFRU /profile or /settings.",
           };
         }
 

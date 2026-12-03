@@ -49,14 +49,23 @@ test("Slice 5: manifest.json is valid MV3 with minimal permissions, scoped origi
     assert.ok(!/linkedin|indeed|glassdoor|occ|computrabajo/i.test(perm));
   }
 
-  // Content scripts strictly limited to FlowFRU /profile connect bridge
+  // Content scripts strictly limited to FlowFRU /profile and /settings connect bridge
   const contentScripts: Array<{ matches: string[]; js: string[] }> =
     manifest.content_scripts ?? [];
+  const allMatches = contentScripts.flatMap((cs) => cs.matches);
+  assert.ok(
+    allMatches.some((m) => m.includes("/profile")),
+    "Content script matches must include /profile"
+  );
+  assert.ok(
+    allMatches.some((m) => m.includes("/settings")),
+    "Content script matches must include /settings"
+  );
   for (const cs of contentScripts) {
     for (const match of cs.matches) {
       assert.ok(
-        match.includes("/profile"),
-        `Content script match must stay scoped to /profile, found: ${match}`
+        match.includes("/profile") || match.includes("/settings"),
+        `Content script match must stay scoped to /profile or /settings, found: ${match}`
       );
       assert.ok(!match.includes("<all_urls>"));
     }

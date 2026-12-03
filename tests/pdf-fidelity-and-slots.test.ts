@@ -6,7 +6,7 @@ import { createInMemorySupabaseStore, seedAuthUser } from "./helpers/in-memory-s
 import { SUPABASE_MIGRATION_FILES } from "../scripts/setup-supabase-db";
 
 test("Slice 1: additive Wave 3 PDF fidelity migration and setup-supabase-db registration", () => {
-  const migrationRel = "supabase/migrations/20261203000001_wave3_resume_pdf_fidelity.sql";
+  const migrationRel = "supabase/migrations/20261203000003_wave3_resume_pdf_fidelity.sql";
   assert.ok(
     (SUPABASE_MIGRATION_FILES as readonly string[]).includes(migrationRel),
     "SUPABASE_MIGRATION_FILES must include the Wave 3 PDF fidelity migration"

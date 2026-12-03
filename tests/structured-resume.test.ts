@@ -50,8 +50,9 @@ test("additive language proficiency migration and setup-supabase-db.ts register 
     "supabase/migrations/20261130000002_language_proficiency.sql",
     "supabase/migrations/20261202000001_wave2_career_memory_and_extension.sql",
     "supabase/migrations/20261203000001_user_job_states.sql",
-    "supabase/migrations/20261203000001_wave3_resume_pdf_fidelity.sql",
     "supabase/migrations/20261203000002_private_external_jobs_rls.sql",
+    "supabase/migrations/20261203000003_wave3_resume_pdf_fidelity.sql",
+    "supabase/migrations/20261203000004_private_external_jobs_partial_unique.sql",
   ]);
 });
 

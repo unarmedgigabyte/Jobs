@@ -54,7 +54,7 @@ export function CvSlotReplacementModal({
         <div className="mt-4 max-h-72 space-y-2 overflow-y-auto pr-1">
           {profiles.map((profile) => {
             const isSelected = selectedSlotId === profile.id;
-            const isPrimary =
+            const isActiveResume =
               activeProfileId !== null
                 ? profile.id === activeProfileId
                 : Boolean(profile.isActive);
@@ -82,7 +82,7 @@ export function CvSlotReplacementModal({
                       <span className="truncate text-sm font-semibold text-ink">
                         {profile.name}
                       </span>
-                      {isPrimary && (
+                      {isActiveResume && (
                         <span className="shrink-0 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
                           Active Resume
                         </span>

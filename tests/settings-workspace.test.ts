@@ -533,6 +533,60 @@ test("Slice 3: handleDeleteAccount requires typed DELETE confirmation and purges
   );
 });
 
+test("Slice 3b: handleDeleteAccount fallback buckets include resume-originals when listBuckets is unavailable", async () => {
+  const store = new InMemorySupabaseStore();
+  const anonClient = store.createClient({ role: "anon", userId: null });
+  const { data: signedUp } = await anonClient.auth.signUp({
+    email: "fallback-buckets@flowfru.test",
+    password: "password123",
+  });
+  assert.ok(signedUp.user);
+  const userId = signedUp.user.id;
+  const authClient = store.createClient({ role: "authenticated", userId });
+  const serviceClient = store.createClient({ role: "service_role" });
+
+  await serviceClient.from("users").insert({ id: userId, email: "fallback-buckets@flowfru.test" });
+
+  const purgedBuckets: string[] = [];
+  const adminWithoutListBuckets = Object.assign({}, serviceClient, {
+    auth: {
+      admin: {
+        deleteUser: async (id: string) => {
+          store.authUsers.delete(id);
+          return { data: { user: null }, error: null };
+        },
+      },
+    },
+    storage: {
+      from: (bucket: string) => ({
+        list: async () => ({ data: [{ name: "orig.pdf" }], error: null }),
+        remove: async () => {
+          purgedBuckets.push(bucket);
+          return { data: [], error: null };
+        },
+      }),
+    },
+  });
+
+  const res = await handleDeleteAccount(
+    new NextRequest("https://flowfru.test/api/account/delete", {
+      method: "POST",
+      body: JSON.stringify({ confirmation: "DELETE" }),
+    }),
+    {
+      supabase: authClient as never,
+      adminSupabase: adminWithoutListBuckets as never,
+    }
+  );
+  assert.equal(res.status, 200);
+  assert.deepEqual(purgedBuckets.sort(), [
+    "avatars",
+    "exports",
+    "resume-originals",
+    "resumes",
+  ]);
+});
+
 test("Slice 4: SettingsWorkspace renders Account & Security, AI Connection, Browser Extension, and Privacy & Data sections", () => {
   const html = renderToStaticMarkup(
     React.createElement(SettingsWorkspace, {

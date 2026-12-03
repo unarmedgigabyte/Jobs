@@ -226,6 +226,7 @@ async function purgeUserStorageFiles(
     bucketNames.add("resumes");
     bucketNames.add("avatars");
     bucketNames.add("exports");
+    bucketNames.add("resume-originals");
   }
 
   for (const bucketName of bucketNames) {

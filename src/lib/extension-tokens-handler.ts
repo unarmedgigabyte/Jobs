@@ -316,3 +316,17 @@ export async function revokeAutoConnectedExtensionTokens(
     .eq("label", AUTO_CONNECT_TOKEN_LABEL)
     .is("revoked_at", null);
 }
+
+/**
+ * Best-effort revocation of auto-connected Extension Tokens during sign-out.
+ */
+export async function safeRevokeAutoConnectedExtensionTokens(
+  supabase: unknown,
+  userId?: string | null
+): Promise<void> {
+  if (!userId) return;
+  await revokeAutoConnectedExtensionTokens(
+    supabase as ExtensionTokensSupabaseClient,
+    userId
+  ).catch(() => null);
+}
