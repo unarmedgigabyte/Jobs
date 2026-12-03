@@ -193,6 +193,7 @@ export async function handleRunTailoringHarness(
   const tweakHistory = Array.isArray(body.tweakHistory)
     ? (body.tweakHistory as TailoringChatMessage[])
     : undefined;
+  const onePageTarget = body.onePageTarget !== false;
 
   const scoringOptions =
     body.scoringOptions && typeof body.scoringOptions === "object"
@@ -243,6 +244,7 @@ export async function handleRunTailoringHarness(
         tweakHistory,
         provider,
         model,
+        onePageTarget,
       },
       {
         completeLlm,
