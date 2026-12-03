@@ -15,6 +15,8 @@ import {
 import { StructuredResumeForm } from "./StructuredResumeForm";
 import { PaperResumeCanvas } from "./PaperResumeCanvas";
 import { PdfExportBar } from "./PdfExportBar";
+import { BilingualCombobox } from "@/components/forms";
+import { TARGET_ROLE_OPTIONS } from "@/lib/structured-inputs";
 
 export interface CvSplitEditorProps {
   profile: CloudResumeProfile;
@@ -227,19 +229,14 @@ export function CvSplitEditor({
                 />
               </div>
               <div>
-                <label
-                  htmlFor="cv-editor-role"
-                  className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate"
-                >
-                  Target Role
-                </label>
-                <input
+                <BilingualCombobox
                   id="cv-editor-role"
-                  type="text"
+                  label="Target Role"
+                  compact
                   value={profile.targetRole}
-                  onChange={(e) => onTargetRoleChange(e.target.value)}
+                  onChange={onTargetRoleChange}
+                  options={TARGET_ROLE_OPTIONS}
                   placeholder="e.g. Senior Data Analyst"
-                  className="w-full rounded-xl border border-ink/15 bg-white px-3 py-2 text-xs text-ink focus:border-sky-deep focus:outline-none focus:ring-2 focus:ring-sky-soft"
                 />
               </div>
             </div>

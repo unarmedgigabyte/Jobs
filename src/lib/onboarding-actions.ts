@@ -6,10 +6,12 @@ import {
   OnboardingAuthError,
   saveBasicsStepDraft,
   saveCareerStepDraft,
+  saveEeoStepDraft,
   saveNameStepDraft,
   savePreferencesStepDraft,
   saveResumeStepDraft,
 } from "@/lib/onboarding-service";
+import { resolveOnboardingStepRedirect } from "@/lib/onboarding";
 
 function redirectOnError(stepPath: string, error: unknown): never {
   if (error instanceof OnboardingAuthError) {
@@ -26,7 +28,7 @@ export async function saveResumeStep(formData: FormData) {
   } catch (error) {
     redirectOnError("/onboarding/resume", error);
   }
-  redirect("/onboarding/name");
+  redirect(resolveOnboardingStepRedirect(formData.get("redirectTo"), "/onboarding/name"));
 }
 
 export async function saveNameStep(formData: FormData) {
@@ -35,7 +37,7 @@ export async function saveNameStep(formData: FormData) {
   } catch (error) {
     redirectOnError("/onboarding/name", error);
   }
-  redirect("/onboarding/career");
+  redirect(resolveOnboardingStepRedirect(formData.get("redirectTo"), "/onboarding/career"));
 }
 
 export async function saveCareerStep(formData: FormData) {
@@ -44,7 +46,7 @@ export async function saveCareerStep(formData: FormData) {
   } catch (error) {
     redirectOnError("/onboarding/career", error);
   }
-  redirect("/onboarding/eeo");
+  redirect(resolveOnboardingStepRedirect(formData.get("redirectTo"), "/onboarding/eeo"));
 }
 
 export async function saveBasicsStep(formData: FormData) {
@@ -66,6 +68,16 @@ export async function savePreferencesStep(formData: FormData) {
 }
 
 export async function finishOnboarding(formData: FormData) {
+  const stepRedirect = resolveOnboardingStepRedirect(formData.get("redirectTo"), "");
+  if (stepRedirect) {
+    try {
+      await saveEeoStepDraft(formData);
+    } catch (error) {
+      redirectOnError("/onboarding/eeo", error);
+    }
+    redirect(stepRedirect);
+  }
+
   let redirectTo = "/dashboard";
   try {
     const result = await completeOnboarding(formData);

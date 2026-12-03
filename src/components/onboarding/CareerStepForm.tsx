@@ -5,13 +5,10 @@ import Link from "next/link";
 import { OnboardingShell } from "@/components/onboarding/OnboardingShell";
 import { EmploymentTypeMultiSelect } from "@/components/onboarding/EmploymentTypeMultiSelect";
 import { CountryFlag, CountryMultiSelect, CountrySelect } from "@/components/geo";
-import { LanguageProficiencyEditor } from "@/components/forms";
+import { BilingualCombobox } from "@/components/forms";
 import { saveCareerStep } from "@/lib/onboarding-actions";
 import { normalizeCountryCodeList, type OnboardingDraft } from "@/lib/onboarding";
-import {
-  normalizeLanguageProficiencies,
-  type LanguageProficiencyEntry,
-} from "@/lib/structured-resume";
+import { TARGET_ROLE_OPTIONS } from "@/lib/structured-inputs";
 import { FIELD, LABEL } from "@/lib/field-styles";
 import { SubmitButton } from "@/components/ui/SubmitButton";
 import { CTA_FULL } from "@/lib/cta-styles";
@@ -67,9 +64,6 @@ export function CareerStepForm({ initialDraft, actionError }: CareerStepFormProp
   const [hideRestricted, setHideRestricted] = useState<boolean>(
     Boolean(initialDraft.hideRestrictedCitizenshipJobs)
   );
-  const [languageProficiencies, setLanguageProficiencies] = useState<LanguageProficiencyEntry[]>(
-    () => normalizeLanguageProficiencies(initialDraft.languageProficiencies)
-  );
 
   function handleAddSecondary() {
     setShowSecondary(true);
@@ -103,11 +97,6 @@ export function CareerStepForm({ initialDraft, actionError }: CareerStepFormProp
         )}
 
         {/* Hidden inputs when collapsible controls are closed */}
-        <input
-          type="hidden"
-          name="languageProficiencies"
-          value={JSON.stringify(languageProficiencies)}
-        />
         {!showSecondary && <input type="hidden" name="secondaryCitizenship" value="" />}
         {!showApplyScope && (
           <>
@@ -127,13 +116,14 @@ export function CareerStepForm({ initialDraft, actionError }: CareerStepFormProp
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <label className={LABEL}>Headline or target role</label>
-              <input
+              <BilingualCombobox
+                id="career-headline"
                 name="headline"
+                label="Headline or target role"
                 value={headline}
-                onChange={(e) => setHeadline(e.target.value)}
+                onChange={setHeadline}
+                options={TARGET_ROLE_OPTIONS}
                 placeholder="e.g. Senior Data Analyst or Full Stack Engineer"
-                className={`${FIELD} bg-white`}
               />
             </div>
 
@@ -340,25 +330,6 @@ export function CareerStepForm({ initialDraft, actionError }: CareerStepFormProp
               )}
             </div>
           )}
-        </section>
-
-        {/* Card 4: Language Proficiency (4-Dimension CEFR) */}
-        <section className="space-y-3 rounded-2xl border border-line bg-surface-raised/35 p-5">
-          <div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-sm font-semibold text-ink">Language Proficiency (CEFR)</h2>
-              <span className="rounded-full bg-sky-soft px-2 py-0.5 text-[11px] font-semibold text-sky-deep">
-                {languageProficiencies.length}
-              </span>
-            </div>
-            <p className="mt-0.5 text-xs text-slate">
-              Stored on your Candidate Profile for application autofill; Resume Profiles and ATS Vector PDFs show only Language (General).
-            </p>
-          </div>
-          <LanguageProficiencyEditor
-            value={languageProficiencies}
-            onChange={setLanguageProficiencies}
-          />
         </section>
 
         <div className="flex flex-col-reverse gap-3 pt-1 sm:flex-row sm:items-center">
