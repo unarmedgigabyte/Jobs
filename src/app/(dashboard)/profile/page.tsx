@@ -3,8 +3,6 @@ import {
   loadCandidateProfileAndEeo,
   type CandidateProfileAndEeoView,
 } from "@/lib/profile-service";
-import type { ExtensionTokenSummary } from "@/lib/extension-auth";
-import { listExtensionTokensForSession } from "@/lib/extension-tokens-handler";
 import { ProfileWorkspace } from "@/components/profile/ProfileWorkspace";
 
 export default async function ProfilePage({
@@ -16,14 +14,8 @@ export default async function ProfilePage({
 
   let data: CandidateProfileAndEeoView | null = null;
   let loadError: string | null = null;
-  let extensionTokens: ExtensionTokenSummary[] = [];
   try {
-    const [profileResult, tokensResult] = await Promise.all([
-      loadCandidateProfileAndEeo(),
-      listExtensionTokensForSession().catch(() => null),
-    ]);
-    data = profileResult;
-    extensionTokens = tokensResult ?? [];
+    data = await loadCandidateProfileAndEeo();
   } catch (err) {
     loadError =
       err instanceof Error ? err.message : "Failed to load Candidate Profile.";
@@ -67,7 +59,6 @@ export default async function ProfilePage({
       action={updateProfile}
       saved={saved === "1"}
       displayError={displayError}
-      initialExtensionTokens={extensionTokens}
     />
   );
 }

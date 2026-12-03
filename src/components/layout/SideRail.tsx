@@ -9,6 +9,7 @@ export const NAV_ITEMS = [
   { href: "/cv-customizer", label: "CV", requiresAuth: true },
   { href: "/memory", label: "Career Memory", requiresAuth: true },
   { href: "/profile", label: "Profile", requiresAuth: true },
+  { href: "/settings", label: "Settings", requiresAuth: true },
 ] as const;
 
 export interface SideRailProps {
