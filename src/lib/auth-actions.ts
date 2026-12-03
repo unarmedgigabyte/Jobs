@@ -8,6 +8,7 @@ import {
   executeLogin,
   executeSignup,
 } from "@/lib/auth-flow";
+import { safeRevokeAutoConnectedExtensionTokens } from "@/lib/extension-tokens-handler";
 
 async function resolveRequestOrigin(): Promise<string | undefined> {
   if (process.env.NEXT_PUBLIC_SITE_URL || process.env.NEXT_PUBLIC_APP_URL) {
@@ -44,6 +45,10 @@ export async function signup(formData?: FormData) {
 
 export async function logout() {
   const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser().catch(() => ({ data: { user: null } }));
+  await safeRevokeAutoConnectedExtensionTokens(supabase, user?.id);
   await supabase.auth.signOut();
   redirect("/");
 }

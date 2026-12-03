@@ -22,10 +22,94 @@ import {
 } from "../tailoring-drawer-session";
 import type {
   BulletVerificationWarning,
+  OnePageBudgetReport,
   VerificationGateResult,
 } from "./types";
 
 export const GROUNDING_REVIEW_THRESHOLD = 0.45;
+export const ONE_PAGE_MAX_WORDS = 450;
+export const ONE_PAGE_MAX_BULLET_WORDS = 25;
+export const ONE_PAGE_MAX_SUMMARY_WORDS = 55;
+
+export function countWords(text: string): number {
+  const trimmed = text.trim();
+  if (!trimmed) return 0;
+  return trimmed.split(/\s+/).length;
+}
+
+export function countStructuredResumeWords(
+  structured: StructuredResumeContent
+): number {
+  const parts: string[] = [
+    structured.contact.fullName,
+    structured.contact.email,
+    structured.contact.phone,
+    structured.contact.location,
+    structured.summary,
+    structured.skills.join(" "),
+  ];
+  for (const exp of structured.experience) {
+    parts.push(exp.title, exp.company, exp.location, exp.startDate, exp.endDate);
+    parts.push(...exp.bullets);
+  }
+  for (const edu of structured.education) {
+    parts.push(edu.school, edu.degree, edu.field, edu.startDate, edu.endDate);
+  }
+  for (const proj of structured.projects) {
+    parts.push(proj.name, proj.role ?? "", proj.startDate ?? "", proj.endDate ?? "");
+    parts.push(...proj.bullets);
+  }
+  for (const cert of structured.certifications ?? []) {
+    parts.push(cert.name, cert.issuer);
+  }
+  for (const lang of structured.languages ?? []) {
+    parts.push(lang.language, lang.general);
+  }
+  return countWords(parts.filter(Boolean).join(" "));
+}
+
+export function evaluateOnePageBudget(
+  structured: StructuredResumeContent,
+  enabled: boolean
+): OnePageBudgetReport {
+  const totalWords = countStructuredResumeWords(structured);
+  if (!enabled) {
+    return {
+      enabled: false,
+      totalWords,
+      maxWords: ONE_PAGE_MAX_WORDS,
+      withinBudget: true,
+      overBudgetPaths: [],
+    };
+  }
+
+  const overBudgetPaths: string[] = [];
+  if (countWords(structured.summary) > ONE_PAGE_MAX_SUMMARY_WORDS) {
+    overBudgetPaths.push("summary");
+  }
+  structured.experience.forEach((exp, i) => {
+    exp.bullets.forEach((bullet, j) => {
+      if (countWords(bullet) > ONE_PAGE_MAX_BULLET_WORDS) {
+        overBudgetPaths.push(`experience[${i}].bullets[${j}]`);
+      }
+    });
+  });
+  structured.projects.forEach((proj, i) => {
+    proj.bullets.forEach((bullet, j) => {
+      if (countWords(bullet) > ONE_PAGE_MAX_BULLET_WORDS) {
+        overBudgetPaths.push(`projects[${i}].bullets[${j}]`);
+      }
+    });
+  });
+
+  return {
+    enabled: true,
+    totalWords,
+    maxWords: ONE_PAGE_MAX_WORDS,
+    withinBudget: totalWords <= ONE_PAGE_MAX_WORDS && overBudgetPaths.length === 0,
+    overBudgetPaths,
+  };
+}
 
 // Ported from `srbhr/Resume-Matcher` (`improver.py:_INJECTION_PATTERNS`)
 const INJECTION_PATTERNS: readonly RegExp[] = [
@@ -383,6 +467,8 @@ export function enforceLockedFieldsAndVerify(params: {
   job?: Partial<JobPosting>;
   /** When true (default), offending bullets with hard hallucinations revert to safe original text. */
   revertHardViolations?: boolean;
+  /** When true, allows bullet trimming and flags units exceeding the 1-page word budget. */
+  onePageTarget?: boolean;
 }): VerificationGateResult {
   const {
     baseStructured,
@@ -390,6 +476,7 @@ export function enforceLockedFieldsAndVerify(params: {
     selectedKeywords,
     job,
     revertHardViolations = true,
+    onePageTarget = false,
   } = params;
 
   // Strictly filter to verified Career Memories ONLY — draft memories NEVER ground claims
@@ -534,6 +621,18 @@ export function enforceLockedFieldsAndVerify(params: {
       );
     }
 
+    // D. One-page word budget soft warning (does not revert to longer original text)
+    if (onePageTarget && !hardFailed) {
+      const unitWords = countWords(trimmedCandidate);
+      const limit =
+        path === "summary" ? ONE_PAGE_MAX_SUMMARY_WORDS : ONE_PAGE_MAX_BULLET_WORDS;
+      if (unitWords > limit) {
+        unitReasons.push(
+          `one_page_budget: exceeds concise one-page target (${unitWords} words; target <= ${limit})`
+        );
+      }
+    }
+
     if (unitReasons.length > 0) {
       bulletWarnings.push({
         path,
@@ -607,6 +706,31 @@ export function enforceLockedFieldsAndVerify(params: {
     sanitized.skills = admitted;
   }
 
+  const verifyBulletList = (
+    sectionPrefix: string,
+    baseBullets: string[],
+    candBullets: string[]
+  ): string[] => {
+    if (onePageTarget && candBullets.length > 0 && candBullets.length <= baseBullets.length) {
+      return candBullets
+        .filter((b): b is string => typeof b === "string" && Boolean(b.trim()))
+        .map((candBullet, bIdx) =>
+          checkUnit(
+            `${sectionPrefix}.bullets[${bIdx}]`,
+            baseBullets[bIdx] ?? baseBullets[0] ?? "",
+            candBullet
+          ).text
+        );
+    }
+    return baseBullets.map((baseBullet, bIdx) => {
+      const candBullet = candBullets[bIdx];
+      if (typeof candBullet !== "string" || !candBullet.trim()) {
+        return baseBullet;
+      }
+      return checkUnit(`${sectionPrefix}.bullets[${bIdx}]`, baseBullet, candBullet).text;
+    });
+  };
+
   // 5. Experience section — HARD-LOCK biographical identity (title, company, location, dates, current)
   if (allowedSections.has("experience") && candidateStructured.experience.length > 0) {
     if (candidateStructured.experience.length !== baseStructured.experience.length) {
@@ -658,17 +782,11 @@ export function enforceLockedFieldsAndVerify(params: {
           );
         }
 
-        const verifiedBullets = baseEntry.bullets.map((baseBullet, bIdx) => {
-          const candBullet = candEntry.bullets[bIdx];
-          if (typeof candBullet !== "string" || !candBullet.trim()) {
-            return baseBullet;
-          }
-          return checkUnit(
-            `experience[${idx}].bullets[${bIdx}]`,
-            baseBullet,
-            candBullet
-          ).text;
-        });
+        const verifiedBullets = verifyBulletList(
+          `experience[${idx}]`,
+          baseEntry.bullets,
+          candEntry.bullets
+        );
 
         // Always restore ALL locked identity fields strictly from baseEntry
         return {
@@ -730,17 +848,11 @@ export function enforceLockedFieldsAndVerify(params: {
           );
         }
 
-        const verifiedBullets = baseProj.bullets.map((baseBullet, bIdx) => {
-          const candBullet = candProj.bullets[bIdx];
-          if (typeof candBullet !== "string" || !candBullet.trim()) {
-            return baseBullet;
-          }
-          return checkUnit(
-            `projects[${idx}].bullets[${bIdx}]`,
-            baseBullet,
-            candBullet
-          ).text;
-        });
+        const verifiedBullets = verifyBulletList(
+          `projects[${idx}]`,
+          baseProj.bullets,
+          candProj.bullets
+        );
 
         return {
           ...baseProj,

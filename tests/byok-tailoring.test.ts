@@ -59,7 +59,7 @@ test("GET, PUT, and DELETE /api/byok enforce Supabase authentication with 401", 
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         provider: "openai",
-        model: "gpt-6.2-sol",
+        model: "gpt-4o",
         apiKey: "sk-proj-secret123456",
       }),
     }),
@@ -103,7 +103,7 @@ test("PUT /api/byok encrypts credentials in users.byok_credentials_encrypted and
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           provider: "anthropic",
-          model: "claude-sonnet-5-5",
+          model: "claude-sonnet-4-5-20250929",
           apiKey: secretKey,
         }),
       }),
@@ -115,7 +115,7 @@ test("PUT /api/byok encrypts credentials in users.byok_credentials_encrypted and
     const saveBody = JSON.parse(saveText);
     assert.equal(saveBody.configured, true);
     assert.equal(saveBody.activeProvider, "anthropic");
-    assert.equal(saveBody.activeModel, "claude-sonnet-5-5");
+    assert.equal(saveBody.activeModel, "claude-sonnet-4-5-20250929");
     assert.ok(saveBody.maskedKey?.endsWith("9876"));
 
     // Verify raw DB column stores an encrypted AES-256-GCM envelope, never plaintext
@@ -142,7 +142,7 @@ test("PUT /api/byok encrypts credentials in users.byok_credentials_encrypted and
     const getBody = JSON.parse(getText);
     assert.equal(getBody.configured, true);
     assert.equal(getBody.activeProvider, "anthropic");
-    assert.equal(getBody.activeModel, "claude-sonnet-5-5");
+    assert.equal(getBody.activeModel, "claude-sonnet-4-5-20250929");
     assert.equal(getBody.providers.anthropic.configured, true);
     assert.equal(getBody.providers.openai.configured, false);
 
@@ -208,7 +208,7 @@ test("PUT /api/byok rejects invalid providers/models and fails loudly when ENCRY
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           provider: "gemini",
-          model: "gemini-4-hydrogen",
+          model: "gemini-2.5-flash",
           apiKey: "AIzaSy-secret-gemini-key-1234",
         }),
       }),
@@ -241,7 +241,7 @@ test("POST /api/llm/generate enforces auth, ignores client-supplied apiKey, and 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           provider: "openai",
-          model: "gpt-6.2-sol",
+          model: "gpt-4o",
           messages: [{ role: "user", content: "Tailor my resume" }],
         }),
       }),
@@ -257,7 +257,7 @@ test("POST /api/llm/generate enforces auth, ignores client-supplied apiKey, and 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           provider: "openai",
-          model: "gpt-6.2-sol",
+          model: "gpt-4o",
           apiKey: "sk-smuggled-plaintext-key",
           messages: [{ role: "user", content: "Tailor my resume" }],
         }),
@@ -294,7 +294,7 @@ test("POST /api/llm/generate rejects non-allowlisted models with 400", async () 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           provider: "gemini",
-          model: "gemini-4-hydrogen",
+          model: "gemini-2.5-flash",
           apiKey: "AIzaSy-valid-key-9999",
         }),
       }),
@@ -346,7 +346,7 @@ test("POST /api/llm/generate decrypts Gemini BYOK Key server-side, uses x-goog-a
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           provider: "gemini",
-          model: "gemini-4-hydrogen",
+          model: "gemini-2.5-flash",
           apiKey: geminiSecret,
         }),
       }),
@@ -393,7 +393,7 @@ test("POST /api/llm/generate decrypts Gemini BYOK Key server-side, uses x-goog-a
     );
     assert.equal(
       captured.url,
-      "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent"
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
     );
     assert.equal(
       captured.headers?.["x-goog-api-key"],
@@ -408,7 +408,7 @@ test("POST /api/llm/generate decrypts Gemini BYOK Key server-side, uses x-goog-a
     const data = await res.json();
     assert.equal(data.content, "OK");
     assert.equal(data.provider, "gemini");
-    assert.equal(data.model, "gemini-4-hydrogen");
+    assert.equal(data.model, "gemini-2.5-flash");
   });
 });
 
@@ -430,7 +430,7 @@ test("POST /api/llm/generate decrypts Anthropic/OpenAI keys and maps provider ti
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           provider: "anthropic",
-          model: "claude-sonnet-5-5",
+          model: "claude-sonnet-4-5-20250929",
           apiKey: anthropicSecret,
         }),
       }),
@@ -444,7 +444,7 @@ test("POST /api/llm/generate decrypts Anthropic/OpenAI keys and maps provider ti
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           provider: "anthropic",
-          model: "claude-sonnet-5-5",
+          model: "claude-sonnet-4-5-20250929",
           messages: [{ role: "user", content: "Tailor bullets" }],
         }),
       }),
@@ -719,7 +719,7 @@ test("runTailoringSession sends no client apiKey, forwards ticked-only prompt th
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           provider: "openai",
-          model: "gpt-6.2-sol",
+          model: "gpt-4o",
           apiKey: openaiSecret,
         }),
       }),
@@ -734,14 +734,14 @@ test("runTailoringSession sends no client apiKey, forwards ticked-only prompt th
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           provider: "openai",
-          model: "gpt-6-luna",
+          model: "gpt-4o-mini",
         }),
       }),
       { supabase }
     );
     assert.equal(switchModelRes.status, 200);
     const switchBody = await switchModelRes.json();
-    assert.equal(switchBody.activeModel, "gpt-6-luna");
+    assert.equal(switchBody.activeModel, "gpt-4o-mini");
 
     const profile: ResumeProfile = {
       id: "prof-1",
@@ -781,7 +781,7 @@ test("runTailoringSession sends no client apiKey, forwards ticked-only prompt th
           capturedUpstreamAuth = new Headers(upstreamInit?.headers).get("authorization");
           assert.ok(upstreamInit?.signal instanceof AbortSignal);
           const upstreamBody = JSON.parse(String(upstreamInit?.body ?? "{}"));
-          assert.equal(upstreamBody.model, "gpt-6-luna");
+          assert.equal(upstreamBody.model, "gpt-4o-mini");
           capturedUpstreamPrompt = upstreamBody.messages
             .map((m: { content: string }) => m.content)
             .join("\n");

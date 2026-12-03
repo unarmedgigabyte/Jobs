@@ -434,6 +434,19 @@ test("job_postings enforces public active reads, write boundaries, unique source
   assert.equal(manualJob.error, null);
   assert.equal(manualJob.data?.submitted_by_user_id, alice.id);
 
+  // Private External Job RLS: Alice sees her own External Job + catalog roles;
+  // Bob and anon see only catalog roles (never Alice's External Job).
+  const aliceRead = await aliceClient.from("job_postings").select("id");
+  assert.ok(aliceRead.data?.some((r) => r.id === manualJob.data!.id));
+
+  const bobRead = await bobClient.from("job_postings").select("id");
+  assert.equal(bobRead.data?.some((r) => r.id === manualJob.data!.id), false);
+  assert.ok(bobRead.data && bobRead.data.length >= 1, "Bob still sees shared catalog jobs");
+
+  const anonRead = await store.asAnon().from("job_postings").select("id");
+  assert.equal(anonRead.data?.some((r) => r.id === manualJob.data!.id), false);
+  assert.ok(anonRead.data && anonRead.data.length >= 1, "Anon still sees shared catalog jobs");
+
   // Bob cannot update or delete Alice's Manual Job Entry or service-role postings
   const bobEdit = await bobClient
     .from("job_postings")

@@ -7,6 +7,7 @@
  */
 
 import {
+  attemptSilentAutoConnect,
   clipJobToFlowFru,
   connectWithToken,
   draftOpenEndedAnswer,
@@ -40,11 +41,16 @@ function extractOrigin(url) {
   }
 }
 
-function isProfilePath(url) {
+function isAllowedConnectPath(url) {
   if (typeof url !== "string" || !url) return false;
   try {
     const parsed = new URL(url);
-    return parsed.pathname === "/profile" || parsed.pathname.startsWith("/profile/");
+    return (
+      parsed.pathname === "/profile" ||
+      parsed.pathname.startsWith("/profile/") ||
+      parsed.pathname === "/settings" ||
+      parsed.pathname.startsWith("/settings/")
+    );
   } catch {
     return false;
   }
@@ -56,6 +62,29 @@ function isProfilePath(url) {
 export function createBackgroundController(options = {}) {
   const { chromeApi, fetchImpl, now = () => new Date() } = options;
   const deps = { chromeApi, fetchImpl, now };
+  let suppressAutoConnect = false;
+
+  async function detectOpenFlowFruOrigin() {
+    if (!chromeApi?.tabs?.query) return null;
+    try {
+      const tabs = await chromeApi.tabs.query({});
+      for (const tab of tabs || []) {
+        const origin = extractOrigin(tab?.url || "");
+        if (!origin) continue;
+        if (
+          origin === "http://localhost:3000" ||
+          origin === "http://127.0.0.1:3000" ||
+          origin === "https://flowfru.com" ||
+          /^https:\/\/[a-z0-9-]+\.flowfru\.com$/i.test(origin)
+        ) {
+          return origin;
+        }
+      }
+    } catch {
+      // Ignore tab query errors
+    }
+    return null;
+  }
 
   async function buildStatusResponse() {
     const [consent, config, pendingHandoff] = await Promise.all([
@@ -86,10 +115,45 @@ export function createBackgroundController(options = {}) {
     const payload = message?.payload ?? {};
 
     switch (type) {
-      case "GET_STATUS":
+      case "GET_STATUS": {
+        const [consent, config, pendingHandoff] = await Promise.all([
+          getConsentState(chromeApi),
+          getConnectionConfig(chromeApi),
+          getPendingConnectHandoffSession(chromeApi),
+        ]);
+
+        if (consent.consentAccepted) {
+          if (config.extensionToken) {
+            const health = await verifyExtensionHealth(deps, {
+              appBaseUrl: config.appBaseUrl,
+              token: config.extensionToken,
+            });
+            if (!health.ok && health.code === "UNAUTHORIZED") {
+              await disconnectAndWipe(chromeApi);
+            }
+          } else if (!suppressAutoConnect && !pendingHandoff?.token) {
+            const detectedOrigin =
+              payload.appBaseUrl || (await detectOpenFlowFruOrigin()) || config.appBaseUrl;
+            await attemptSilentAutoConnect(deps, { appBaseUrl: detectedOrigin });
+          }
+        }
         return buildStatusResponse();
+      }
+
+      case "AUTO_CONNECT": {
+        suppressAutoConnect = false;
+        const config = await getConnectionConfig(chromeApi);
+        const detectedOrigin =
+          payload.appBaseUrl || (await detectOpenFlowFruOrigin()) || config.appBaseUrl;
+        const result = await attemptSilentAutoConnect(deps, {
+          appBaseUrl: detectedOrigin,
+        });
+        const status = await buildStatusResponse();
+        return { ...status, autoConnectResult: result };
+      }
 
       case "SAVE_CONSENT": {
+        suppressAutoConnect = false;
         const consent = await saveConsentState(chromeApi, {
           consentAccepted: payload.consentAccepted === true,
           eeoAutofillOptIn: payload.eeoAutofillOptIn === true,
@@ -127,6 +191,7 @@ export function createBackgroundController(options = {}) {
       }
 
       case "CONNECT_TOKEN": {
+        suppressAutoConnect = false;
         const result = await connectWithToken(deps, {
           appBaseUrl: payload.appBaseUrl,
           token: payload.token,
@@ -137,6 +202,7 @@ export function createBackgroundController(options = {}) {
       }
 
       case "CONNECT_HANDOFF": {
+        suppressAutoConnect = false;
         const token = typeof payload.token === "string" ? payload.token.trim() : "";
         if (!token || !token.startsWith("ffru_ext_")) {
           return {
@@ -157,12 +223,12 @@ export function createBackgroundController(options = {}) {
           !senderOrigin ||
           !requestedOrigin ||
           senderOrigin !== requestedOrigin ||
-          !isProfilePath(senderUrl)
+          !isAllowedConnectPath(senderUrl)
         ) {
           return {
             ok: false,
             code: "ORIGIN_MISMATCH",
-            error: "1-click connection handoff is only accepted from FlowFRU /profile.",
+            error: "1-click connection handoff is only accepted from FlowFRU /profile or /settings.",
           };
         }
 
@@ -205,6 +271,7 @@ export function createBackgroundController(options = {}) {
         });
 
       case "DISCONNECT_AND_WIPE": {
+        suppressAutoConnect = true;
         await disconnectAndWipe(chromeApi);
         const status = await buildStatusResponse();
         return { ...status, wiped: true };

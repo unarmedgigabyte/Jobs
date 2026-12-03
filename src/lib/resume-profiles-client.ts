@@ -4,6 +4,7 @@ import type {
   StructuredResumeContent,
   SyncedCareerSnapshot,
 } from "@/lib/types";
+import type { PdfStyleProfile } from "@/lib/pdf/style-dna";
 
 export const MAX_RESUME_PROFILES = 5;
 export const RESUME_PROFILES_CHANGED_EVENT = "flowfru:resume-profiles-changed";
@@ -93,6 +94,8 @@ export async function createCloudResumeProfile(input: {
   isActive?: boolean;
   overrideProfileId?: string;
   syncToProfile?: boolean;
+  styleProfile?: PdfStyleProfile | null;
+  hasUserEdits?: boolean;
 }): Promise<ResumeProfileMutationResponse> {
   const res = await fetch("/api/resumes", {
     method: "POST",
@@ -120,6 +123,39 @@ export async function overrideCloudResumeProfile(
     ...input,
     overrideProfileId,
   });
+}
+
+export async function uploadCloudResumeOriginal(
+  id: string,
+  file: File
+): Promise<ResumeProfileMutationResponse> {
+  const formData = new FormData();
+  formData.append("file", file);
+  const res = await fetch(`/api/resumes/${encodeURIComponent(id)}/original`, {
+    method: "POST",
+    body: formData,
+  });
+  const payload = await parseResponseJson<ResumeProfileMutationResponse>(res);
+  notifyResumeProfilesChanged(payload);
+  return payload;
+}
+
+export function buildResumePdfDownloadUrl(
+  id: string,
+  options: {
+    templateFormat?: "name-company-role" | "name-role" | "name-resume" | "custom";
+    company?: string;
+    jobTitle?: string;
+    fileName?: string;
+  } = {}
+): string {
+  const params = new URLSearchParams();
+  if (options.templateFormat) params.set("templateFormat", options.templateFormat);
+  if (options.company) params.set("company", options.company);
+  if (options.jobTitle) params.set("jobTitle", options.jobTitle);
+  if (options.fileName) params.set("fileName", options.fileName);
+  const qs = params.toString();
+  return `/api/resumes/${encodeURIComponent(id)}/pdf${qs ? `?${qs}` : ""}`;
 }
 
 export async function duplicateCloudResumeProfile(

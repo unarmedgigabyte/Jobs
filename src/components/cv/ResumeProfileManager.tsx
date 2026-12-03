@@ -9,22 +9,30 @@ import type {
   StructuredResumeContent,
 } from "@/lib/types";
 import type { LanguageProficiencyEntry } from "@/lib/structured-resume";
-import { mergeParsedLanguageProficiencies } from "@/lib/structured-inputs";
+import {
+  mergeParsedLanguageProficiencies,
+  TARGET_ROLE_OPTIONS,
+} from "@/lib/structured-inputs";
+import { BilingualCombobox } from "@/components/forms";
 import {
   MAX_RESUME_PROFILES,
   ResumeProfileApiError,
+  buildResumePdfDownloadUrl,
   createCloudResumeProfile,
   deleteCloudResumeProfile,
   fetchResumeProfiles,
   setActiveCloudResumeProfile,
   syncCloudResumeProfileToProfile,
   updateCloudResumeProfile,
+  uploadCloudResumeOriginal,
 } from "@/lib/resume-profiles-client";
 import {
-  buildCvPdfExport,
   buildParsedCvCreatePayload,
+  type ParsedCvCreatePayload,
 } from "@/lib/cv-workspace";
+import type { PdfStyleProfile } from "@/lib/pdf/style-dna";
 import { CvManagementTable } from "./CvManagementTable";
+import { CvSlotReplacementModal } from "./CvSlotReplacementModal";
 import { CvSplitEditor } from "./CvSplitEditor";
 import { TailoringSessionWorkspace } from "./TailoringSessionWorkspace";
 
@@ -118,6 +126,21 @@ export function ResumeProfileManager({
   const [newProfileName, setNewProfileName] = useState("");
   const [newProfileTargetRole, setNewProfileTargetRole] = useState("");
   const [createError, setCreateError] = useState<string | null>(null);
+
+  // 5-Slot Replacement Picker Modal
+  const [pendingReplacement, setPendingReplacement] = useState<{
+    createPayload: ParsedCvCreatePayload | {
+      name: string;
+      targetRole: string;
+      isActive: boolean;
+    };
+    styleProfile?: PdfStyleProfile | null;
+    originalPdfFile?: File;
+    sourceFileName?: string;
+    languageProficiencies?: LanguageProficiencyEntry[];
+  } | null>(null);
+  const [selectedReplaceSlotId, setSelectedReplaceSlotId] = useState<string>("");
+  const [replaceError, setReplaceError] = useState<string | null>(null);
 
   useEffect(() => {
     if (initialProfiles !== undefined) return;
@@ -362,10 +385,15 @@ export function ResumeProfileManager({
   };
 
   const handleExportPdf = (profile: CloudResumeProfile) => {
-    const { doc, fileName } = buildCvPdfExport(profile, {
-      candidateLanguages: localCandidateLanguages,
+    const url = buildResumePdfDownloadUrl(profile.id, {
+      jobTitle: profile.targetRole,
     });
-    doc.save(fileName);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${profile.name}.pdf`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
   };
 
   const handleDeleteProfile = async (profile: CloudResumeProfile) => {
@@ -407,6 +435,49 @@ export function ResumeProfileManager({
     }
   };
 
+  const syncParsedLanguagesToProfile = async (
+    parsedLanguages: LanguageProficiencyEntry[] | undefined
+  ) => {
+    if (!Array.isArray(parsedLanguages) || parsedLanguages.length === 0) return;
+    const optimisticallyMerged = mergeParsedLanguageProficiencies(
+      localCandidateLanguages,
+      parsedLanguages
+    );
+    setLocalCandidateLanguages(optimisticallyMerged);
+
+    try {
+      const langRes = await fetch("/api/profile", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          languageProficiencies: parsedLanguages,
+        }),
+      });
+      if (langRes.ok) {
+        const langPayload = (await langRes.json().catch(() => null)) as {
+          languageProficiencies?: LanguageProficiencyEntry[];
+        } | null;
+        if (Array.isArray(langPayload?.languageProficiencies)) {
+          setLocalCandidateLanguages(langPayload.languageProficiencies);
+        }
+      }
+    } catch {
+      // Keep optimistic local merge so preview renders Language (General) immediately
+    }
+  };
+
+  const openSlotReplacementPicker = (
+    pending: NonNullable<typeof pendingReplacement>
+  ) => {
+    const defaultSlot =
+      profiles.find((p) => p.id !== activeProfileId && !p.isActive)?.id ??
+      profiles[0]?.id ??
+      "";
+    setSelectedReplaceSlotId(defaultSlot);
+    setReplaceError(null);
+    setPendingReplacement(pending);
+  };
+
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -443,38 +514,37 @@ export function ResumeProfileManager({
       }
 
       const createPayload = buildParsedCvCreatePayload(data, file.name, profiles.length);
-      const saved = await createCloudResumeProfile(createPayload);
+      const styleProfile = (data.styleProfile as PdfStyleProfile | undefined) ?? null;
+      const originalPdfFile = lowerName.endsWith(".pdf") ? file : undefined;
 
-      if (
-        Array.isArray(data.languageProficiencies) &&
-        data.languageProficiencies.length > 0
-      ) {
-        const optimisticallyMerged = mergeParsedLanguageProficiencies(
-          localCandidateLanguages,
-          data.languageProficiencies
-        );
-        setLocalCandidateLanguages(optimisticallyMerged);
+      if (profiles.length >= MAX_RESUME_PROFILES) {
+        openSlotReplacementPicker({
+          createPayload,
+          styleProfile,
+          originalPdfFile,
+          sourceFileName: file.name,
+          languageProficiencies: Array.isArray(data.languageProficiencies)
+            ? (data.languageProficiencies as LanguageProficiencyEntry[])
+            : undefined,
+        });
+        return;
+      }
 
+      let saved = await createCloudResumeProfile({
+        ...createPayload,
+        styleProfile,
+        hasUserEdits: false,
+      });
+
+      if (originalPdfFile) {
         try {
-          const langRes = await fetch("/api/profile", {
-            method: "PUT",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              languageProficiencies: data.languageProficiencies,
-            }),
-          });
-          if (langRes.ok) {
-            const langPayload = (await langRes.json().catch(() => null)) as {
-              languageProficiencies?: LanguageProficiencyEntry[];
-            } | null;
-            if (Array.isArray(langPayload?.languageProficiencies)) {
-              setLocalCandidateLanguages(langPayload.languageProficiencies);
-            }
-          }
+          saved = await uploadCloudResumeOriginal(saved.profile.id, originalPdfFile);
         } catch {
-          // Keep optimistic local merge so preview renders Language (General) immediately
+          // Keep parsed Resume Profile if Storage upload fails transiently
         }
       }
+
+      await syncParsedLanguagesToProfile(data.languageProficiencies);
 
       setProfiles(saved.profiles);
       setActiveProfileId(saved.activeProfileId);
@@ -500,16 +570,27 @@ export function ResumeProfileManager({
     if (!newProfileName.trim()) return;
 
     await flushPendingSave();
+
+    const createPayload = {
+      name: newProfileName.trim(),
+      targetRole: newProfileTargetRole.trim() || "Data & Tech Specialist",
+      isActive: profiles.length === 0,
+    };
+
+    if (profiles.length >= MAX_RESUME_PROFILES) {
+      setIsCreateOpen(false);
+      setNewProfileName("");
+      setNewProfileTargetRole("");
+      openSlotReplacementPicker({ createPayload });
+      return;
+    }
+
     setIsMutating(true);
     setCreateError(null);
     setErrorBanner(null);
     setStatusBanner(null);
     try {
-      const payload = await createCloudResumeProfile({
-        name: newProfileName.trim(),
-        targetRole: newProfileTargetRole.trim() || "Data & Tech Specialist",
-        isActive: profiles.length === 0,
-      });
+      const payload = await createCloudResumeProfile(createPayload);
       setProfiles(payload.profiles);
       setActiveProfileId(payload.activeProfileId);
       setSelectedProfileId(payload.profile.id);
@@ -524,6 +605,57 @@ export function ResumeProfileManager({
           ? err.message
           : "Failed to create Resume Profile.";
       setCreateError(message);
+      setErrorBanner(message);
+    } finally {
+      setIsMutating(false);
+    }
+  };
+
+  const handleConfirmSlotReplacement = async () => {
+    if (!pendingReplacement || !selectedReplaceSlotId) return;
+
+    setIsMutating(true);
+    setReplaceError(null);
+    setErrorBanner(null);
+    setStatusBanner(null);
+    try {
+      let saved = await createCloudResumeProfile({
+        ...pendingReplacement.createPayload,
+        overrideProfileId: selectedReplaceSlotId,
+        styleProfile: pendingReplacement.styleProfile ?? null,
+        hasUserEdits: false,
+      });
+
+      if (pendingReplacement.originalPdfFile) {
+        try {
+          saved = await uploadCloudResumeOriginal(
+            saved.profile.id,
+            pendingReplacement.originalPdfFile
+          );
+        } catch {
+          // Keep replaced Resume Profile if Storage upload fails transiently
+        }
+      }
+
+      await syncParsedLanguagesToProfile(pendingReplacement.languageProficiencies);
+
+      setProfiles(saved.profiles);
+      setActiveProfileId(saved.activeProfileId);
+      setSelectedProfileId(saved.profile.id);
+      const sourceLabel = pendingReplacement.sourceFileName
+        ? ` from "${pendingReplacement.sourceFileName}"`
+        : "";
+      setPendingReplacement(null);
+      setViewMode("editor");
+      setStatusBanner(
+        `Replaced slot with "${saved.profile.name}"${sourceLabel}.`
+      );
+    } catch (err) {
+      const message =
+        err instanceof ResumeProfileApiError || err instanceof Error
+          ? err.message
+          : "Failed to replace Resume Profile slot.";
+      setReplaceError(message);
       setErrorBanner(message);
     } finally {
       setIsMutating(false);
@@ -743,15 +875,13 @@ export function ResumeProfileManager({
                 />
               </div>
               <div>
-                <label className="mb-1.5 block text-xs font-semibold text-slate">
-                  Target Role
-                </label>
-                <input
-                  type="text"
+                <BilingualCombobox
+                  id="create-cv-target-role"
+                  label="Target Role"
                   value={newProfileTargetRole}
-                  onChange={(e) => setNewProfileTargetRole(e.target.value)}
+                  onChange={setNewProfileTargetRole}
+                  options={TARGET_ROLE_OPTIONS}
                   placeholder="e.g. Analytics Engineer"
-                  className="w-full rounded-xl border border-ink/15 px-3.5 py-2.5 text-sm text-ink focus:border-sky-deep focus:outline-none focus:ring-2 focus:ring-sky-soft"
                 />
               </div>
               <div className="flex justify-end gap-2 pt-2">
@@ -773,6 +903,23 @@ export function ResumeProfileManager({
             </form>
           </div>
         </div>
+      )}
+      {/* 5-Slot Replacement Picker Modal */}
+      {pendingReplacement && (
+        <CvSlotReplacementModal
+          profiles={profiles}
+          activeProfileId={activeProfileId}
+          pendingTitle={pendingReplacement.createPayload.name}
+          selectedSlotId={selectedReplaceSlotId}
+          isSubmitting={isMutating}
+          error={replaceError}
+          onSelectSlot={setSelectedReplaceSlotId}
+          onConfirm={() => void handleConfirmSlotReplacement()}
+          onCancel={() => {
+            setPendingReplacement(null);
+            setReplaceError(null);
+          }}
+        />
       )}
     </div>
   );

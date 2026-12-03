@@ -1,4 +1,5 @@
 import type { StructuredResumeContent } from "./structured-resume";
+import type { PdfStyleProfile } from "./pdf/style-dna";
 
 export type MultidimensionalScoreBreakdown = {
   overall: number; // 0-100 composite percentage
@@ -55,6 +56,8 @@ export type JobPosting = {
   requiredSkills?: string[];
   /** Full job description (HTML or plain text) — shown when a listing expands. */
   description?: string;
+  /** Safe semantic HTML job description preserved for structured block parsing. */
+  descriptionHtml?: string;
   /** The real listing on the company's own site/board. */
   url?: string;
   /** ISO-2 country code from canonical job_postings schema (defaults to "MX"). */
@@ -85,6 +88,16 @@ export type JobPosting = {
   multidimensionalScore?: MultidimensionalScoreBreakdown;
   /** Secondary Tailoring Potential unlocked by verified Career Memory (never inflates matchScore). */
   tailoringPotential?: TailoringPotentialSummary;
+  /** Owner user ID when captured as a private External Job. */
+  submittedByUserId?: string | null;
+  /** True when the posting is a candidate-captured External Job. */
+  isExternal?: boolean;
+  /** Per-user Liked state from user_job_states. */
+  isLiked?: boolean;
+  likedAt?: string | null;
+  /** Per-user Applied state from user_job_states. */
+  isApplied?: boolean;
+  appliedAt?: string | null;
 };
 
 export type CvDiffEntry = {
@@ -112,6 +125,9 @@ export type ResumeProfile = {
   parsedSkills?: string[];
   isActive?: boolean;
   isMaster?: boolean;
+  originalFilePath?: string | null;
+  styleProfile?: PdfStyleProfile | null;
+  hasUserEdits?: boolean;
   createdAt?: string;
 };
 
@@ -124,6 +140,9 @@ export type CloudResumeProfile = {
   parsedSkills: string[];
   isActive: boolean;
   isMaster: boolean;
+  originalFilePath?: string | null;
+  styleProfile?: PdfStyleProfile | null;
+  hasUserEdits?: boolean;
   createdAt: string;
   updatedAt: string;
 };

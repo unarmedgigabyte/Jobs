@@ -5,7 +5,10 @@ import {
   createInMemorySupabaseStore,
   seedAuthUser,
 } from "./helpers/in-memory-supabase";
-import { saveByokCredentials } from "../src/lib/llm/byok-service";
+import {
+  deleteByokCredentials,
+  saveByokCredentials,
+} from "../src/lib/llm/byok-service";
 import {
   handleUpdateCareerMemory,
   handleVerifyCareerMemoriesBatch,
@@ -80,7 +83,45 @@ test("Slice 2: Career Interview session endpoints reject unauthenticated request
   assert.equal(resTurn.status, 401);
 });
 
+test("Ticket #74: Career Interview session creation rejects unconfigured accounts with 422 without creating a session", async () => {
+  const prevMasterKey = process.env.ENCRYPTION_MASTER_KEY;
+  process.env.ENCRYPTION_MASTER_KEY = randomBytes(32).toString("base64");
+
+  try {
+    const store = createInMemorySupabaseStore();
+    const alice = seedAuthUser(store, {
+      email: "alice-no-ai@flowfru.test",
+      createPublicUser: true,
+    });
+    const aliceClient = store.asUser(alice.id);
+
+    const resCreate = await handleCreateCareerInterviewSession(
+      makeJsonRequest("http://localhost/api/career-interview/sessions", "POST", {
+        mode: "standalone",
+        targetRoleOrProject: "Payments Warehouse Migration",
+      }),
+      { supabase: aliceClient }
+    );
+    assert.equal(resCreate.status, 422);
+    const body = await resCreate.json();
+    assert.match(String(body.error), /AI Connection|OpenRouter|API key/i);
+
+    const listRes = await handleListCareerInterviewSessions(
+      new Request("http://localhost/api/career-interview/sessions"),
+      { supabase: aliceClient }
+    );
+    assert.equal(listRes.status, 200);
+    assert.equal((await listRes.json()).sessions.length, 0);
+  } finally {
+    process.env.ENCRYPTION_MASTER_KEY = prevMasterKey;
+  }
+});
+
 test("Slice 2: Standalone and job-contextual session creation, pause/reload/resume lifecycle, and RLS isolation", async () => {
+  const prevMasterKey = process.env.ENCRYPTION_MASTER_KEY;
+  process.env.ENCRYPTION_MASTER_KEY = randomBytes(32).toString("base64");
+
+  try {
   const store = createInMemorySupabaseStore();
   const alice = seedAuthUser(store, {
     email: "alice@flowfru.test",
@@ -94,6 +135,14 @@ test("Slice 2: Standalone and job-contextual session creation, pause/reload/resu
   const aliceClient = store.asUser(alice.id);
   const bobClient = store.asUser(bob.id);
   const serviceClient = store.asServiceRole();
+
+  await saveByokCredentials(
+    {
+      provider: "openrouter",
+      apiKey: "sk-or-test-alice-key",
+    },
+    { supabase: aliceClient }
+  );
 
   // Seed an active Resume Profile for Alice with an unquantified bullet
   await aliceClient.from("resume_profiles").insert({
@@ -275,6 +324,9 @@ test("Slice 2: Standalone and job-contextual session creation, pause/reload/resu
     { supabase: bobClient }
   );
   assert.equal(bobDelete.status, 404);
+  } finally {
+    process.env.ENCRYPTION_MASTER_KEY = prevMasterKey;
+  }
 });
 
 test("Slice 3: Turn execution uses server-side encrypted BYOK Key, tracks token telemetry, extracts draft memories, and integrates with metric edits + batch verification", async () => {
@@ -288,6 +340,15 @@ test("Slice 3: Turn execution uses server-side encrypted BYOK Key, tracks token 
       createPublicUser: true,
     });
     const aliceClient = store.asUser(alice.id);
+
+    // Configure AI Connection to create session, then disconnect to verify turn gating
+    await saveByokCredentials(
+      {
+        provider: "anthropic",
+        apiKey: "sk-ant-test-secret-career-interview-key",
+      },
+      { supabase: aliceClient }
+    );
 
     // Create standalone session
     const createRes = await handleCreateCareerInterviewSession(
@@ -303,7 +364,8 @@ test("Slice 3: Turn execution uses server-side encrypted BYOK Key, tracks token 
     const created = await createRes.json();
     const sessionId = created.session.id as string;
 
-    // 1. Without a BYOK Key, turn fails cleanly with 422
+    // 1. After disconnecting AI Connection, turn fails cleanly with 422
+    await deleteByokCredentials(undefined, { supabase: aliceClient });
     const noByokRes = await handleCareerInterviewTurn(
       makeJsonRequest(
         `http://localhost/api/career-interview/sessions/${sessionId}/turn`,

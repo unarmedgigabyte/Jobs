@@ -64,6 +64,15 @@ export interface IngestSupabaseClient {
           column: "last_seen_at",
           value: string
         ): {
+          is(
+            column: "submitted_by_user_id",
+            value: null
+          ): {
+            select(columns?: string): PromiseLike<{
+              data: Array<{ id: string }> | null;
+              error: { message: string } | null;
+            }>;
+          };
           select(columns?: string): PromiseLike<{
             data: Array<{ id: string }> | null;
             error: { message: string } | null;
@@ -383,6 +392,7 @@ export async function closeStaleJobPostings(
     .update({ status: "closed" })
     .eq("status", "active")
     .lte("last_seen_at", cutoffIso)
+    .is("submitted_by_user_id", null)
     .select("id");
 
   if (error) {

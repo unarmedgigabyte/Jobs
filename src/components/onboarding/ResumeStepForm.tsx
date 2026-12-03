@@ -21,6 +21,7 @@ import {
   type StructuredResumeContent,
 } from "@/lib/structured-resume";
 import { DEGREE_OPTIONS, FIELD_OF_STUDY_OPTIONS } from "@/lib/structured-inputs";
+import type { PdfStyleProfile } from "@/lib/pdf/style-dna";
 import type { LocationOption } from "@/lib/location-types";
 import { LocationSearchInput } from "@/components/geo";
 import {
@@ -85,6 +86,9 @@ export function ResumeStepForm({
 
   const [fileName, setFileName] = useState<string | null>(
     initialDraft.resumeFileName ?? null
+  );
+  const [styleProfile, setStyleProfile] = useState<PdfStyleProfile | null>(
+    initialDraft.styleProfile ?? null
   );
   const [parsing, setParsing] = useState(false);
   const [parseSuccess, setParseSuccess] = useState(false);
@@ -197,6 +201,7 @@ export function ResumeStepForm({
         ...normalizedFromApi,
         contact: mergedContact,
       });
+      setStyleProfile((data.styleProfile as PdfStyleProfile | undefined) ?? null);
       if (Array.isArray(data.languageProficiencies) && data.languageProficiencies.length > 0) {
         setLanguageProficiencies(normalizeLanguageProficiencies(data.languageProficiencies));
       }
@@ -499,6 +504,11 @@ export function ResumeStepForm({
         <input type="hidden" name="country" value={geoHints.country} />
         <input type="hidden" name="rawText" value={geoHints.rawText} />
         <input type="hidden" name="resumeFileName" value={fileName ?? ""} />
+        <input
+          type="hidden"
+          name="styleProfile"
+          value={styleProfile ? JSON.stringify(styleProfile) : ""}
+        />
         <input type="hidden" name="structuredResume" value={structuredPayloadJson} />
         <input
           type="hidden"
@@ -560,7 +570,13 @@ export function ResumeStepForm({
                   : "Up to 10 MB · Parsed privately in memory (file is never stored)"}
               </p>
             </div>
-            <input type="file" accept=".pdf,.docx" className="hidden" onChange={handleFile} />
+            <input
+              type="file"
+              name="originalPdf"
+              accept=".pdf,.docx"
+              className="hidden"
+              onChange={handleFile}
+            />
           </label>
         </div>
 

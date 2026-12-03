@@ -219,6 +219,11 @@ export async function handlePostExtensionClipJob(
   const company = readOptionalString(body, "company", MAX_COMPANY_LENGTH);
   const url = readOptionalString(body, "url", MAX_URL_LENGTH);
   const description = readOptionalString(body, "description", MAX_DESCRIPTION_LENGTH);
+  const descriptionHtml = readOptionalString(
+    body,
+    "descriptionHtml",
+    MAX_DESCRIPTION_LENGTH
+  );
   const location = readOptionalString(body, "location", MAX_LOCATION_LENGTH);
   const postedAtRaw = readOptionalString(body, "postedAt", 64);
   const sourceRaw = readOptionalString(body, "source", MAX_SOURCE_LENGTH);
@@ -297,7 +302,7 @@ export async function handlePostExtensionClipJob(
       url: sourceUrl,
       departments: [],
       postedAt,
-      content: description,
+      content: descriptionHtml || description,
       source: normalizedSource,
       sector: sector || undefined,
     },

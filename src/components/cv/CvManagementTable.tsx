@@ -173,7 +173,7 @@ export function CvManagementTable({
           <div ref={addMenuRef} className="relative flex items-center gap-2">
             <button
               type="button"
-              disabled={isUploading || isMutating || atCap}
+              disabled={isUploading || isMutating}
               onClick={() => setAddMenuOpen((open) => !open)}
               aria-haspopup="menu"
               aria-expanded={addMenuOpen}
@@ -253,7 +253,7 @@ export function CvManagementTable({
 
         {atCap && (
           <div className="border-b border-amber-200/80 bg-amber-50/70 px-6 py-2.5 text-xs text-amber-900">
-            You are using all {MAX_RESUME_PROFILES} Resume Profile slots. Edit an existing CV or delete one to add another.
+            All {MAX_RESUME_PROFILES} Resume Profile slots are full. Uploading or creating a new CV will let you pick which existing slot to replace.
           </div>
         )}
 

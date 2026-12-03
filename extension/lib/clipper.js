@@ -40,32 +40,123 @@ export function extractJobPostingFromPage(docOverride, urlOverride) {
       .trim();
   }
 
+  function sanitizeDescriptionHtml(raw) {
+    if (typeof raw !== "string" || !raw.trim()) return "";
+    if (!/<[a-z][\s\S]*>/i.test(raw)) return "";
+    let cleaned = raw
+      .replace(/<\s*(script|style|noscript|svg|iframe|object|embed)[^>]*>[\s\S]*?<\/\s*\1\s*>/gi, "")
+      .replace(/<\s*(script|style|noscript|svg|iframe|object|embed)[^>]*\/?>/gi, "")
+      .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "");
+    const allowedTags = new Set([
+      "h1",
+      "h2",
+      "h3",
+      "h4",
+      "h5",
+      "h6",
+      "p",
+      "ul",
+      "ol",
+      "li",
+      "strong",
+      "b",
+      "em",
+      "i",
+      "br",
+    ]);
+    cleaned = cleaned.replace(/<\/?\s*([a-z0-9-]+)(?:\s+[^>]*)?\s*\/?>/gi, (match, tagName) => {
+      const tag = String(tagName || "").toLowerCase();
+      const isClose = match.startsWith("</");
+      if (tag === "br") return isClose ? "" : "<br>";
+      if (allowedTags.has(tag)) {
+        return isClose ? `</${tag}>` : `<${tag}>`;
+      }
+      if (tag === "div" || tag === "section" || tag === "article") {
+        return isClose ? "</p>" : "<p>";
+      }
+      return "";
+    });
+    return cleaned
+      .replace(/<p>\s*<\/p>/gi, "")
+      .replace(/\s{2,}/g, " ")
+      .trim();
+  }
+
+  function querySelectorDeep(sel) {
+    if (!doc) return null;
+    try {
+      const direct = doc.querySelector(sel);
+      if (direct) return direct;
+    } catch {
+      // Ignore invalid selector in older engines
+    }
+    try {
+      const allNodes = doc.querySelectorAll("*");
+      const queue = [];
+      for (let i = 0; i < allNodes.length && i < 500; i++) {
+        if (allNodes[i] && allNodes[i].shadowRoot) {
+          queue.push(allNodes[i].shadowRoot);
+        }
+      }
+      const seen = new Set();
+      while (queue.length > 0) {
+        const root = queue.shift();
+        if (!root || seen.has(root)) continue;
+        seen.add(root);
+        try {
+          if (typeof root.querySelector === "function") {
+            const found = root.querySelector(sel);
+            if (found) return found;
+          }
+          if (typeof root.querySelectorAll === "function") {
+            const nested = root.querySelectorAll("*");
+            for (let j = 0; j < nested.length && queue.length < 100; j++) {
+              if (nested[j] && nested[j].shadowRoot) {
+                queue.push(nested[j].shadowRoot);
+              }
+            }
+          }
+        } catch {
+          // Ignore invalid selector in shadow root
+        }
+      }
+    } catch {
+      // Ignore
+    }
+    return null;
+  }
+
   function firstText(selectors) {
     if (!doc) return "";
     for (const sel of selectors) {
-      try {
-        const el = doc.querySelector(sel);
-        if (!el) continue;
-        const txt = cleanText(el.innerText || el.textContent || "");
-        if (txt) return txt;
-      } catch {
-        // Ignore invalid selector in older engines
-      }
+      const el = querySelectorDeep(sel);
+      if (!el) continue;
+      const txt = cleanText(el.innerText || el.textContent || "");
+      if (txt) return txt;
     }
     return "";
+  }
+
+  function firstRichDescription(selectors) {
+    if (!doc) return { text: "", html: "" };
+    for (const sel of selectors) {
+      const el = querySelectorDeep(sel);
+      if (!el) continue;
+      const rawHtml = typeof el.innerHTML === "string" ? el.innerHTML : "";
+      const html = sanitizeDescriptionHtml(rawHtml);
+      const txt = cleanText(el.innerText || el.textContent || rawHtml);
+      if (txt) return { text: txt, html };
+    }
+    return { text: "", html: "" };
   }
 
   function firstAttr(selectors, attr) {
     if (!doc) return "";
     for (const sel of selectors) {
-      try {
-        const el = doc.querySelector(sel);
-        if (!el || typeof el.getAttribute !== "function") continue;
-        const val = (el.getAttribute(attr) || "").trim();
-        if (val) return val;
-      } catch {
-        // Ignore
-      }
+      const el = querySelectorDeep(sel);
+      if (!el || typeof el.getAttribute !== "function") continue;
+      const val = (el.getAttribute(attr) || "").trim();
+      if (val) return val;
     }
     return "";
   }
@@ -143,6 +234,7 @@ export function extractJobPostingFromPage(docOverride, urlOverride) {
   let postedAt = "";
   let url = "";
   let description = "";
+  let descriptionHtml = "";
   let remote = false;
   let method = "";
 
@@ -223,6 +315,7 @@ export function extractJobPostingFromPage(docOverride, urlOverride) {
         }
         if (typeof item.description === "string") {
           description = cleanText(item.description);
+          descriptionHtml = sanitizeDescriptionHtml(item.description);
         }
       }
     } catch {
@@ -420,7 +513,7 @@ export function extractJobPostingFromPage(docOverride, urlOverride) {
     const sCompany = firstText(siteSpec.company);
     const sLocation = firstText(siteSpec.location);
     const sPosted = firstText(siteSpec.postedAt);
-    const sDescription = firstText(siteSpec.description);
+    const sDesc = firstRichDescription(siteSpec.description);
 
     if (!title && sTitle) {
       title = sTitle;
@@ -438,8 +531,13 @@ export function extractJobPostingFromPage(docOverride, urlOverride) {
       postedAt = sPosted;
       usedSiteDom = true;
     }
-    if (!description && sDescription) {
-      description = sDescription;
+    if (
+      sDesc.text &&
+      (!description ||
+        (description.length < 300 && sDesc.text.length > description.length + 100))
+    ) {
+      description = sDesc.text;
+      if (sDesc.html) descriptionHtml = sDesc.html;
       usedSiteDom = true;
     }
     if (!company && source === "lever") {
@@ -454,7 +552,51 @@ export function extractJobPostingFromPage(docOverride, urlOverride) {
     }
   }
 
-  /* ── Layer 3: OpenGraph / <title> / <meta> & generic fallback ──── */
+  /* ── Layer 2.5: Generic live DOM / Shadow DOM BEFORE og:description ── */
+  if (doc) {
+    let usedGenericDom = false;
+    if (!title) {
+      const gTitle = firstText(GENERIC_SELECTORS.title);
+      if (gTitle) {
+        title = gTitle;
+        usedGenericDom = true;
+      }
+    }
+    if (!company) {
+      const gCompany = firstText(GENERIC_SELECTORS.company);
+      if (gCompany) {
+        company = gCompany;
+        usedGenericDom = true;
+      }
+    }
+    if (!location) {
+      const gLocation = firstText(GENERIC_SELECTORS.location);
+      if (gLocation) {
+        location = gLocation;
+        usedGenericDom = true;
+      }
+    }
+    if (!postedAt) {
+      const gPosted = firstText(GENERIC_SELECTORS.postedAt);
+      if (gPosted) {
+        postedAt = gPosted;
+        usedGenericDom = true;
+      }
+    }
+    if (!description) {
+      const gDesc = firstRichDescription(GENERIC_SELECTORS.description);
+      if (gDesc.text) {
+        description = gDesc.text;
+        if (gDesc.html) descriptionHtml = gDesc.html;
+        usedGenericDom = true;
+      }
+    }
+    if (!method && usedGenericDom) {
+      method = "site-dom";
+    }
+  }
+
+  /* ── Layer 3: OpenGraph / <title> / <meta> fallback ────────────── */
   const ogTitle = getMeta("og:title") || getMeta("twitter:title");
   const ogSiteName = getMeta("og:site_name");
   const ogUrl = getMeta("og:url");
@@ -495,16 +637,6 @@ export function extractJobPostingFromPage(docOverride, urlOverride) {
     url = canonicalUrl || ogUrl || pageUrl;
   }
 
-  // Last-resort generic DOM fallback if still missing core fields
-  if (doc) {
-    if (!title) title = firstText(GENERIC_SELECTORS.title);
-    if (!company) company = firstText(GENERIC_SELECTORS.company);
-    if (!location) location = firstText(GENERIC_SELECTORS.location);
-    if (!postedAt) postedAt = firstText(GENERIC_SELECTORS.postedAt);
-    if (!description) description = firstText(GENERIC_SELECTORS.description);
-    if (!method) method = "heuristic";
-  }
-
   if (!remote && /\b(remote|remoto|telecommute|work from home)\b/i.test(`${location} ${title}`)) {
     remote = true;
   }
@@ -512,6 +644,9 @@ export function extractJobPostingFromPage(docOverride, urlOverride) {
   // Trim excessively long extracted descriptions to match server limit (100k)
   if (description.length > 50_000) {
     description = description.slice(0, 50_000).trim();
+  }
+  if (descriptionHtml.length > 80_000) {
+    descriptionHtml = descriptionHtml.slice(0, 80_000).trim();
   }
 
   return {
@@ -521,6 +656,7 @@ export function extractJobPostingFromPage(docOverride, urlOverride) {
     postedAt,
     url: url || pageUrl,
     description,
+    descriptionHtml,
     source,
     method: method || "heuristic",
     remote,
@@ -535,6 +671,13 @@ export function buildClipJobPayload(extracted = {}, overrides = {}) {
     postedAt: String(overrides.postedAt ?? extracted.postedAt ?? "").trim(),
     url: String(overrides.url ?? extracted.url ?? "").trim(),
     description: String(overrides.description ?? extracted.description ?? "").trim(),
+    ...(String(overrides.descriptionHtml ?? extracted.descriptionHtml ?? "").trim()
+      ? {
+          descriptionHtml: String(
+            overrides.descriptionHtml ?? extracted.descriptionHtml ?? ""
+          ).trim(),
+        }
+      : {}),
     source: String(overrides.source ?? extracted.source ?? "extension").trim() || "extension",
   };
 

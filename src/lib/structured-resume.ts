@@ -232,19 +232,22 @@ const MONTH_NAMES_ALT = [
   "sep", "oct", "nov", "dec", "dic",
 ].join("|");
 
+const SEASON_NAMES_ALT =
+  "spring|summer|autumn|fall|winter|primavera|verano|otono|invierno";
+
 const PRESENT_ALT = "present|presente|current|now|actual|actualidad|hoy|ongoing";
 
-const DATE_TOKEN = `(?:(?:${MONTH_NAMES_ALT})\\.?\\s+(?:19|20)\\d{2}|(?:0?[1-9]|1[0-2])\\/(?:19|20)\\d{2}|(?:19|20)\\d{2}-(?:0?[1-9]|1[0-2])|(?:19|20)\\d{2})`;
+const DATE_TOKEN = `(?:(?:${MONTH_NAMES_ALT}|${SEASON_NAMES_ALT})\\.?(?:\\s+de)?\\s+(?:19|20)\\d{2}|(?:0?[1-9]|1[0-2])\\/(?:19|20)\\d{2}|(?:19|20)\\d{2}\\/(?:0?[1-9]|1[0-2])|(?:19|20)\\d{2}-(?:0?[1-9]|1[0-2])|(?:19|20)\\d{2})`;
 const EXPECTED_DATE_TOKEN = `(?:(?:expected|esperad[oa])(?:\\s+${DATE_TOKEN})?)`;
 const END_DATE_TOKEN = `(?:${EXPECTED_DATE_TOKEN}|${DATE_TOKEN}|${PRESENT_ALT})`;
 
 const DATE_RANGE_RE = new RegExp(
-  `(?<![a-z0-9:])(${DATE_TOKEN})\\s*(?:[-–—]|\\b(?:to|a|al|hasta)\\b)\\s*(${END_DATE_TOKEN})(?![a-z0-9])`,
+  `(?<![a-z0-9:])(${DATE_TOKEN})\\s*(?:[-–—/]|\\b(?:to|a|al|hasta)\\b)\\s*(${END_DATE_TOKEN})(?![a-z0-9])`,
   "i"
 );
 
 const SINGLE_DATE_RE = new RegExp(
-  `(?<![a-z0-9:])(${EXPECTED_DATE_TOKEN}|(?:${MONTH_NAMES_ALT})\\.?\\s+(?:19|20)\\d{2}|(?:0?[1-9]|1[0-2])\\/(?:19|20)\\d{2}|(?:19|20)\\d{2})(?![a-z0-9])`,
+  `(?<![a-z0-9:])(${EXPECTED_DATE_TOKEN}|${DATE_TOKEN})(?![a-z0-9])`,
   "i"
 );
 
@@ -1073,14 +1076,21 @@ function extractDateRangeFromText(text: string): {
         : rangeMatch[2].trim();
     const current = PRESENT_TOKENS_RE.test(stripDiacritics(rawEnd));
 
-    const before = text.slice(0, rangeMatch.index);
-    const after = text.slice(rangeMatch.index + rangeMatch[0].length);
-    const remainder = `${before} ${after}`
+    const before = text
+      .slice(0, rangeMatch.index)
+      .replace(/\(\s*$/, "")
+      .replace(/\[\s*$/, "")
+      .replace(/[\s|•·—–,-]+$/, "");
+    const after = text
+      .slice(rangeMatch.index + rangeMatch[0].length)
+      .replace(/^\s*\)/, "")
+      .replace(/^\s*\]/, "")
+      .replace(/^[\s|•·—–,-]+/, "");
+    const remainder = (before && after ? `${before} ${after}` : before || after)
       .replace(/\(\s*\)/g, "")
       .replace(/\[\s*\]/g, "")
       .replace(/^[\s|•·—–,-]+|[\s|•·—–,-]+$/g, "")
       .replace(/\s*\|\s*\|\s*/g, " | ")
-      .replace(/\s{2,}/g, " ")
       .trim();
 
     return {
@@ -1109,19 +1119,28 @@ function extractSingleDateFromText(text: string): {
   const m = SINGLE_DATE_RE.exec(folded);
   if (m && m.index !== undefined) {
     const rawDate = text.slice(m.index, m.index + m[1].length).trim();
-    const before = text.slice(0, m.index);
-    const after = text.slice(m.index + m[0].length);
-    const remainder = `${before} ${after}`
+    const before = text
+      .slice(0, m.index)
+      .replace(/\(\s*$/, "")
+      .replace(/\[\s*$/, "")
+      .replace(/[\s|•·—–,-]+$/, "");
+    const after = text
+      .slice(m.index + m[0].length)
+      .replace(/^\s*\)/, "")
+      .replace(/^\s*\]/, "")
+      .replace(/^[\s|•·—–,-]+/, "");
+    const remainder = (before && after ? `${before} ${after}` : before || after)
       .replace(/\(\s*\)/g, "")
       .replace(/\[\s*\]/g, "")
       .replace(/^[\s|•·—–,-]+|[\s|•·—–,-]+$/g, "")
       .replace(/\s*\|\s*\|\s*/g, " | ")
-      .replace(/\s{2,}/g, " ")
       .trim();
     return { date: rawDate, remainder };
   }
   return { date: "", remainder: text.trim() };
 }
+
+const HEADER_COLUMN_SPLIT_RE = /\s*(?:\||•|·|—|–|\t)\s*|\s+-\s*|\s*-\s+|\s{2,}/;
 
 function splitTitleAndCompany(raw: string): { title: string; company: string; location: string } {
   const cleaned = stripMarkdownDecorators(raw)
@@ -1129,27 +1148,16 @@ function splitTitleAndCompany(raw: string): { title: string; company: string; lo
     .trim();
   if (!cleaned) return { title: "", company: "", location: "" };
 
-  // Pipe-separated: "Title | Company" or "Title | Company | Location"
-  if (cleaned.includes("|")) {
-    const parts = cleaned
-      .split("|")
-      .map((p) => p.trim())
-      .filter(Boolean);
-    if (parts.length >= 3) {
-      return { title: parts[0], company: parts[1], location: parts.slice(2).join(", ") };
-    }
-    if (parts.length === 2) {
-      return { title: parts[0], company: parts[1], location: "" };
-    }
+  // Pipes, bullets (•, ·), em/en-dashes (spaced/unspaced), spaced hyphens, tabs, and 2+ space column gaps
+  const parts = cleaned
+    .split(HEADER_COLUMN_SPLIT_RE)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length >= 3) {
+    return { title: parts[0], company: parts[1], location: parts.slice(2).join(", ") };
   }
-
-  // Em-dash / en-dash / spaced-hyphen: "Title — Company" or "Title - Company"
-  const dashSplit = cleaned.split(/\s+(?:—|–|-)\s+/);
-  if (dashSplit.length >= 2) {
-    const title = dashSplit[0].trim();
-    const company = dashSplit[1].trim();
-    const location = dashSplit.slice(2).join(", ").trim();
-    return { title, company, location };
+  if (parts.length === 2) {
+    return { title: parts[0], company: parts[1], location: "" };
   }
 
   // "Role at Company" or "Rol en Empresa" (Spanish)
@@ -1188,16 +1196,49 @@ function isLikelyLocationSegment(segment: string): boolean {
   return false;
 }
 
+function extractDateRangeOrSingleYear(text: string): {
+  startDate: string;
+  endDate: string;
+  current: boolean;
+  remainder: string;
+  foundRange: boolean;
+  foundSingle: boolean;
+} {
+  const rangeInfo = extractDateRangeFromText(text);
+  if (rangeInfo.foundRange) {
+    return { ...rangeInfo, foundSingle: false };
+  }
+  const singleInfo = extractSingleDateFromText(text);
+  if (singleInfo.date) {
+    return {
+      startDate: singleInfo.date,
+      endDate: singleInfo.date,
+      current: false,
+      remainder: singleInfo.remainder,
+      foundRange: false,
+      foundSingle: true,
+    };
+  }
+  return {
+    startDate: "",
+    endDate: "",
+    current: false,
+    remainder: text.trim(),
+    foundRange: false,
+    foundSingle: false,
+  };
+}
+
 function isMetadataLine(rawLine: string): boolean {
   const trimmed = rawLine.trim();
   const isItalicWrapped =
     (trimmed.startsWith("*") && trimmed.endsWith("*") && !trimmed.startsWith("**")) ||
     (trimmed.startsWith("_") && trimmed.endsWith("_") && !trimmed.startsWith("__"));
   const cleaned = stripMarkdownDecorators(trimmed);
-  const dateInfo = extractDateRangeFromText(cleaned);
+  const dateInfo = extractDateRangeOrSingleYear(cleaned);
   if (isItalicWrapped) return true;
-  if (dateInfo.foundRange) {
-    // Pure date range or "Location | Date Range"
+  if (dateInfo.foundRange || dateInfo.foundSingle) {
+    // Pure date range / single year or "Location | Date"
     if (!dateInfo.remainder) return true;
     if (isLikelyLocationSegment(dateInfo.remainder) && !/\b(engineer|analyst|developer|scientist|manager|lead|architect|director|consultant|intern|specialist|analista|ingeniero|desarrollador|gerente)\b/i.test(dateInfo.remainder)) {
       return true;
@@ -1226,14 +1267,9 @@ function hasCleanDatelessRoleCompanyHeader(cleaned: string): boolean {
   if (/[.!?%$,;]$/.test(cleaned)) return false;
   if (PROSE_CONTINUATION_START_RE.test(cleaned)) return false;
 
-  if (cleaned.includes("|")) {
-    const parts = cleaned.split("|").map((p) => p.trim()).filter(Boolean);
-    return parts.length >= 2 && parts.length <= 3 && parts.every(looksLikeHeaderNounSegment);
-  }
-
-  const dashParts = cleaned.split(/\s+(?:—|–|-)\s+/).map((p) => p.trim()).filter(Boolean);
-  if (dashParts.length >= 2 && dashParts.length <= 3) {
-    return dashParts.every(looksLikeHeaderNounSegment);
+  const sepParts = cleaned.split(HEADER_COLUMN_SPLIT_RE).map((p) => p.trim()).filter(Boolean);
+  if (sepParts.length >= 2 && sepParts.length <= 3) {
+    return sepParts.every(looksLikeHeaderNounSegment);
   }
 
   const atMatch = cleaned.match(/^(.+?)\s+(?:at|@|en)\s+(.+)$/i);
@@ -1269,7 +1305,10 @@ function parseExperienceSection(rawLines: string[]): StructuredExperienceEntry[]
     const isBoldLine = /^\*\*[^*]+\*\*$/.test(rawLine);
     const isBullet = BULLET_LINE_RE.test(rawLine);
     const cleaned = stripMarkdownDecorators(rawLine);
-    const dateInfo = extractDateRangeFromText(cleaned);
+    const dateInfo = extractDateRangeOrSingleYear(cleaned);
+    const hasValidDate =
+      dateInfo.foundRange ||
+      (dateInfo.foundSingle && !/[%$]/.test(cleaned) && !PROSE_CONTINUATION_START_RE.test(dateInfo.remainder));
 
     if (isH3) {
       flush();
@@ -1316,12 +1355,12 @@ function parseExperienceSection(rawLines: string[]): StructuredExperienceEntry[]
       current.bullets.length === 0 &&
       isMetadataLine(rawLine)
     ) {
-      if (dateInfo.foundRange) {
+      if (hasValidDate) {
         current.startDate = dateInfo.startDate;
         current.endDate = dateInfo.endDate;
         current.current = dateInfo.current;
         if (dateInfo.remainder) {
-          const metaParts = dateInfo.remainder.split("|").map((p) => p.trim()).filter(Boolean);
+          const metaParts = dateInfo.remainder.split(HEADER_COLUMN_SPLIT_RE).map((p) => p.trim()).filter(Boolean);
           if (!current.company && metaParts.length >= 2) {
             current.company = metaParts[0];
             current.location = current.location || metaParts.slice(1).join(", ");
@@ -1335,26 +1374,45 @@ function parseExperienceSection(rawLines: string[]): StructuredExperienceEntry[]
       continue;
     }
 
-    // Second line of a 2-line header (e.g., Line 1: "Senior Data Analyst", Line 2: "Mercado Libre | Mexico City | Jan 2022 - Present")
+    // Second line of a 2-line or 3-line header:
+    // e.g., Line 1: "Senior Data Analyst", Line 2: "Mercado Libre | Mexico City | Jan 2022 - Present"
+    // or Line 1: "Staff Data Scientist", Line 2: "Nubank • Mexico City", Line 3: "Jan 2020 - Feb 2021"
+    const nextRawForMeta = lines[i + 1]?.trim() ?? "";
+    const nextCleanedForMeta = nextRawForMeta ? stripMarkdownDecorators(nextRawForMeta) : "";
+    const nextDateForMeta = nextCleanedForMeta ? extractDateRangeOrSingleYear(nextCleanedForMeta) : null;
+    const nextHasDateForMeta = Boolean(
+      nextDateForMeta &&
+        (nextDateForMeta.foundRange ||
+          (nextDateForMeta.foundSingle && !/[%$]/.test(nextCleanedForMeta)))
+    );
+    const nextIsBulletForMeta = nextRawForMeta ? BULLET_LINE_RE.test(nextRawForMeta) : false;
+
     if (
       current &&
       !current.company &&
-      !current.startDate &&
       current.bullets.length === 0 &&
-      dateInfo.foundRange
+      (hasValidDate ||
+        (!/^\p{Ll}/u.test(cleaned) &&
+          !/[.!?]$/.test(cleaned) &&
+          !PROSE_CONTINUATION_START_RE.test(cleaned) &&
+          cleaned.length <= 90 &&
+          (nextHasDateForMeta || nextIsBulletForMeta || isLikelyLocationSegment(cleaned))))
     ) {
-      current.startDate = dateInfo.startDate;
-      current.endDate = dateInfo.endDate;
-      current.current = dateInfo.current;
-      if (dateInfo.remainder) {
-        const parts = dateInfo.remainder.split(/\s*[|—–]\s*/).filter(Boolean);
+      if (hasValidDate) {
+        current.startDate = dateInfo.startDate;
+        current.endDate = dateInfo.endDate;
+        current.current = dateInfo.current;
+      }
+      const companyText = hasValidDate ? dateInfo.remainder : cleaned;
+      if (companyText) {
+        const parts = companyText.split(HEADER_COLUMN_SPLIT_RE).map((p) => p.trim()).filter(Boolean);
         if (parts.length >= 2) {
           current.company = parts[0];
           current.location = current.location || parts.slice(1).join(", ");
-        } else if (isLikelyLocationSegment(dateInfo.remainder)) {
-          current.location = dateInfo.remainder;
+        } else if (isLikelyLocationSegment(companyText)) {
+          current.location = current.location || companyText;
         } else {
-          current.company = dateInfo.remainder;
+          current.company = companyText;
         }
       }
       continue;
@@ -1363,21 +1421,45 @@ function parseExperienceSection(rawLines: string[]): StructuredExperienceEntry[]
     // Determine whether this non-bullet line starts a new Experience entry or is a wrapped bullet continuation
     const nextRaw = lines[i + 1]?.trim() ?? "";
     const nextCleaned = nextRaw ? stripMarkdownDecorators(nextRaw) : "";
-    const nextHasDate = nextCleaned ? extractDateRangeFromText(nextCleaned).foundRange : false;
+    const nextDateInfo = nextCleaned ? extractDateRangeOrSingleYear(nextCleaned) : null;
+    const nextHasDate = Boolean(
+      nextDateInfo &&
+        (nextDateInfo.foundRange ||
+          (nextDateInfo.foundSingle && !/[%$]/.test(nextCleaned)))
+    );
     const nextIsBullet = nextRaw ? BULLET_LINE_RE.test(nextRaw) : false;
+    const next2Raw = lines[i + 2]?.trim() ?? "";
+    const next2Cleaned = next2Raw ? stripMarkdownDecorators(next2Raw) : "";
+    const next2DateInfo = next2Cleaned ? extractDateRangeOrSingleYear(next2Cleaned) : null;
+    const next2HasDate = Boolean(
+      next2DateInfo &&
+        (next2DateInfo.foundRange ||
+          (next2DateInfo.foundSingle && !/[%$]/.test(next2Cleaned)))
+    );
+    const nextIsCompanyLine =
+      Boolean(nextCleaned) &&
+      !nextIsBullet &&
+      !/^\p{Ll}/u.test(nextCleaned) &&
+      !/[.!?]$/.test(nextCleaned) &&
+      nextCleaned.length <= 90 &&
+      !PROSE_CONTINUATION_START_RE.test(nextCleaned);
     const startsLowercase = /^\p{Ll}/u.test(cleaned);
     const endsSentence = /[.!?]$/.test(cleaned);
     const cleanRoleCompanyHeader = hasCleanDatelessRoleCompanyHeader(cleaned);
 
     const dateHeaderLooksValid =
-      dateInfo.foundRange &&
+      hasValidDate &&
       !startsLowercase &&
       !endsSentence &&
       cleaned.length <= 120 &&
-      !PROSE_CONTINUATION_START_RE.test(cleaned);
+      !PROSE_CONTINUATION_START_RE.test(cleaned) &&
+      (dateInfo.foundRange ||
+        !current ||
+        HEADER_COLUMN_SPLIT_RE.test(dateInfo.remainder) ||
+        dateInfo.remainder === "");
 
     const nextDateHeaderLooksValid =
-      nextHasDate &&
+      (nextHasDate || (nextIsCompanyLine && next2HasDate)) &&
       !startsLowercase &&
       !endsSentence &&
       cleaned.length <= 95 &&
@@ -1809,7 +1891,10 @@ function parseProjectsSection(rawLines: string[]): StructuredProjectEntry[] {
     const urlMatch = cleaned.match(URL_RE);
     const url = urlMatch ? urlMatch[1].replace(/[.,;)]+$/, "") : undefined;
     const withoutUrl = url ? cleaned.replace(urlMatch![0], "").trim() : cleaned;
-    const dateInfo = extractDateRangeFromText(withoutUrl);
+    const dateInfo = extractDateRangeOrSingleYear(withoutUrl);
+    const hasValidDate =
+      dateInfo.foundRange ||
+      (dateInfo.foundSingle && !/[%$]/.test(withoutUrl) && !PROSE_CONTINUATION_START_RE.test(dateInfo.remainder));
 
     if (isH3) {
       flush();
@@ -1862,7 +1947,7 @@ function parseProjectsSection(rawLines: string[]): StructuredProjectEntry[] {
       !/[.!?]$/.test(current.bullets[current.bullets.length - 1]);
 
     const looksLikeProjectHeaderWithDateOrUrl =
-      (dateInfo.foundRange || Boolean(url)) &&
+      (hasValidDate || Boolean(url)) &&
       !startsLowercase &&
       !endsSentence &&
       !PROSE_CONTINUATION_START_RE.test(cleaned) &&
@@ -1884,17 +1969,10 @@ function parseProjectsSection(rawLines: string[]): StructuredProjectEntry[] {
 
     if (!current || looksLikeNewProject) {
       flush();
-      let startDate = dateInfo.startDate;
-      let endDate = dateInfo.endDate;
-      let remainder = dateInfo.remainder;
-      if (!startDate && !endDate) {
-        const single = extractSingleDateFromText(remainder);
-        if (single.date) {
-          endDate = single.date;
-          remainder = single.remainder;
-        }
-      }
-      const parts = remainder.split(/\s*[|—–]\s*/).filter(Boolean);
+      const startDate = dateInfo.startDate;
+      const endDate = dateInfo.endDate;
+      const remainder = dateInfo.remainder;
+      const parts = remainder.split(HEADER_COLUMN_SPLIT_RE).filter(Boolean);
       current = {
         id: `proj-${entries.length + 1}`,
         name: parts[0] || remainder,
@@ -1978,25 +2056,102 @@ function parseCertificationLine(rawLine: string): {
   let issuer = "";
 
   if (working) {
-    let parts: string[] = [];
-    if (working.includes("|")) {
-      parts = working.split("|").map((p) => p.trim()).filter(Boolean);
-    } else if (/\s+(?:—|–|-)\s+/.test(working)) {
-      parts = working.split(/\s+(?:—|–|-)\s+/).map((p) => p.trim()).filter(Boolean);
-    } else {
-      parts = [working];
+    // Primary column delimiters (pipes, bullets, tabs, 2+ space column gaps) take precedence over dashes
+    // so titles like "AWS Certified Data Engineer – Associate | Amazon Web Services" stay intact.
+    let parts = working
+      .split(/\s*(?:\||•|·|\t)\s*|\s{2,}/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+
+    if (parts.length < 2) {
+      const dashParts = working
+        .split(/\s*(?:—|–)\s*|\s+-\s*|\s*-\s+/)
+        .map((p) => p.trim())
+        .filter(Boolean);
+      const lastDashPart = dashParts[dashParts.length - 1] ?? "";
+      const isCertTierOnly =
+        /^(?:associate|professional|fundamentals|foundations|expert|specialty|specialist|practitioner|level\s+\d+|nivel\s+\d+)$/i.test(
+          lastDashPart
+        );
+      if (dashParts.length >= 2 && !isCertTierOnly) {
+        parts = dashParts;
+      }
     }
 
     if (parts.length >= 2) {
       name = parts[0];
       issuer = parts.slice(1).join(", ");
     } else {
-      const commaParts = parts[0].split(/\s*,\s*/).filter(Boolean);
-      if (commaParts.length >= 2 && KNOWN_CERT_ISSUER_RE.test(commaParts[commaParts.length - 1])) {
-        issuer = commaParts[commaParts.length - 1];
-        name = commaParts.slice(0, -1).join(", ");
-      } else {
-        name = parts[0];
+      const single = parts[0] ?? working;
+
+      // 1. Prepositions: "Cert by Issuer", "Cert por Issuer", "Cert from Issuer", "Cert de Issuer"
+      const prepMatch = single.match(
+        /^(.+?)\s+(?:issued\s+by|expedido\s+por|otorgado\s+por|offered\s+by|impartido\s+por|by|por|from)\s+(.+)$/i
+      );
+      const deMatch = !prepMatch
+        ? single.match(
+            /^(.+)(?<!Tecnol[oó]gico|Instituto|Universidad|Colegio|Escuela|Centro|Facultad)\s+de\s+([A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚáéíóúÑñ0-9.&'\s-]{1,55})$/
+          )
+        : null;
+
+      if (prepMatch && prepMatch[1].trim().length >= 3 && prepMatch[2].trim().length >= 2) {
+        name = prepMatch[1].trim();
+        issuer = prepMatch[2].trim();
+      } else if (deMatch && deMatch[1].trim().length >= 3 && deMatch[2].trim().length >= 2) {
+        name = deMatch[1].trim();
+        issuer = deMatch[2].trim();
+      } else if (single.includes(":")) {
+        // 2. Colon: "Issuer: Certification Name"
+        const colonIdx = single.indexOf(":");
+        const left = single.slice(0, colonIdx).trim();
+        const right = single.slice(colonIdx + 1).trim();
+        const leftIsCertTitle =
+          /^(?:certifications?|certificaciones?|certificates?|licenses?|licencias?|diplomado)$/i.test(left) ||
+          /\b(?:certified|certification|certificacion|certificate|diploma|diplomado|specialization|associate|professional)\s*$/i.test(left);
+        const rightIsTierOnly =
+          /^(?:associate|professional|fundamentals|foundations|expert|specialty|specialist)$/i.test(right);
+        if (left.length >= 2 && left.length <= 45 && right.length >= 3 && !leftIsCertTitle && !rightIsTierOnly) {
+          issuer = left;
+          name = right;
+        }
+      }
+
+      // 3. Parentheses: "Certification Name (Issuer)" (skip acronyms of the cert name like "(PMP)")
+      if (!name) {
+        const parenMatch = single.match(/^(.+?)\s*\(([^()]{2,60})\)\s*$/);
+        if (parenMatch) {
+          const prefix = parenMatch[1].trim();
+          const parenContent = parenMatch[2].trim();
+          const initials = prefix
+            .split(/\s+/)
+            .filter(Boolean)
+            .map((w) => w[0]?.toUpperCase() ?? "")
+            .join("");
+          const isAcronymOfPrefix =
+            parenContent.length <= 6 &&
+            /^[A-Z0-9]+$/.test(parenContent) &&
+            initials.includes(parenContent);
+          if (KNOWN_CERT_ISSUER_RE.test(parenContent) || !isAcronymOfPrefix) {
+            name = prefix;
+            issuer = parenContent;
+          }
+        }
+      }
+
+      // 4. Comma-separated: "Certification Name, Issuer"
+      if (!name) {
+        const commaParts = single.split(/\s*,\s*/).filter(Boolean);
+        if (commaParts.length >= 2) {
+          const last = commaParts[commaParts.length - 1];
+          if (last.length >= 2 && last.length <= 55 && !/^\d+$/.test(last)) {
+            issuer = last;
+            name = commaParts.slice(0, -1).join(", ");
+          } else {
+            name = single;
+          }
+        } else {
+          name = single;
+        }
       }
     }
   }
@@ -2054,7 +2209,11 @@ function parseCertificationsSection(rawLines: string[]): StructuredCertification
       continue;
     }
 
-    // Second line with issuer + date metadata when current cert has no issuer or dates yet
+    // Second line with issuer (+ optional date metadata) when current cert has no issuer or dates yet
+    const looksLikeCertTitleLine =
+      /\b(?:certified|certificate|certification|certificado|certificacion|diploma|diplomado|specialization|especializacion|nanodegree|bootcamp|course|curso)\b/i.test(
+        stripDiacritics(parsed.name)
+      );
     if (
       current &&
       !isH3 &&
@@ -2063,7 +2222,10 @@ function parseCertificationsSection(rawLines: string[]): StructuredCertification
       !current.issueDate &&
       parsed.name &&
       !parsed.issuer &&
-      (parsed.issueDate || parsed.credentialId || KNOWN_CERT_ISSUER_RE.test(parsed.name))
+      (parsed.issueDate ||
+        parsed.credentialId ||
+        KNOWN_CERT_ISSUER_RE.test(parsed.name) ||
+        (parsed.name.length <= 60 && !looksLikeCertTitleLine))
     ) {
       current.issuer = parsed.name;
       if (parsed.issueDate) current.issueDate = parsed.issueDate;
@@ -2168,6 +2330,9 @@ const KNOWN_SPOKEN_LANGUAGES = new Set([
   "nahuatl",
 ]);
 
+const INLINE_LANGUAGES_PREFIX_RE =
+  /^(?:spoken\s+languages?|languages?|idiomas(?:\s+y\s+niveles)?|lenguas)\s*:\s*(.+)$/i;
+
 function parseSingleLanguageToken(token: string): ResumeLanguageEntry | null {
   const cleaned = stripBulletPrefix(stripMarkdownDecorators(token)).trim();
   if (!cleaned || cleaned.length > 80) return null;
@@ -2187,13 +2352,21 @@ function parseSingleLanguageToken(token: string): ResumeLanguageEntry | null {
       language = sepMatch[1].trim();
       rawLevel = sepMatch[2].trim();
     } else {
-      // Format 3: Bare language name (only accept if recognized spoken language)
-      const folded = stripDiacritics(cleaned).toLowerCase();
-      if (KNOWN_SPOKEN_LANGUAGES.has(folded)) {
-        language = cleaned;
-        rawLevel = "";
+      // Format 2b: Space-separated "<KnownSpokenLanguage> <Level>" (e.g. "French B1", "Spanish Native")
+      const spaceMatch = cleaned.match(/^(\S+)\s+(.+)$/);
+      const spaceLangFolded = spaceMatch ? stripDiacritics(spaceMatch[1]).toLowerCase() : "";
+      if (spaceMatch && KNOWN_SPOKEN_LANGUAGES.has(spaceLangFolded)) {
+        language = spaceMatch[1].trim();
+        rawLevel = spaceMatch[2].trim();
       } else {
-        return null;
+        // Format 3: Bare language name (only accept if recognized spoken language)
+        const folded = stripDiacritics(cleaned).toLowerCase();
+        if (KNOWN_SPOKEN_LANGUAGES.has(folded)) {
+          language = cleaned;
+          rawLevel = "";
+        } else {
+          return null;
+        }
       }
     }
   }
@@ -2232,7 +2405,9 @@ function parseLanguagesSection(rawLines: string[]): ResumeLanguageEntry[] {
       continue;
     }
 
-    const cleaned = stripBulletPrefix(stripMarkdownDecorators(trimmed));
+    const cleanedRaw = stripBulletPrefix(stripMarkdownDecorators(trimmed));
+    const prefixMatch = cleanedRaw.match(INLINE_LANGUAGES_PREFIX_RE);
+    const cleaned = prefixMatch ? prefixMatch[1].trim() : cleanedRaw;
     // Split inline lists separated by |, •, ·, ;, or commas outside parentheses
     const segments = cleaned
       .split(/\s*[|•·;]\s*|,(?![^(]*\))/)
@@ -2250,6 +2425,26 @@ function parseLanguagesSection(rawLines: string[]): ResumeLanguageEntry[] {
   return normalizeResumeLanguages(parsed);
 }
 
+function extractLanguagesAcrossResume(params: {
+  rawLines: string[];
+  headerLines: string[];
+  skillLines: string[];
+  languageLines: string[];
+  otherLines: string[];
+}): ResumeLanguageEntry[] {
+  const inlineLines = params.rawLines.filter((line) =>
+    INLINE_LANGUAGES_PREFIX_RE.test(stripBulletPrefix(stripMarkdownDecorators(line)))
+  );
+  const candidateLines = [
+    ...params.headerLines,
+    ...inlineLines,
+    ...params.skillLines,
+    ...params.languageLines,
+    ...params.otherLines,
+  ];
+  return parseLanguagesSection(candidateLines);
+}
+
 function extractExplicitSkillsFromSection(skillLines: string[]): string[] {
   const extracted: string[] = [];
   for (const rawLine of skillLines) {
@@ -2260,7 +2455,7 @@ function extractExplicitSkillsFromSection(skillLines: string[]): string[] {
     const tokens = withoutCategory
       .split(/[,|•·;]+/)
       .map((t) => t.trim())
-      .filter((t) => t.length > 0 && t.length <= 45);
+      .filter((t) => t.length > 0 && t.length <= 45 && !parseSingleLanguageToken(t));
     extracted.push(...tokens);
   }
   return extracted;
@@ -2446,6 +2641,7 @@ export function parseResumeTextToStructured(text: string): StructuredResumeConte
   const projectLines: string[] = [];
   const certificationLines: string[] = [];
   const languageLines: string[] = [];
+  const otherLines: string[] = [];
 
   for (const line of rawLines) {
     const detected = detectSectionHeader(line);
@@ -2480,6 +2676,7 @@ export function parseResumeTextToStructured(text: string): StructuredResumeConte
         languageLines.push(line);
         break;
       case "other":
+        otherLines.push(line);
         break;
     }
   }
@@ -2491,7 +2688,13 @@ export function parseResumeTextToStructured(text: string): StructuredResumeConte
   const education = parseEducationSection(educationLines);
   const projects = parseProjectsSection(projectLines);
   const certifications = parseCertificationsSection(certificationLines);
-  const languages = parseLanguagesSection(languageLines);
+  const languages = extractLanguagesAcrossResume({
+    rawLines,
+    headerLines,
+    skillLines,
+    languageLines,
+    otherLines,
+  });
 
   return {
     contact,

@@ -654,3 +654,278 @@ Español (Nativo) | Inglés (B2 - Intermedio Alto) | Alemán: Básico
     ]
   );
 });
+
+test("parseCvTextWithHeuristics separates Role, Company, and Location across dashes, bullets, tabs, column gaps, and 3-line headers", () => {
+  const resumeText = `
+Mateo Villalobos
+mateo@example.com | Guadalajara, Mexico
+
+Work Experience
+Senior Data Analyst—Mercado Libre—CDMX    Jan 2023 - Present
+- Built automated fraud scoring pipelines.
+
+Analytics Engineer • Konfío • Mexico City\tMar 2021 - Dec 2022
+- Modeled credit risk tables in dbt.
+
+BI Developer\tClip\tGuadalajara    2019 - 2021
+- Maintained executive Looker dashboards.
+
+Data Engineer · Kavak · Monterrey
+2018 - 2019
+- Migrated ETL jobs to Airflow.
+
+Staff Data Scientist
+Nubank • Mexico City
+Jan 2020 - Feb 2021
+- Led credit underwriting ML models.
+  `;
+
+  const parsed = parseCvTextWithHeuristics(resumeText);
+  assert.equal(parsed.experienceEntries.length, 5, `Got: ${JSON.stringify(parsed.experienceEntries)}`);
+
+  assert.deepEqual(
+    {
+      title: parsed.experienceEntries[0].title,
+      company: parsed.experienceEntries[0].company,
+      location: parsed.experienceEntries[0].location,
+    },
+    { title: "Senior Data Analyst", company: "Mercado Libre", location: "CDMX" }
+  );
+
+  assert.deepEqual(
+    {
+      title: parsed.experienceEntries[1].title,
+      company: parsed.experienceEntries[1].company,
+      location: parsed.experienceEntries[1].location,
+    },
+    { title: "Analytics Engineer", company: "Konfío", location: "Mexico City" }
+  );
+
+  assert.deepEqual(
+    {
+      title: parsed.experienceEntries[2].title,
+      company: parsed.experienceEntries[2].company,
+      location: parsed.experienceEntries[2].location,
+    },
+    { title: "BI Developer", company: "Clip", location: "Guadalajara" }
+  );
+
+  assert.deepEqual(
+    {
+      title: parsed.experienceEntries[3].title,
+      company: parsed.experienceEntries[3].company,
+      location: parsed.experienceEntries[3].location,
+    },
+    { title: "Data Engineer", company: "Kavak", location: "Monterrey" }
+  );
+
+  assert.deepEqual(
+    {
+      title: parsed.experienceEntries[4].title,
+      company: parsed.experienceEntries[4].company,
+      location: parsed.experienceEntries[4].location,
+      startDate: parsed.experienceEntries[4].startDate,
+      endDate: parsed.experienceEntries[4].endDate,
+    },
+    {
+      title: "Staff Data Scientist",
+      company: "Nubank",
+      location: "Mexico City",
+      startDate: "Jan 2020",
+      endDate: "Feb 2021",
+    }
+  );
+});
+
+test("parseCvTextWithHeuristics handles single-year dates, slash ranges, Spanish 'de' dates, and season+year tokens in Experience and Projects", () => {
+  const resumeText = `
+Sofía Navarro
+sofia@example.com | Monterrey, Mexico
+
+Work Experience
+Data Analyst | Acme Corp | 2022
+- Built executive KPI dashboards.
+
+Junior BI Analyst
+Grupo Alfa | 2021
+- Automated weekly SQL reports.
+
+Data Intern | StartupMX | Summer 2020
+- Cleaned customer churn datasets.
+
+Analista de Datos | Banorte | Enero de 2019 - Marzo de 2020
+- Desarrollé modelos de cobranza.
+
+Software Engineer | TechCo | 2017/2018
+- Built REST APIs in Node.js.
+
+Projects
+Churn Predictor | 2023
+- Trained XGBoost model on telecom data.
+
+Real-Time Fraud Monitor | Verano 2022
+- Built Kafka stream processor.
+  `;
+
+  const parsed = parseCvTextWithHeuristics(resumeText);
+  assert.equal(parsed.experienceEntries.length, 5, `Got: ${JSON.stringify(parsed.experienceEntries)}`);
+
+  assert.deepEqual(
+    {
+      title: parsed.experienceEntries[0].title,
+      company: parsed.experienceEntries[0].company,
+      startDate: parsed.experienceEntries[0].startDate,
+      endDate: parsed.experienceEntries[0].endDate,
+    },
+    { title: "Data Analyst", company: "Acme Corp", startDate: "2022", endDate: "2022" }
+  );
+
+  assert.deepEqual(
+    {
+      title: parsed.experienceEntries[1].title,
+      company: parsed.experienceEntries[1].company,
+      startDate: parsed.experienceEntries[1].startDate,
+      endDate: parsed.experienceEntries[1].endDate,
+    },
+    { title: "Junior BI Analyst", company: "Grupo Alfa", startDate: "2021", endDate: "2021" }
+  );
+
+  assert.deepEqual(
+    {
+      title: parsed.experienceEntries[2].title,
+      company: parsed.experienceEntries[2].company,
+      startDate: parsed.experienceEntries[2].startDate,
+      endDate: parsed.experienceEntries[2].endDate,
+    },
+    { title: "Data Intern", company: "StartupMX", startDate: "Summer 2020", endDate: "Summer 2020" }
+  );
+
+  assert.deepEqual(
+    {
+      title: parsed.experienceEntries[3].title,
+      company: parsed.experienceEntries[3].company,
+      startDate: parsed.experienceEntries[3].startDate,
+      endDate: parsed.experienceEntries[3].endDate,
+    },
+    { title: "Analista de Datos", company: "Banorte", startDate: "Enero de 2019", endDate: "Marzo de 2020" }
+  );
+
+  assert.deepEqual(
+    {
+      title: parsed.experienceEntries[4].title,
+      company: parsed.experienceEntries[4].company,
+      startDate: parsed.experienceEntries[4].startDate,
+      endDate: parsed.experienceEntries[4].endDate,
+    },
+    { title: "Software Engineer", company: "TechCo", startDate: "2017", endDate: "2018" }
+  );
+
+  assert.equal(parsed.projectEntries.length, 2, `Got: ${JSON.stringify(parsed.projectEntries)}`);
+  assert.deepEqual(
+    {
+      name: parsed.projectEntries[0].name,
+      startDate: parsed.projectEntries[0].startDate,
+      endDate: parsed.projectEntries[0].endDate,
+    },
+    { name: "Churn Predictor", startDate: "2023", endDate: "2023" }
+  );
+  assert.deepEqual(
+    {
+      name: parsed.projectEntries[1].name,
+      startDate: parsed.projectEntries[1].startDate,
+      endDate: parsed.projectEntries[1].endDate,
+    },
+    { name: "Real-Time Fraud Monitor", startDate: "Verano 2022", endDate: "Verano 2022" }
+  );
+});
+
+test("parseCvTextWithHeuristics separates certification issuers across commas, parentheses, bullets, colons, prepositions, and two-line layouts", () => {
+  const resumeText = `
+Camila Ortega
+camila@example.com | CDMX, Mexico
+
+Certifications
+Certified Analytics Professional, INFORMS (2023)
+Lean Six Sigma Green Belt (IASSC)
+Project Management Professional (PMP) | Project Management Institute
+Data Engineering Specialization • DeepLearning.AI
+SQL Fundamentals · DataCamp
+DeepLearning.AI: Machine Learning Specialization
+Data Engineering Certificate by Udacity
+Ciencia de Datos Aplicada por BEDU
+Product Analytics Certificate from Mixpanel
+Diplomado en Ciencia de Datos de Universidad Panamericana
+Certified Financial Modeler
+Corporate Finance Institute
+  `;
+
+  const parsed = parseCvTextWithHeuristics(resumeText);
+  const actual = parsed.certificationEntries.map((c) => ({
+    name: c.name,
+    issuer: c.issuer,
+    ...(c.issueDate ? { issueDate: c.issueDate } : {}),
+  }));
+
+  assert.deepEqual(actual, [
+    { name: "Certified Analytics Professional", issuer: "INFORMS", issueDate: "2023" },
+    { name: "Lean Six Sigma Green Belt", issuer: "IASSC" },
+    { name: "Project Management Professional (PMP)", issuer: "Project Management Institute" },
+    { name: "Data Engineering Specialization", issuer: "DeepLearning.AI" },
+    { name: "SQL Fundamentals", issuer: "DataCamp" },
+    { name: "Machine Learning Specialization", issuer: "DeepLearning.AI" },
+    { name: "Data Engineering Certificate", issuer: "Udacity" },
+    { name: "Ciencia de Datos Aplicada", issuer: "BEDU" },
+    { name: "Product Analytics Certificate", issuer: "Mixpanel" },
+    { name: "Diplomado en Ciencia de Datos", issuer: "Universidad Panamericana" },
+    { name: "Certified Financial Modeler", issuer: "Corporate Finance Institute" },
+  ]);
+});
+
+test("parseCvTextWithHeuristics scans full resume (header, inline Languages:, Skills, Additional Info) for spoken languages without leaking into skills[]", () => {
+  const resumeText = `
+Andrés Salgado
+CDMX, Mexico | +52 55 1234 5678 | andres@example.com | English (C1) | Spanish (Native)
+
+Summary
+Senior Data Engineer with 6 years building lakehouse architectures.
+Languages: French B1
+
+Skills
+Technical Skills: Python, SQL, dbt, Go, R
+Spoken Languages: Portuguese (B2), German (A2)
+
+Additional Information
+Availability: Immediate
+Idiomas: Italiano (B1)
+  `;
+
+  const parsed = parseCvTextWithHeuristics(resumeText);
+
+  assert.deepEqual(
+    parsed.languageProficiencies.map((l) => ({ language: l.language, general: l.general })),
+    [
+      { language: "English", general: "C1" },
+      { language: "Spanish", general: "Native" },
+      { language: "French", general: "B1" },
+      { language: "Portuguese", general: "B2" },
+      { language: "German", general: "A2" },
+      { language: "Italiano", general: "B1" },
+    ]
+  );
+
+  // Technical & programming skills preserved
+  assert.ok(parsed.skills.includes("Python"));
+  assert.ok(parsed.skills.includes("SQL"));
+  assert.ok(parsed.skills.includes("dbt"));
+  assert.ok(parsed.skills.includes("Go"));
+  assert.ok(parsed.skills.includes("R"));
+
+  // Spoken languages excluded from skills[]
+  const lowerSkills = parsed.skills.map((s) => s.toLowerCase());
+  for (const forbidden of ["english", "spanish", "french", "portuguese", "german", "italiano"]) {
+    assert.ok(
+      !lowerSkills.some((s) => s.includes(forbidden)),
+      `Spoken language "${forbidden}" leaked into skills[]: ${JSON.stringify(parsed.skills)}`
+    );
+  }
+});

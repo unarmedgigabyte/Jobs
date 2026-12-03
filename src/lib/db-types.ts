@@ -174,6 +174,9 @@ export interface Database {
           parsed_skills: string[];
           is_active: boolean;
           is_master: boolean;
+          original_file_path: string | null;
+          style_profile: Json | null;
+          has_user_edits: boolean;
           created_at: string;
           updated_at: string;
         };
@@ -187,6 +190,9 @@ export interface Database {
           parsed_skills?: string[];
           is_active?: boolean;
           is_master?: boolean;
+          original_file_path?: string | null;
+          style_profile?: Json | null;
+          has_user_edits?: boolean;
           created_at?: string;
           updated_at?: string;
         };
@@ -200,6 +206,9 @@ export interface Database {
           parsed_skills?: string[];
           is_active?: boolean;
           is_master?: boolean;
+          original_file_path?: string | null;
+          style_profile?: Json | null;
+          has_user_edits?: boolean;
           created_at?: string;
           updated_at?: string;
         };
@@ -490,6 +499,57 @@ export interface Database {
             columns: ["user_id"];
             isOneToOne: false;
             referencedRelation: "users";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      user_job_states: {
+        Row: {
+          id: string;
+          user_id: string;
+          job_posting_id: string;
+          is_liked: boolean;
+          liked_at: string | null;
+          is_applied: boolean;
+          applied_at: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          user_id: string;
+          job_posting_id: string;
+          is_liked?: boolean;
+          liked_at?: string | null;
+          is_applied?: boolean;
+          applied_at?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          user_id?: string;
+          job_posting_id?: string;
+          is_liked?: boolean;
+          liked_at?: string | null;
+          is_applied?: boolean;
+          applied_at?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "user_job_states_user_id_fkey";
+            columns: ["user_id"];
+            isOneToOne: false;
+            referencedRelation: "users";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "user_job_states_job_posting_id_fkey";
+            columns: ["job_posting_id"];
+            isOneToOne: false;
+            referencedRelation: "job_postings";
             referencedColumns: ["id"];
           },
         ];

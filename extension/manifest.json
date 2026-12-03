@@ -34,7 +34,11 @@
         "http://localhost:3000/profile*",
         "http://127.0.0.1:3000/profile*",
         "https://flowfru.com/profile*",
-        "https://*.flowfru.com/profile*"
+        "https://*.flowfru.com/profile*",
+        "http://localhost:3000/settings*",
+        "http://127.0.0.1:3000/settings*",
+        "https://flowfru.com/settings*",
+        "https://*.flowfru.com/settings*"
       ],
       "js": ["connect-bridge.js"],
       "run_at": "document_idle"

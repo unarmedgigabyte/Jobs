@@ -28,6 +28,7 @@ import {
   getProgressStageMessage,
 } from "@/lib/llm/tailoring-drawer-session";
 import { LLMSettingsModal } from "@/components/llm/LLMSettingsModal";
+import { buildCvPdfExport } from "@/lib/cv-workspace";
 import { PaperResumeCanvas } from "./PaperResumeCanvas";
 
 export interface TailoringSessionWorkspaceProps {
@@ -60,6 +61,7 @@ export function TailoringSessionWorkspace({
   const [analysis, setAnalysis] = useState<TailoringAnalysisResult | null>(null);
   const [canvasContentOverride, setCanvasContentOverride] = useState<string | null>(null);
   const [showPaperPreview, setShowPaperPreview] = useState(false);
+  const [onePageTarget, setOnePageTarget] = useState(true);
 
   const [isTailoring, setIsTailoring] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -153,7 +155,32 @@ export function TailoringSessionWorkspace({
 
   // Extract recommended missing keywords via token-boundary matcher (hasSkillToken)
   const checklist = useMemo(() => {
-    if (!currentProfile) {
+    const handleDownloadPdf = () => {
+    if (!currentProfile) return;
+    const cloudProfile = currentProfile as CloudResumeProfile;
+    const { doc, fileName } = buildCvPdfExport(
+      {
+        name: currentProfile.name,
+        targetRole: job.title || currentProfile.targetRole,
+        content: previewMarkdown,
+        structuredContent: cloudProfile.structuredContent,
+        parsedSkills: currentProfile.parsedSkills,
+        styleProfile: cloudProfile.styleProfile ?? undefined,
+      },
+      {
+        candidateName:
+          cloudProfile.structuredContent?.contact.fullName.trim() ||
+          currentProfile.name,
+        company: job.company,
+        jobTitle: job.title || currentProfile.targetRole,
+        templateFormat: job.company ? "name-company-role" : "name-role",
+        onePageTarget,
+      }
+    );
+    doc.save(fileName);
+  };
+
+  if (!currentProfile) {
       return {
         allKeywords: [],
         presentKeywords: [],
@@ -250,6 +277,7 @@ export function TailoringSessionWorkspace({
         job,
         selectedKeywords,
         additionalNotes: focusNotes.trim() || undefined,
+        onePageTarget,
       });
 
       const diffsWithDefaultAccept = result.bulletModifications.map((b) => ({
@@ -388,6 +416,31 @@ export function TailoringSessionWorkspace({
     } finally {
       setIsSaving(false);
     }
+  };
+
+  const handleDownloadPdf = () => {
+    if (!currentProfile) return;
+    const cloudProfile = currentProfile as CloudResumeProfile;
+    const { doc, fileName } = buildCvPdfExport(
+      {
+        name: currentProfile.name,
+        targetRole: job.title || currentProfile.targetRole,
+        content: previewMarkdown,
+        structuredContent: cloudProfile.structuredContent,
+        parsedSkills: currentProfile.parsedSkills,
+        styleProfile: cloudProfile.styleProfile ?? undefined,
+      },
+      {
+        candidateName:
+          cloudProfile.structuredContent?.contact.fullName.trim() ||
+          currentProfile.name,
+        company: job.company,
+        jobTitle: job.title || currentProfile.targetRole,
+        templateFormat: job.company ? "name-company-role" : "name-role",
+        onePageTarget,
+      }
+    );
+    doc.save(fileName);
   };
 
   if (!currentProfile) {
@@ -582,6 +635,34 @@ export function TailoringSessionWorkspace({
             </div>
           </div>
 
+          {/* Make 1 Page Toggle */}
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-line/80 bg-surface-raised/35 px-4 py-2.5">
+            <div>
+              <span className="text-xs font-semibold text-ink">
+                Make 1 Page
+              </span>
+              <p className="text-[11px] text-slate">
+                Keep tailored bullets concise and fit the exported PDF onto a single page.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={onePageTarget}
+              aria-label="Make 1 Page"
+              onClick={() => setOnePageTarget((prev) => !prev)}
+              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+                onePageTarget ? "bg-sky-deep" : "bg-slate/30"
+              }`}
+            >
+              <span
+                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                  onePageTarget ? "translate-x-4.5" : "translate-x-1"
+                }`}
+              />
+            </button>
+          </div>
+
           {/* Focus Note + Single "Tailor Resume" Action Bar */}
           <div className="flex flex-col gap-3 rounded-2xl border border-line bg-surface-raised/60 p-4 sm:flex-row sm:items-center">
             <div className="min-w-0 flex-1">
@@ -604,20 +685,27 @@ export function TailoringSessionWorkspace({
             <button
               type="button"
               onClick={() => void handleRunTailoring()}
-              disabled={isTailoring}
-              className="inline-flex shrink-0 items-center justify-center gap-2 rounded-full bg-sky-deep px-6 py-2.5 text-sm font-semibold text-white shadow-sm hover:opacity-90 disabled:opacity-50 transition-all sm:mt-4"
+              disabled={isTailoring || !isByokConfigured}
+              className="inline-flex shrink-0 items-center justify-center gap-2 rounded-full bg-sky-deep px-6 py-2.5 text-sm font-semibold text-white shadow-sm hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 transition-all sm:mt-4"
             >
               {isTailoring ? (
                 <>
                   <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white border-t-transparent" />
                   <span>{getProgressStageMessage(TAILORING_PROGRESS_STAGES, progressStep)}</span>
                 </>
-              ) : isByokConfigured ? (
-                <span>Tailor Resume</span>
               ) : (
-                <span>Connect to your LLM</span>
+                <span>Tailor Resume</span>
               )}
             </button>
+            {!isByokConfigured && (
+              <button
+                type="button"
+                onClick={() => setIsSettingsOpen(true)}
+                className="inline-flex shrink-0 items-center justify-center rounded-full border border-sky-deep/30 bg-sky-soft/60 px-4 py-2.5 text-xs font-semibold text-sky-deep hover:bg-sky-soft transition-colors sm:mt-4"
+              >
+                Connect AI
+              </button>
+            )}
           </div>
 
           {/* Error Banner */}
@@ -632,7 +720,7 @@ export function TailoringSessionWorkspace({
                 onClick={() => setIsSettingsOpen(true)}
                 className="shrink-0 font-semibold underline hover:text-rose-950"
               >
-                Connect to your LLM
+                Connect AI
               </button>
             </div>
           )}
@@ -848,18 +936,27 @@ export function TailoringSessionWorkspace({
                   )}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => void handleSaveToResumeProfile()}
-                  disabled={isSaving || !canSave}
-                  className="inline-flex items-center justify-center gap-2 rounded-full bg-ink px-6 py-2.5 text-xs font-semibold text-white shadow-sm hover:opacity-90 disabled:opacity-50 transition-all"
-                >
-                  {isSaving
-                    ? "Saving to Cloud…"
-                    : saveAsNewProfile
-                      ? `Save as New Resume Profile (${acceptedCount})`
-                      : `Save to Current Resume Profile (${acceptedCount})`}
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleDownloadPdf}
+                    className="inline-flex items-center justify-center gap-2 rounded-full border border-line bg-white px-4 py-2.5 text-xs font-semibold text-ink hover:bg-surface-raised transition-colors"
+                  >
+                    Download PDF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveToResumeProfile()}
+                    disabled={isSaving || !canSave}
+                    className="inline-flex items-center justify-center gap-2 rounded-full bg-ink px-6 py-2.5 text-xs font-semibold text-white shadow-sm hover:opacity-90 disabled:opacity-50 transition-all"
+                  >
+                    {isSaving
+                      ? "Saving to Cloud…"
+                      : saveAsNewProfile
+                        ? `Save as New Resume Profile (${acceptedCount})`
+                        : `Save to Current Resume Profile (${acceptedCount})`}
+                  </button>
+                </div>
               </div>
             </div>
           )}

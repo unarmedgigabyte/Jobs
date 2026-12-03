@@ -1,6 +1,7 @@
 import type { ApplyScope } from "@/lib/db-types";
 import type { CareerMemoryRecord } from "@/lib/career-memory-types";
 import type { CloudResumeProfile, JobPosting } from "@/lib/types";
+import { isExternalJobPosting } from "@/lib/job-feed-tabs";
 import { computeTailoringPotential } from "@/lib/tailoring-potential";
 import {
   classifyJobHub,
@@ -387,9 +388,10 @@ export function filterAndScoreDashboardJobs(
     }
 
     // 3. Apply Scope & global middleman board exclusion
-    //    When the candidate explicitly picks a Location in the feed (e.g. Spain or Worldwide),
-    //    honor that explicit geography while STILL excluding global middleman boards unless Worldwide.
+    //    User-owned External Jobs are always exempt from Apply Scope & location caps.
+    const isExternal = isExternalJobPosting(job);
     if (
+      !isExternal &&
       !matchesCandidateApplyScope(job, candidate, {
         includeGlobalRemoteBoards,
         ignoreApplyCountries: hasExplicitLocationFilter,
@@ -400,6 +402,7 @@ export function filterAndScoreDashboardJobs(
 
     // 4. Unified Location filter (Mexico City default, specific city, country, Remote, Worldwide)
     if (
+      !isExternal &&
       hasExplicitLocationFilter &&
       !matchesUnifiedLocationFilter(job, locationQuery, locationOption)
     ) {

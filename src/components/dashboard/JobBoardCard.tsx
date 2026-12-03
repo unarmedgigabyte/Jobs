@@ -12,6 +12,7 @@ import {
   getEmploymentTypeLabel,
   getWorkplaceTypeLabel,
 } from "@/lib/job-feed-format";
+import { isExternalJobPosting } from "@/lib/job-feed-tabs";
 import type { JobPosting } from "@/lib/types";
 
 export interface JobBoardCardProps {
@@ -21,6 +22,9 @@ export interface JobBoardCardProps {
   compact?: boolean;
   isGuest?: boolean;
   hasActiveResume?: boolean;
+  isLiked?: boolean;
+  isApplied?: boolean;
+  onToggleLike?: (jobId: string, nextLiked: boolean) => void;
 }
 
 export function JobBoardCard({
@@ -30,8 +34,15 @@ export function JobBoardCard({
   compact = false,
   isGuest = false,
   hasActiveResume = false,
+  isLiked: propIsLiked,
+  isApplied: propIsApplied,
+  onToggleLike,
 }: JobBoardCardProps) {
   const [expanded, setExpanded] = useState(false);
+
+  const isLiked = propIsLiked ?? Boolean(job.isLiked);
+  const isApplied = propIsApplied ?? Boolean(job.isApplied);
+  const isExternal = isExternalJobPosting(job);
 
   const isClosed = job.status === "closed";
   const sectorDisplayName = job.sector
@@ -112,6 +123,16 @@ export function JobBoardCard({
             </span>
           )}
           <FreshnessBadge verdict={job.freshnessVerdict} />
+          {isExternal && (
+            <span className="rounded-full border border-sky-deep/25 bg-sky-soft/70 px-2 py-0.5 text-[10px] font-semibold text-sky-deep">
+              External
+            </span>
+          )}
+          {isApplied && (
+            <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
+              Applied
+            </span>
+          )}
           {job.itarRestricted &&
             (itarCleared ? (
               <span
@@ -195,7 +216,39 @@ export function JobBoardCard({
         )}
       </div>
 
-      <div className="flex shrink-0 flex-col items-end justify-center self-center pl-1">
+      <div className="flex shrink-0 flex-col items-end justify-between gap-2 self-stretch pl-1">
+        <button
+          type="button"
+          data-testid="job-card-like-btn"
+          aria-label={isLiked ? "Unlike job" : "Like job"}
+          aria-pressed={isLiked}
+          title={isLiked ? "Remove from Liked" : "Save to Liked"}
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleLike?.(job.id, !isLiked);
+          }}
+          className={`flex h-7 w-7 items-center justify-center rounded-full border transition-colors ${
+            isLiked
+              ? "border-rose-200 bg-rose-50 text-rose-500 hover:bg-rose-100"
+              : "border-line bg-white text-slate/65 hover:border-rose-200 hover:text-rose-500"
+          }`}
+        >
+          <svg
+            viewBox="0 0 20 20"
+            fill={isLiked ? "currentColor" : "none"}
+            stroke="currentColor"
+            strokeWidth="1.7"
+            aria-hidden="true"
+            className="h-3.5 w-3.5"
+          >
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              d="M3.172 5.172a4 4 0 0 1 5.656 0L10 6.343l1.172-1.171a4 4 0 1 1 5.656 5.656L10 17.657l-6.828-6.829a4 4 0 0 1 0-5.656Z"
+            />
+          </svg>
+        </button>
+
         {isGuest ? (
           <span className="rounded-full border border-line bg-surface-raised px-2.5 py-1 text-[11px] font-semibold text-sky-deep transition-colors group-hover:border-sky-deep/40 group-hover:bg-sky-soft/60">
             View →

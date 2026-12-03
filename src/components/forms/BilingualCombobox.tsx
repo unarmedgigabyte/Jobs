@@ -9,6 +9,7 @@ import {
 
 export interface BilingualComboboxProps {
   id?: string;
+  name?: string;
   label?: string;
   value: string;
   onChange: (nextValue: string) => void;
@@ -22,6 +23,7 @@ export interface BilingualComboboxProps {
 
 export function BilingualCombobox({
   id,
+  name,
   label,
   value,
   onChange,
@@ -127,6 +129,7 @@ export function BilingualCombobox({
       <div className={wrapperClass}>
         <input
           id={inputId}
+          name={name}
           type="text"
           role="combobox"
           aria-expanded={isOpen}

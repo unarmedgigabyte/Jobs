@@ -19,6 +19,9 @@ import {
   type OnboardingDraft,
   type PersistedOnboardingDraft,
 } from "@/lib/onboarding";
+import { formatUploadedResumeProfileName } from "@/lib/cv-workspace";
+import { RESUME_ORIGINALS_BUCKET } from "@/lib/resume-profiles";
+import type { PdfStyleProfile } from "@/lib/pdf/style-dna";
 import {
   createLanguageProficiencyFromGeneral,
   extractSyncedCareerSnapshot,
@@ -269,6 +272,67 @@ export async function saveResumeStepDraft(
   if (formData.has("resumeFileName")) {
     draft.resumeFileName = String(formData.get("resumeFileName") ?? "").trim();
   }
+  if (formData.has("styleProfile")) {
+    const rawStyle = String(formData.get("styleProfile") ?? "").trim();
+    if (rawStyle) {
+      try {
+        const parsedStyle = JSON.parse(rawStyle) as PdfStyleProfile;
+        if (parsedStyle && typeof parsedStyle === "object") {
+          draft.styleProfile = parsedStyle;
+        }
+      } catch {
+        // Ignore malformed styleProfile payload rather than blocking onboarding
+      }
+    } else {
+      draft.styleProfile = null;
+    }
+  }
+  const uploadedOriginal = formData.get("originalPdf");
+  const storageClient = (
+    authedDeps.supabase as SupabaseLikeClient & {
+      storage?: {
+        from(bucket: string): {
+          upload(
+            path: string,
+            body: Buffer,
+            options?: { contentType?: string; upsert?: boolean }
+          ): Promise<{ error: { message: string } | null }>;
+        };
+      };
+    }
+  ).storage;
+  if (
+    uploadedOriginal &&
+    typeof uploadedOriginal === "object" &&
+    "arrayBuffer" in uploadedOriginal &&
+    typeof uploadedOriginal.arrayBuffer === "function" &&
+    "size" in uploadedOriginal &&
+    typeof uploadedOriginal.size === "number" &&
+    uploadedOriginal.size > 0 &&
+    storageClient
+  ) {
+    const fileName =
+      "name" in uploadedOriginal && typeof uploadedOriginal.name === "string"
+        ? uploadedOriginal.name.toLowerCase()
+        : "";
+    const fileType =
+      "type" in uploadedOriginal && typeof uploadedOriginal.type === "string"
+        ? uploadedOriginal.type.toLowerCase()
+        : "";
+    if (fileName.endsWith(".pdf") || fileType === "application/pdf") {
+      const storagePath = `${authedDeps.user.id}/onboarding-draft/original.pdf`;
+      const pdfBytes = Buffer.from(await uploadedOriginal.arrayBuffer());
+      const { error: uploadError } = await storageClient
+        .from(RESUME_ORIGINALS_BUCKET)
+        .upload(storagePath, pdfBytes, {
+          contentType: "application/pdf",
+          upsert: true,
+        });
+      if (!uploadError) {
+        draft.originalFilePath = storagePath;
+      }
+    }
+  }
   if (formData.has("skills")) {
     draft.skills = String(formData.get("skills") ?? "")
       .split(",")
@@ -463,6 +527,19 @@ export async function saveCareerStepDraft(
   return writeOnboardingDraft(draft, authedDeps);
 }
 
+export async function saveEeoStepDraft(
+  formData: FormData,
+  deps: OnboardingServiceDeps = {}
+): Promise<OnboardingDraft> {
+  const authedDeps = await resolveAuthOnboardingDeps(deps);
+  const draft = await readOnboardingDraft(authedDeps);
+  draft.gender = String(formData.get("gender") ?? "").trim();
+  draft.raceEthnicity = String(formData.get("raceEthnicity") ?? "").trim();
+  draft.veteranStatus = String(formData.get("veteranStatus") ?? "").trim();
+  draft.disabilityStatus = String(formData.get("disabilityStatus") ?? "").trim();
+  return writeOnboardingDraft(draft, authedDeps);
+}
+
 export interface OnboardingCompletionResult {
   redirectTo: string;
 }
@@ -576,11 +653,14 @@ export async function completeOnboarding(
 
   // 4. Create first cloud Resume Profile marked as the Active Resume
   const resumeContent = buildResumeMarkdownFromDraft(draft);
-  const resumeName = draft.headline?.trim()
-    ? `${draft.headline.trim()} Resume`
-    : draft.fullName?.trim()
-      ? `${draft.fullName.trim()} Resume`
-      : "Active Resume";
+  const uploadedResumeName = formatUploadedResumeProfileName(draft.resumeFileName);
+  const resumeName = uploadedResumeName
+    ? uploadedResumeName
+    : draft.headline?.trim()
+      ? `${draft.headline.trim()} Resume`
+      : draft.fullName?.trim()
+        ? `${draft.fullName.trim()} Resume`
+        : "Active Resume";
   const parsedSkills =
     structuredContent.skills.length > 0 ? structuredContent.skills : draft.skills ?? [];
 
@@ -591,6 +671,9 @@ export async function completeOnboarding(
     content: resumeContent,
     structured_content: structuredContent as unknown as Json,
     parsed_skills: parsedSkills,
+    original_file_path: draft.originalFilePath ?? null,
+    style_profile: (draft.styleProfile ?? null) as unknown as Json | null,
+    has_user_edits: false,
     is_active: true,
     is_master: true,
   });

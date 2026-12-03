@@ -7,6 +7,7 @@ import {
   ResumeProfileValidationError,
   createResumeProfileRecord,
   deleteResumeProfileRecord,
+  downloadResumeOriginalBytes,
   duplicateResumeProfileRecord,
   getResumeProfileRecord,
   listResumeProfiles,
@@ -15,9 +16,17 @@ import {
   resolveResumeProfilesSupabase,
   syncResumeProfileToCandidateProfile,
   updateResumeProfileRecord,
+  uploadResumeOriginalRecord,
   type ProfileSyncResult,
   type ResumeProfilesDeps,
 } from "@/lib/resume-profiles";
+import { MAX_RESUME_FILE_BYTES } from "@/lib/cv-parser";
+import { buildCvPdfExport } from "@/lib/cv-workspace";
+import {
+  extractPdfStyleProfile,
+  mergePdfStyleProfile,
+  type PdfStyleProfile,
+} from "@/lib/pdf/style-dna";
 import type { StructuredResumeContent } from "@/lib/structured-resume";
 
 function mapResumeProfileErrorToResponse(error: unknown): NextResponse {
@@ -82,6 +91,11 @@ async function readJsonBody(request: Request): Promise<Record<string, unknown>> 
     throw new ResumeProfileValidationError("Request body must be a JSON object.");
   }
   return parsed as Record<string, unknown>;
+}
+
+function readStyleProfile(value: unknown): PdfStyleProfile | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  return mergePdfStyleProfile(value as Partial<PdfStyleProfile>);
 }
 
 function readStructuredContent(body: Record<string, unknown>): StructuredResumeContent | undefined {
@@ -153,6 +167,10 @@ export async function handleCreateResumeProfile(
               : undefined,
             isActive: typeof body.isActive === "boolean" ? body.isActive : undefined,
             isMaster: typeof body.isMaster === "boolean" ? body.isMaster : undefined,
+            originalFilePath:
+              typeof body.originalFilePath === "string" ? body.originalFilePath : undefined,
+            styleProfile: readStyleProfile(body.styleProfile),
+            hasUserEdits: typeof body.hasUserEdits === "boolean" ? body.hasUserEdits : undefined,
           },
           { supabase }
         )
@@ -176,6 +194,10 @@ export async function handleCreateResumeProfile(
                 : undefined,
               isActive: typeof body.isActive === "boolean" ? body.isActive : undefined,
               isMaster: typeof body.isMaster === "boolean" ? body.isMaster : undefined,
+              originalFilePath:
+                typeof body.originalFilePath === "string" ? body.originalFilePath : undefined,
+              styleProfile: readStyleProfile(body.styleProfile),
+              hasUserEdits: typeof body.hasUserEdits === "boolean" ? body.hasUserEdits : undefined,
             },
             { supabase }
           );
@@ -228,6 +250,9 @@ export async function handleUpdateResumeProfile(
           : undefined,
         isActive: typeof body.isActive === "boolean" ? body.isActive : undefined,
         isMaster: typeof body.isMaster === "boolean" ? body.isMaster : undefined,
+        styleProfile:
+          body.styleProfile === null ? null : readStyleProfile(body.styleProfile),
+        hasUserEdits: typeof body.hasUserEdits === "boolean" ? body.hasUserEdits : undefined,
       },
       { supabase }
     );
@@ -275,6 +300,152 @@ export async function handleDeleteResumeProfile(
       },
       { status: 200 }
     );
+  } catch (error) {
+    return mapResumeProfileErrorToResponse(error);
+  }
+}
+
+export async function handleUploadResumeOriginal(
+  request: Request,
+  id: string,
+  deps: ResumeProfilesDeps = {}
+): Promise<NextResponse> {
+  try {
+    const supabase = await resolveResumeProfilesSupabase(deps);
+    const user = await requireResumeProfilesUser(supabase, deps.user);
+
+    let formData: FormData;
+    try {
+      formData = await request.formData();
+    } catch {
+      throw new ResumeProfileValidationError("Invalid multipart form data.");
+    }
+
+    const entry = formData.get("file");
+    if (!(entry instanceof File)) {
+      throw new ResumeProfileValidationError("No original PDF file provided.");
+    }
+    if (entry.size === 0) {
+      throw new ResumeProfileValidationError("Uploaded PDF file is empty.");
+    }
+    if (entry.size > MAX_RESUME_FILE_BYTES) {
+      return NextResponse.json(
+        { error: "PDF file exceeds the 10 MB size limit." },
+        { status: 413 }
+      );
+    }
+    if (!entry.name.trim().toLowerCase().endsWith(".pdf")) {
+      throw new ResumeProfileValidationError("Only .pdf files can be stored as original PDFs.");
+    }
+
+    const pdfBytes = Buffer.from(await entry.arrayBuffer());
+    const styleProfile = extractPdfStyleProfile(pdfBytes);
+    const profile = await uploadResumeOriginalRecord(id, pdfBytes, styleProfile, {
+      supabase,
+      user,
+    });
+
+    const list = await listResumeProfiles({ supabase, user });
+    return NextResponse.json(
+      {
+        profile,
+        profiles: list.profiles,
+        activeProfileId: list.activeProfileId,
+      },
+      { status: 200 }
+    );
+  } catch (error) {
+    return mapResumeProfileErrorToResponse(error);
+  }
+}
+
+export async function handleDownloadResumePdf(
+  request: Request,
+  id: string,
+  deps: ResumeProfilesDeps = {}
+): Promise<NextResponse> {
+  try {
+    const supabase = await resolveResumeProfilesSupabase(deps);
+    const user = await requireResumeProfilesUser(supabase, deps.user);
+    const profile = await getResumeProfileRecord(id, { supabase, user });
+
+    const url = new URL(request.url);
+    const templateFormatParam = url.searchParams.get("templateFormat");
+    const templateFormat =
+      templateFormatParam === "name-company-role" ||
+      templateFormatParam === "name-role" ||
+      templateFormatParam === "name-resume" ||
+      templateFormatParam === "custom"
+        ? templateFormatParam
+        : undefined;
+    const company = url.searchParams.get("company") ?? undefined;
+    const jobTitle = url.searchParams.get("jobTitle") ?? profile.targetRole;
+    const fileNameParam = url.searchParams.get("fileName") ?? undefined;
+
+    const styleOverrides: Partial<PdfStyleProfile> = {};
+    const accentColor = url.searchParams.get("accentColor");
+    const fontFamily = url.searchParams.get("fontFamily");
+    const layout = url.searchParams.get("layout");
+    const headingStyle = url.searchParams.get("headingStyle");
+    if (accentColor) styleOverrides.accentColor = accentColor;
+    if (fontFamily === "sans" || fontFamily === "serif" || fontFamily === "mono") {
+      styleOverrides.fontFamily = fontFamily;
+    }
+    if (layout === "single-column" || layout === "two-column") {
+      styleOverrides.layout = layout;
+    }
+    if (
+      headingStyle === "uppercase-rule" ||
+      headingStyle === "accent-bar" ||
+      headingStyle === "clean-bold" ||
+      headingStyle === "centered"
+    ) {
+      styleOverrides.headingStyle = headingStyle;
+    }
+
+    const { doc, fileName } = buildCvPdfExport(profile, {
+      company,
+      jobTitle,
+      templateFormat,
+      fileName: fileNameParam,
+      styleOverrides: Object.keys(styleOverrides).length > 0 ? styleOverrides : undefined,
+    });
+
+    const encodedFileName = encodeURIComponent(fileName);
+
+    // Stream exact original PDF binary untouched when unedited and no style override requested
+    if (
+      !profile.hasUserEdits &&
+      profile.originalFilePath &&
+      Object.keys(styleOverrides).length === 0
+    ) {
+      const originalBytes = await downloadResumeOriginalBytes(profile.originalFilePath, {
+        supabase,
+        user,
+      });
+      if (originalBytes && originalBytes.byteLength > 0) {
+        return new NextResponse(new Uint8Array(originalBytes), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/pdf",
+            "Content-Disposition": `attachment; filename="${fileName.replace(/"/g, "")}"; filename*=UTF-8''${encodedFileName}`,
+            "Cache-Control": "no-store",
+            "X-FlowFRU-Pdf-Source": "original",
+          },
+        });
+      }
+    }
+
+    const vectorBytes = new Uint8Array(doc.output("arraybuffer"));
+    return new NextResponse(vectorBytes, {
+      status: 200,
+      headers: {
+        "Content-Type": "application/pdf",
+        "Content-Disposition": `attachment; filename="${fileName.replace(/"/g, "")}"; filename*=UTF-8''${encodedFileName}`,
+        "Cache-Control": "no-store",
+        "X-FlowFRU-Pdf-Source": "vector-styled",
+      },
+    });
   } catch (error) {
     return mapResumeProfileErrorToResponse(error);
   }

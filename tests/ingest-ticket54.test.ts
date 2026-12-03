@@ -615,8 +615,9 @@ test("Slice 3b: Torre adapter fans out multi-query searches capped at size=20 wi
   assert.equal(res.status, "ok");
   if (res.status !== "ok") return;
 
-  assert.equal(calls.length, TORRE_FANOUT_QUERIES.length);
-  for (const call of calls) {
+  const searchCalls = calls.filter((c) => c.url.includes("/opportunities/_search"));
+  assert.equal(searchCalls.length, TORRE_FANOUT_QUERIES.length);
+  for (const call of searchCalls) {
     assert.match(call.url, /^https:\/\/search\.torre\.co\/opportunities\/_search\?.*size=20/);
     const skillRole = call.body["skill/role"] as { text?: string; experience?: string } | undefined;
     assert.ok(skillRole?.text);

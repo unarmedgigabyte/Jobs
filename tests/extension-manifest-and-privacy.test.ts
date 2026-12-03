@@ -49,14 +49,23 @@ test("Slice 5: manifest.json is valid MV3 with minimal permissions, scoped origi
     assert.ok(!/linkedin|indeed|glassdoor|occ|computrabajo/i.test(perm));
   }
 
-  // Content scripts strictly limited to FlowFRU /profile connect bridge
+  // Content scripts strictly limited to FlowFRU /profile and /settings connect bridge
   const contentScripts: Array<{ matches: string[]; js: string[] }> =
     manifest.content_scripts ?? [];
+  const allMatches = contentScripts.flatMap((cs) => cs.matches);
+  assert.ok(
+    allMatches.some((m) => m.includes("/profile")),
+    "Content script matches must include /profile"
+  );
+  assert.ok(
+    allMatches.some((m) => m.includes("/settings")),
+    "Content script matches must include /settings"
+  );
   for (const cs of contentScripts) {
     for (const match of cs.matches) {
       assert.ok(
-        match.includes("/profile"),
-        `Content script match must stay scoped to /profile, found: ${match}`
+        match.includes("/profile") || match.includes("/settings"),
+        `Content script match must stay scoped to /profile or /settings, found: ${match}`
       );
       assert.ok(!match.includes("<all_urls>"));
     }
@@ -111,19 +120,17 @@ test("Slice 5: popup UI honors first-open consent (EEO OFF by default), Job Clip
     "EEO Response opt-in checkbox must be OFF (unchecked) by default"
   );
 
-  // Required controls & labels
+  // Required controls & labels (Ticket #78 single-button External Job scanner)
   assert.ok(popupHtml.includes("Disconnect &amp; Wipe RAM") || popupHtml.includes("Disconnect & Wipe RAM"));
-  assert.ok(popupHtml.includes("Save to FlowFRU"));
+  assert.ok(popupHtml.includes("Create External Job Post for Flow"));
   assert.ok(
     popupHtml.includes("Open &amp; Tailor in FlowFRU") ||
       popupHtml.includes("Open & Tailor in FlowFRU")
   );
-  assert.ok(popupHtml.includes('id="clip-title"'));
-  assert.ok(popupHtml.includes('id="clip-company"'));
-  assert.ok(popupHtml.includes('id="clip-location"'));
-  assert.ok(popupHtml.includes('id="clip-posted-at"'));
-  assert.ok(popupHtml.includes('id="clip-url"'));
-  assert.ok(popupHtml.includes('id="clip-description"'));
+  assert.ok(popupHtml.includes('id="btn-create-external-job"'));
+  assert.ok(!popupHtml.includes('id="form-clip-job"'));
+  assert.ok(!popupHtml.includes('id="clip-title"'));
+  assert.ok(!popupHtml.includes('id="clip-description"'));
 
   // On-demand executeScript clipping
   assert.ok(popupJs.includes("chrome.scripting.executeScript"));

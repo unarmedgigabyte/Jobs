@@ -1,8 +1,13 @@
+import { createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedUser, type SessionAuthSupabaseClient } from "@/lib/api-auth";
 import type { TableInsert, TableRow } from "@/lib/db-types";
 import { normalizeToDbJobPosting, parsePostedDateToIso } from "@/lib/discovery/normalize";
 import { canonicalizeSourceUrl } from "@/lib/discovery/url";
+import {
+  extractJobFromUrl,
+  type ExtractJobFromUrlOptions,
+} from "@/lib/job-url-extractor";
 import { mapJobPostingRow, revalidatePublicJobsFeed } from "@/lib/public-jobs";
 import { createClient } from "@/lib/supabase/server";
 import { runWithMissingUserRowFallback } from "@/lib/supabase/user-row-fallback";
@@ -35,10 +40,17 @@ export interface ManualEntrySupabaseClient extends SessionAuthSupabaseClient {
         value: string
       ): { maybeSingle(): DbResult<JobPostingRow | null> };
     };
-    upsert(
-      values: TableInsert<"job_postings">,
-      options?: { onConflict?: string }
+    insert(
+      values: TableInsert<"job_postings">
     ): { select(columns?: string): { single(): DbResult<JobPostingRow | null> } };
+    update(
+      values: Partial<TableInsert<"job_postings">>
+    ): {
+      eq(
+        column: "id",
+        value: string
+      ): { select(columns?: string): { single(): DbResult<JobPostingRow | null> } };
+    };
   };
 }
 
@@ -64,13 +76,15 @@ function isHttpUrl(value: string): boolean {
 }
 
 /**
- * Manual Job Entry: an authenticated candidate pastes title, company, URL and
- * description. The URL is only canonicalized as a deduplication key. It is never
- * fetched, so there is no server-side request forgery surface.
+ * External Job capture: an authenticated candidate submits either a job URL
+ * (auto-extracted via public ATS APIs / structured metadata) or pre-extracted
+ * job fields. Login-walled or bot-blocked portals return `422` with
+ * `blocked: true` directing the candidate to the Browser Extension.
  */
 export async function handlePostManualJobEntry(
   request: NextRequest,
-  supabase?: ManualEntrySupabaseClient
+  supabase?: ManualEntrySupabaseClient,
+  extractOptions?: ExtractJobFromUrlOptions
 ): Promise<NextResponse> {
   const client = supabase ?? ((await createClient()) as unknown as ManualEntrySupabaseClient);
   const user = await getAuthenticatedUser(client);
@@ -89,23 +103,97 @@ export async function handlePostManualJobEntry(
     return json({ success: false, error: "Request body must be a JSON object" }, 400);
   }
 
-  const title = readField(body, "title", MAX_TITLE_LENGTH);
-  const company = readField(body, "company", MAX_COMPANY_LENGTH);
-  const url = readField(body, "url", MAX_URL_LENGTH);
-  const description = readField(body, "description", MAX_DESCRIPTION_LENGTH);
-  const location = readField(body, "location", MAX_LOCATION_LENGTH);
+  let title = readField(body, "title", MAX_TITLE_LENGTH);
+  let company = readField(body, "company", MAX_COMPANY_LENGTH);
+  let url = readField(body, "url", MAX_URL_LENGTH);
+  let description = readField(body, "description", MAX_DESCRIPTION_LENGTH);
+  let location = readField(body, "location", MAX_LOCATION_LENGTH);
   const sector = readField(body, "sector", 50);
   const postedAtRaw = readField(body, "postedAt", 64);
 
-  if (!title) return json({ success: false, error: "Title is required" }, 400);
-  if (!company) return json({ success: false, error: "Company is required" }, 400);
-  if (!description) return json({ success: false, error: "Description is required" }, 400);
-  if (location === null) return json({ success: false, error: "Location is invalid" }, 400);
   if (sector === null) return json({ success: false, error: "Sector is invalid" }, 400);
   if (postedAtRaw === null) return json({ success: false, error: "Posted date is invalid" }, 400);
-  const postedAt = postedAtRaw ? parsePostedDateToIso(postedAtRaw) : null;
   if (!url || !isHttpUrl(url)) {
     return json({ success: false, error: "A valid http(s) job URL is required" }, 400);
+  }
+
+  let postedAt = postedAtRaw ? parsePostedDateToIso(postedAtRaw) : null;
+  const isUrlOnlyCapture = title === "" && company === "" && description === "";
+
+  if (isUrlOnlyCapture) {
+    const extracted = await extractJobFromUrl(url, extractOptions);
+    if (extracted.status !== "extracted") {
+      const blockedGuidance =
+        "This site requires sign-in or blocks automated capture. Use the FlowFRU Browser Extension to capture this External Job in one click.";
+      const statusResponses: Record<
+        string,
+        { httpStatus: number; body: Record<string, unknown> }
+      > = {
+        blocked: {
+          httpStatus: 422,
+          body: {
+            success: false,
+            status: "blocked",
+            blocked: true,
+            url: extracted.url,
+            error: blockedGuidance,
+            message: blockedGuidance,
+          },
+        },
+        ssrf_blocked: {
+          httpStatus: 400,
+          body: { success: false, status: extracted.status, error: extracted.reason },
+        },
+        invalid_url: {
+          httpStatus: 400,
+          body: { success: false, status: extracted.status, error: extracted.reason },
+        },
+        timeout: {
+          httpStatus: 504,
+          body: {
+            success: false,
+            status: "timeout",
+            url: extracted.url ?? url,
+            error: extracted.reason,
+            message: extracted.reason,
+          },
+        },
+        too_large: {
+          httpStatus: 413,
+          body: {
+            success: false,
+            status: "too_large",
+            url: extracted.url ?? url,
+            error: extracted.reason,
+            message: extracted.reason,
+          },
+        },
+      };
+      const mapped = statusResponses[extracted.status] ?? {
+        httpStatus: 422,
+        body: {
+          success: false,
+          status: extracted.status,
+          blocked: false,
+          url: extracted.url ?? url,
+          error: extracted.reason,
+          message: extracted.reason,
+        },
+      };
+      return json(mapped.body, mapped.httpStatus);
+    }
+
+    title = extracted.job.title.slice(0, MAX_TITLE_LENGTH);
+    company = extracted.job.company.slice(0, MAX_COMPANY_LENGTH);
+    location = extracted.job.location.slice(0, MAX_LOCATION_LENGTH);
+    url = extracted.job.url || url;
+    description = extracted.job.description.slice(0, MAX_DESCRIPTION_LENGTH);
+    postedAt = extracted.job.postedAt ?? postedAt;
+  } else {
+    if (!title) return json({ success: false, error: "Title is required" }, 400);
+    if (!company) return json({ success: false, error: "Company is required" }, 400);
+    if (!description) return json({ success: false, error: "Description is required" }, 400);
+    if (location === null) return json({ success: false, error: "Location is invalid" }, 400);
   }
 
   const sourceUrl = canonicalizeSourceUrl(url);
@@ -122,6 +210,10 @@ export async function handlePostManualJobEntry(
     // Shared catalog row owned by the system or another user: never overwrite.
     return json({ success: true, duplicate: true, job: mapJobPostingRow(existing) }, 200);
   }
+
+  const privateJobId =
+    existing?.id ??
+    `manual_${user.id}_${createHash("sha256").update(sourceUrl).digest("hex").slice(0, 16)}`;
 
   const row = normalizeToDbJobPosting(
     {
@@ -140,22 +232,34 @@ export async function handlePostManualJobEntry(
       source: "manual",
       enabledSectorsOnly: false,
       fallbackSector: "tech",
-      existingId: existing?.id ?? null,
+      existingId: privateJobId,
       existingFirstSeenAt: existing?.first_seen_at ?? null,
       existingPostedAt: existing?.posted_at ?? null,
     }
   );
   if (!row) return json({ success: false, error: "Could not classify job posting" }, 400);
 
+  const payload: TableInsert<"job_postings"> = {
+    ...row,
+    submitted_by_user_id: user.id,
+  };
+
   const {
     result: { data: saved, error },
     userUpsertError,
   } = await runWithMissingUserRowFallback(client, user, () =>
-    client
-      .from("job_postings")
-      .upsert({ ...row, submitted_by_user_id: user.id }, { onConflict: "source_url" })
-      .select("*")
-      .single()
+    existing
+      ? client
+          .from("job_postings")
+          .update(payload)
+          .eq("id", existing.id)
+          .select("*")
+          .single()
+      : client
+          .from("job_postings")
+          .insert(payload)
+          .select("*")
+          .single()
   );
   if (userUpsertError) {
     return json({ success: false, error: "Could not save job posting" }, 500);

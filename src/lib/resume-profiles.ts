@@ -12,6 +12,7 @@ import {
 } from "@/lib/structured-resume";
 import { createClient, getRequestAuthUser } from "@/lib/supabase/server";
 import { runWithMissingUserRowFallback } from "@/lib/supabase/user-row-fallback";
+import type { PdfStyleProfile } from "@/lib/pdf/style-dna";
 import type { CloudResumeProfile } from "@/lib/types";
 
 export const MAX_RESUME_PROFILES = 5;
@@ -87,12 +88,29 @@ export interface ProfilesSyncQueryBuilder {
   then: PromiseLike<SupabaseResultLike<unknown>>["then"];
 }
 
+export interface ResumeStorageBucket {
+  upload(
+    path: string,
+    fileBody: ArrayBuffer | ArrayBufferView | Blob,
+    options?: { contentType?: string; upsert?: boolean }
+  ): Promise<{ data: { path: string } | null; error: { message: string } | null }>;
+  download(
+    path: string
+  ): Promise<{ data: Blob | null; error: { message: string } | null }>;
+  remove(
+    paths: string[]
+  ): Promise<{ data: unknown; error: { message: string } | null }>;
+}
+
 export interface ResumeProfilesSupabaseClient {
   auth: {
     getUser: () => Promise<{
       data: { user: { id: string; email?: string | null } | null };
       error: unknown;
     }>;
+  };
+  storage?: {
+    from(bucket: string): ResumeStorageBucket;
   };
   from(table: "users"): {
     upsert(
@@ -140,7 +158,16 @@ export interface ProfileSyncResult {
 }
 
 export function mapRowToResumeProfile(
-  row: TableRow<"resume_profiles">
+  row: Omit<
+    TableRow<"resume_profiles">,
+    "original_file_path" | "style_profile" | "has_user_edits"
+  > &
+    Partial<
+      Pick<
+        TableRow<"resume_profiles">,
+        "original_file_path" | "style_profile" | "has_user_edits"
+      >
+    >
 ): CloudResumeProfile {
   const parsedSkills = Array.isArray(row.parsed_skills) ? row.parsed_skills : [];
   const structuredContent = resolveStructuredResumeContent({
@@ -157,6 +184,9 @@ export function mapRowToResumeProfile(
     parsedSkills,
     isActive: Boolean(row.is_active),
     isMaster: Boolean(row.is_master),
+    originalFilePath: row.original_file_path ?? null,
+    styleProfile: (row.style_profile as PdfStyleProfile | null) ?? null,
+    hasUserEdits: Boolean(row.has_user_edits),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -194,7 +224,12 @@ export interface CreateResumeProfileInput {
   isMaster?: boolean;
   overrideProfileId?: string;
   syncToProfile?: boolean;
+  originalFilePath?: string | null;
+  styleProfile?: PdfStyleProfile | null;
+  hasUserEdits?: boolean;
 }
+
+export const RESUME_ORIGINALS_BUCKET = "resume-originals";
 
 export function isResumeProfileCapError(
   error: SupabaseErrorLike | null | undefined
@@ -443,6 +478,9 @@ export async function createResumeProfileRecord(
         parsed_skills: parsedSkills,
         is_active: shouldActivate,
         is_master: input.isMaster ?? !hasActive,
+        original_file_path: input.originalFilePath ?? null,
+        style_profile: (input.styleProfile ?? null) as unknown as Json | null,
+        has_user_edits: input.hasUserEdits ?? false,
       })
       .select("*")
       .single()
@@ -520,6 +558,9 @@ export async function overrideResumeProfileRecord(
     content,
     structured_content: structuredContent as unknown as Json,
     parsed_skills: parsedSkills,
+    original_file_path: input.originalFilePath ?? null,
+    style_profile: (input.styleProfile ?? null) as unknown as Json | null,
+    has_user_edits: input.hasUserEdits ?? false,
   };
 
   if (input.isActive === true) {
@@ -527,6 +568,23 @@ export async function overrideResumeProfileRecord(
   }
   if (input.isMaster !== undefined) {
     patch.is_master = Boolean(input.isMaster);
+  }
+
+  if (input.styleProfile !== undefined) {
+    patch.style_profile = input.styleProfile as unknown as Json | null;
+  }
+
+  const isContentOrMetadataEdit =
+    input.name !== undefined ||
+    input.targetRole !== undefined ||
+    input.content !== undefined ||
+    input.structuredContent !== undefined ||
+    input.parsedSkills !== undefined;
+
+  if (input.hasUserEdits !== undefined) {
+    patch.has_user_edits = Boolean(input.hasUserEdits);
+  } else if (isContentOrMetadataEdit) {
+    patch.has_user_edits = true;
   }
 
   const { data, error } = await supabase
@@ -560,6 +618,8 @@ export interface UpdateResumeProfileInput {
   isActive?: boolean;
   isMaster?: boolean;
   syncToProfile?: boolean;
+  styleProfile?: PdfStyleProfile | null;
+  hasUserEdits?: boolean;
 }
 
 export async function getResumeProfileRecord(
@@ -679,6 +739,23 @@ export async function updateResumeProfileRecord(
 
   if (input.isMaster !== undefined) {
     patch.is_master = Boolean(input.isMaster);
+  }
+
+  if (input.styleProfile !== undefined) {
+    patch.style_profile = input.styleProfile as unknown as Json | null;
+  }
+
+  const isContentOrMetadataEdit =
+    input.name !== undefined ||
+    input.targetRole !== undefined ||
+    input.content !== undefined ||
+    input.structuredContent !== undefined ||
+    input.parsedSkills !== undefined;
+
+  if (input.hasUserEdits !== undefined) {
+    patch.has_user_edits = Boolean(input.hasUserEdits);
+  } else if (isContentOrMetadataEdit) {
+    patch.has_user_edits = true;
   }
 
   if (Object.keys(patch).length === 0) {
@@ -888,6 +965,13 @@ export async function deleteResumeProfileRecord(
     throw new ResumeProfileNotFoundError();
   }
 
+  if (deletedRow.original_file_path && supabase.storage) {
+    await supabase.storage
+      .from(RESUME_ORIGINALS_BUCKET)
+      .remove([deletedRow.original_file_path])
+      .catch(() => {});
+  }
+
   // If the deleted Resume Profile was the Active Resume, promote the most recently updated
   // remaining Resume Profile so the user always has an Active Resume when at least one exists.
   if (deletedRow.is_active) {
@@ -931,4 +1015,84 @@ export async function deleteResumeProfileRecord(
     profiles: list.profiles,
     activeProfileId: list.activeProfileId,
   };
+}
+
+export async function uploadResumeOriginalRecord(
+  id: string,
+  pdfBytes: Buffer,
+  styleProfile: PdfStyleProfile,
+  deps: ResumeProfilesDeps = {}
+): Promise<CloudResumeProfile> {
+  const supabase = await resolveResumeProfilesSupabase(deps);
+  const user = await requireResumeProfilesUser(supabase, deps.user);
+
+  const trimmedId = id.trim();
+  if (!trimmedId) {
+    throw new ResumeProfileValidationError("Resume Profile id is required.");
+  }
+
+  // Verify ownership first
+  await getResumeProfileRecord(trimmedId, { supabase, user });
+
+  if (!supabase.storage) {
+    throw new ResumeProfilePersistenceError("Supabase Storage client is not configured.");
+  }
+
+  const storagePath = `${user.id}/${trimmedId}/original.pdf`;
+  const { error: uploadError } = await supabase.storage
+    .from(RESUME_ORIGINALS_BUCKET)
+    .upload(storagePath, pdfBytes, {
+      contentType: "application/pdf",
+      upsert: true,
+    });
+
+  if (uploadError) {
+    throw new ResumeProfilePersistenceError(
+      `Failed to store original PDF: ${uploadError.message}`,
+      { cause: uploadError }
+    );
+  }
+
+  const { data, error: updateError } = await supabase
+    .from("resume_profiles")
+    .update({
+      original_file_path: storagePath,
+      style_profile: styleProfile as unknown as Json,
+      has_user_edits: false,
+    })
+    .eq("id", trimmedId)
+    .eq("user_id", user.id)
+    .select("*")
+    .maybeSingle();
+
+  if (updateError) {
+    throw new ResumeProfilePersistenceError(
+      `Failed to record original PDF metadata: ${updateError.message}`,
+      { cause: updateError }
+    );
+  }
+
+  if (!data) {
+    throw new ResumeProfileNotFoundError();
+  }
+
+  return mapRowToResumeProfile(data);
+}
+
+export async function downloadResumeOriginalBytes(
+  originalFilePath: string,
+  deps: ResumeProfilesDeps = {}
+): Promise<Buffer | null> {
+  const supabase = await resolveResumeProfilesSupabase(deps);
+  await requireResumeProfilesUser(supabase, deps.user);
+
+  if (!supabase.storage || !originalFilePath) return null;
+
+  const { data, error } = await supabase.storage
+    .from(RESUME_ORIGINALS_BUCKET)
+    .download(originalFilePath);
+
+  if (error || !data) return null;
+  const ab = await data.arrayBuffer();
+  return Buffer.from(ab);
 }

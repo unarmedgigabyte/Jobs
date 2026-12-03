@@ -42,6 +42,14 @@ import {
 import { normalizeGeoText } from "@/lib/countries";
 import { getGuestGatedHref } from "@/lib/redirect-next";
 import { buildAtsBrowserSearchLinks } from "@/lib/ats-browser-links";
+import {
+  computeFeedTabCounts,
+  FEED_TAB_DEFINITIONS,
+  filterJobsByFeedTab,
+  resolveJobState,
+  type FeedJobState,
+  type FeedTabId,
+} from "@/lib/job-feed-tabs";
 
 export interface JobBoardProps {
   jobs: JobPosting[];
@@ -154,6 +162,10 @@ export function JobBoard({
   const [employmentType, setEmploymentType] = useState<EmploymentTypeFilter>("all");
   const [activeSector, setActiveSector] = useState<string>("all");
   const [sortByMatch, setSortByMatch] = useState<boolean>(false);
+  const [activeFeedTab, setActiveFeedTab] = useState<FeedTabId>("recommended");
+  const [jobStateOverrides, setJobStateOverrides] = useState<
+    Record<string, FeedJobState>
+  >({});
   const [worldwideExtraJobs, setWorldwideExtraJobs] = useState<JobPosting[]>([]);
   const worldwideFetchedRef = useRef(false);
 
@@ -250,15 +262,82 @@ export function JobBoard({
     return merged;
   }, [jobs, worldwideExtraJobs]);
 
+  const stateMap = useMemo(() => {
+    const map = new Map<string, FeedJobState>();
+    for (const [id, st] of Object.entries(jobStateOverrides)) {
+      map.set(id, st);
+    }
+    return map;
+  }, [jobStateOverrides]);
+
+  const tabCounts = useMemo(
+    () => computeFeedTabCounts(allLoadedJobs, stateMap),
+    [allLoadedJobs, stateMap]
+  );
+
+  const toggleJobState = async (
+    jobId: string,
+    patch: { isLiked?: boolean; isApplied?: boolean }
+  ) => {
+    if (isGuest) {
+      if (typeof window !== "undefined") {
+        window.location.assign("/signup?next=%2Fdashboard");
+      }
+      return;
+    }
+
+    const baseJob = allLoadedJobs.find((j) => j.id === jobId);
+    const prev = resolveJobState(
+      baseJob ?? { id: jobId, isLiked: false, isApplied: false },
+      stateMap
+    );
+    const nowIso = new Date().toISOString();
+    const optimistic: FeedJobState = {
+      isLiked: patch.isLiked ?? prev.isLiked,
+      likedAt:
+        patch.isLiked !== undefined
+          ? patch.isLiked
+            ? prev.likedAt ?? nowIso
+            : null
+          : prev.likedAt,
+      isApplied: patch.isApplied ?? prev.isApplied,
+      appliedAt:
+        patch.isApplied !== undefined
+          ? patch.isApplied
+            ? prev.appliedAt ?? nowIso
+            : null
+          : prev.appliedAt,
+    };
+
+    setJobStateOverrides((curr) => ({ ...curr, [jobId]: optimistic }));
+
+    try {
+      const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/state`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const data = (await res.json()) as { state?: FeedJobState };
+      if (data.state) {
+        setJobStateOverrides((curr) => ({ ...curr, [jobId]: data.state! }));
+      }
+    } catch {
+      setJobStateOverrides((curr) => ({ ...curr, [jobId]: prev }));
+    }
+  };
+
   const availableCompanies = useMemo(
     () => extractAvailableCompanies(allLoadedJobs),
     [allLoadedJobs]
   );
 
   // Live 4-axis Match Score + unified Location + full LinkedIn filter bar
-  const filteredJobs = useMemo(
-    () =>
-      filterAndScoreDashboardJobs(allLoadedJobs, {
+  const filteredJobs = useMemo(() => {
+    if (activeFeedTab === "recommended") {
+      const baseFiltered = filterAndScoreDashboardJobs(allLoadedJobs, {
         activeSector,
         searchQuery,
         locationQuery,
@@ -274,27 +353,45 @@ export function JobBoard({
         activeProfile: isGuest ? null : activeProfile,
         careerMemories: isGuest ? [] : careerMemories,
         candidate,
-      }),
-    [
-      allLoadedJobs,
-      activeSector,
+      });
+      return filterJobsByFeedTab(baseFiltered, "recommended", stateMap);
+    }
+
+    const tabSubset = filterJobsByFeedTab(allLoadedJobs, activeFeedTab, stateMap);
+    return filterAndScoreDashboardJobs(tabSubset, {
+      activeSector: "all",
       searchQuery,
-      locationQuery,
-      locationOption,
-      datePosted,
-      selectedCompany,
-      workplaceType,
-      experienceLevel,
-      includeUnlistedExperience,
-      employmentType,
-      includeGlobalRemoteBoards,
-      sortByMatch,
-      isGuest,
-      activeProfile,
-      careerMemories,
-      candidate,
-    ]
-  );
+      locationQuery: "",
+      locationOption: null,
+      includeGlobalRemoteBoards: true,
+      sortByMatch: isGuest ? false : sortByMatch,
+      activeProfile: isGuest ? null : activeProfile,
+      careerMemories: isGuest ? [] : careerMemories,
+      candidate: candidate
+        ? { ...candidate, hideRestrictedCitizenshipJobs: false, applyScope: "worldwide" }
+        : null,
+    });
+  }, [
+    activeFeedTab,
+    allLoadedJobs,
+    stateMap,
+    activeSector,
+    searchQuery,
+    locationQuery,
+    locationOption,
+    datePosted,
+    selectedCompany,
+    workplaceType,
+    experienceLevel,
+    includeUnlistedExperience,
+    employmentType,
+    includeGlobalRemoteBoards,
+    sortByMatch,
+    isGuest,
+    activeProfile,
+    careerMemories,
+    candidate,
+  ]);
 
   const atsBrowserLinks = useMemo(
     () =>
@@ -460,14 +557,14 @@ export function JobBoard({
               onClick={onAddJobClick}
               className="rounded-full border border-line bg-white px-3.5 py-1.5 text-xs font-semibold text-sky-deep transition-colors hover:border-sky-deep/40 hover:bg-sky-soft/45"
             >
-              + Add job
+              + Add External Job
             </button>
           ) : (
             <Link
               href={getGuestGatedHref("/dashboard/add-job", isGuest, "signup")}
               className="rounded-full border border-line bg-white px-3.5 py-1.5 text-xs font-semibold text-sky-deep transition-colors hover:border-sky-deep/40 hover:bg-sky-soft/45"
             >
-              + Add job
+              + Add External Job
             </Link>
           )}
 
@@ -506,6 +603,44 @@ export function JobBoard({
             )}
           </div>
         </div>
+      </div>
+
+      {/* Jobright-Style Status Tabs: Recommended, Liked, Applied, External */}
+      <div
+        role="tablist"
+        aria-label="Job feed status tabs"
+        className="flex flex-wrap items-center gap-1.5 border-b border-line pb-2.5"
+      >
+        {FEED_TAB_DEFINITIONS.map((tab) => {
+          const isActive = activeFeedTab === tab.id;
+          const count = tabCounts[tab.id];
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              data-testid={`feed-tab-${tab.id}`}
+              onClick={() => setActiveFeedTab(tab.id)}
+              className={`inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-all ${
+                isActive
+                  ? "bg-sky-deep text-white shadow-2xs"
+                  : "border border-line bg-white text-slate hover:border-sky-deep/35 hover:text-ink"
+              }`}
+            >
+              <span>{tab.label}</span>
+              <span
+                className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                  isActive
+                    ? "bg-white/20 text-white"
+                    : "bg-surface-raised text-slate"
+                }`}
+              >
+                {count}
+              </span>
+            </button>
+          );
+        })}
       </div>
 
       {/* LinkedIn + Jobright Unified Filter Bar */}
@@ -685,18 +820,20 @@ export function JobBoard({
 
       {/* Main Feed / LinkedIn Split-Pane Workspace */}
       <div
+        data-testid="split-pane-container"
         className={
           isSplitPane
-            ? "grid min-h-0 flex-1 grid-cols-1 gap-4 lg:h-[calc(100vh-14.5rem)] lg:grid-cols-[minmax(340px,410px)_minmax(0,1fr)]"
+            ? "grid min-h-0 flex-1 grid-cols-1 gap-4 lg:h-[calc(100dvh-20.5rem)] lg:min-h-[460px] lg:grid-cols-[minmax(340px,410px)_minmax(0,1fr)] lg:overflow-hidden"
             : "flex min-h-0 flex-1 flex-col"
         }
       >
         {/* Persistent Scrollable Job List Column (stays mounted across role switches to preserve scrollTop) */}
         <div
           ref={listScrollRef}
+          data-testid="job-list-scroll-pane"
           className={`min-w-0 space-y-2.5 ${
             isSplitPane
-              ? "hidden lg:block lg:h-full lg:overflow-y-auto lg:pr-1"
+              ? "hidden lg:block lg:h-full lg:overflow-y-auto lg:pr-1.5"
               : "w-full"
           }`}
         >
@@ -764,23 +901,34 @@ export function JobBoard({
               </div>
             </div>
           ) : (
-            filteredJobs.map((job) => (
-              <JobBoardCard
-                key={job.id}
-                job={job}
-                isSelected={job.id === selectedId}
-                compact={isSplitPane}
-                isGuest={isGuest}
-                hasActiveResume={Boolean(activeProfile)}
-                onSelect={() => selectJob(job.id)}
-              />
-            ))
+            filteredJobs.map((job) => {
+              const jobState = resolveJobState(job, stateMap);
+              return (
+                <JobBoardCard
+                  key={job.id}
+                  job={job}
+                  isSelected={job.id === selectedId}
+                  compact={isSplitPane}
+                  isGuest={isGuest}
+                  hasActiveResume={Boolean(activeProfile)}
+                  isLiked={jobState.isLiked}
+                  isApplied={jobState.isApplied}
+                  onSelect={() => selectJob(job.id)}
+                  onToggleLike={(jobId, nextLiked) => {
+                    void toggleJobState(jobId, { isLiked: nextLiked });
+                  }}
+                />
+              );
+            })
           )}
         </div>
 
         {/* Right Split-Pane Jobright Detail Panel */}
         {selected && (
-          <div className="min-h-0 min-w-0 lg:h-full">
+          <div
+            data-testid="job-detail-scroll-pane"
+            className="min-h-0 min-w-0 lg:h-full lg:overflow-hidden"
+          >
             <JobBoardDetail
               job={selected}
               allJobs={allLoadedJobs}
@@ -792,6 +940,14 @@ export function JobBoard({
               careerMemories={careerMemories}
               candidate={candidate}
               isGuest={isGuest}
+              isLiked={resolveJobState(selected, stateMap).isLiked}
+              isApplied={resolveJobState(selected, stateMap).isApplied}
+              onToggleLike={(jobId, nextLiked) => {
+                void toggleJobState(jobId, { isLiked: nextLiked });
+              }}
+              onToggleApplied={(jobId, nextApplied) => {
+                void toggleJobState(jobId, { isApplied: nextApplied });
+              }}
               onProfilesUpdated={handleProfilesUpdated}
             />
           </div>

@@ -2,6 +2,8 @@
 
 import Link from "next/link";
 import { logout } from "@/lib/auth-actions";
+import { resetByokStatusCache } from "@/lib/llm/byok-client";
+import { SubmitButton } from "@/components/ui/SubmitButton";
 
 export interface TopBarProps {
   userInitial: string;
@@ -18,13 +20,14 @@ function AuthenticatedTopBarControls({
 }) {
   return (
     <div className="flex items-center gap-3 md:gap-4">
-      <form action={logout}>
-        <button
-          type="submit"
-          className="text-sm text-slate transition-colors hover:text-ink"
+      <form action={logout} onSubmit={() => resetByokStatusCache()}>
+        <SubmitButton
+          pendingText="Signing out..."
+          className="inline-flex items-center gap-1.5 text-sm text-slate transition-colors hover:text-ink"
+          spinnerClassName="h-3.5 w-3.5"
         >
           Sign out
-        </button>
+        </SubmitButton>
       </form>
 
       <div

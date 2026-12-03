@@ -68,6 +68,7 @@ export function getProgressStageMessage(
 }
 
 const PROVIDER_DISPLAY_NAMES: Record<LLMProvider, string> = {
+  openrouter: "OpenRouter",
   anthropic: "Claude",
   openai: "OpenAI",
   gemini: "Gemini",
@@ -153,6 +154,7 @@ export interface StructuredTailoringParams {
   additionalNotes?: string;
   provider?: LLMProvider;
   model?: string;
+  onePageTarget?: boolean;
 }
 
 export interface StructuredTailoringResult {
@@ -547,6 +549,7 @@ export interface TweakChatTurnParams {
   instruction: string;
   provider?: LLMProvider;
   model?: string;
+  onePageTarget?: boolean;
 }
 
 export function buildTweakChatPrompt(params: TweakChatTurnParams): string {
@@ -736,6 +739,7 @@ export interface RunTailoringHarnessClientInput {
   };
   provider?: LLMProvider;
   model?: string;
+  onePageTarget?: boolean;
 }
 
 /**
@@ -759,6 +763,7 @@ export async function runTailoringHarnessClient(
     body: JSON.stringify({
       ...input,
       selectedSections: allowedSections,
+      onePageTarget: input.onePageTarget !== false,
     }),
   });
 

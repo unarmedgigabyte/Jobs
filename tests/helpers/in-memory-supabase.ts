@@ -85,6 +85,7 @@ const CANONICAL_TABLES = new Set<string>([
   "career_memories",
   "career_interview_sessions",
   "extension_tokens",
+  "user_job_states",
 ]);
 
 const USER_OWNED_TABLES = new Set<CanonicalTableName>([
@@ -96,6 +97,7 @@ const USER_OWNED_TABLES = new Set<CanonicalTableName>([
   "career_memories",
   "career_interview_sessions",
   "extension_tokens",
+  "user_job_states",
 ]);
 
 const ISO2_RE = /^[A-Z]{2}$/;
@@ -212,6 +214,9 @@ function applyRowDefaults(table: CanonicalTableName, input: AnyRow): AnyRow {
         parsed_skills: base.parsed_skills ?? [],
         is_active: base.is_active ?? false,
         is_master: base.is_master ?? false,
+        original_file_path: base.original_file_path ?? null,
+        style_profile: base.style_profile ?? null,
+        has_user_edits: base.has_user_edits ?? false,
         created_at: base.created_at ?? now,
         updated_at: base.updated_at ?? now,
       };
@@ -292,6 +297,18 @@ function applyRowDefaults(table: CanonicalTableName, input: AnyRow): AnyRow {
         last_used_at: base.last_used_at ?? null,
         revoked_at: base.revoked_at ?? null,
         created_at: base.created_at ?? now,
+      };
+    case "user_job_states":
+      return {
+        id: base.id ?? randomUUID(),
+        user_id: base.user_id,
+        job_posting_id: base.job_posting_id,
+        is_liked: base.is_liked ?? false,
+        liked_at: base.liked_at ?? null,
+        is_applied: base.is_applied ?? false,
+        applied_at: base.applied_at ?? null,
+        created_at: base.created_at ?? now,
+        updated_at: base.updated_at ?? now,
       };
   }
 }
@@ -433,8 +450,50 @@ function getUniqueKeys(table: CanonicalTableName): string[] {
     case "extension_tokens":
       return ["id", "token_hash"];
     case "job_postings":
-      return ["id", "source_url"];
+      return ["id"];
+    case "user_job_states":
+      return ["id"];
   }
+}
+
+function checkJobPostingsPartialUnique(
+  rows: AnyRow[],
+  candidate: AnyRow,
+  skipIndex = -1
+): PostgrestLikeError | null {
+  const sourceUrl = candidate.source_url;
+  if (typeof sourceUrl !== "string" || !sourceUrl) return null;
+
+  const ownerId = candidate.submitted_by_user_id ?? null;
+  if (ownerId === null) {
+    const dupPublic = rows.some(
+      (r, idx) =>
+        idx !== skipIndex &&
+        (r.submitted_by_user_id ?? null) === null &&
+        r.source_url === sourceUrl
+    );
+    if (dupPublic) {
+      return makeError(
+        "23505",
+        'duplicate key value violates unique constraint "idx_job_postings_public_source_url_unique"'
+      );
+    }
+    return null;
+  }
+
+  const dupPrivate = rows.some(
+    (r, idx) =>
+      idx !== skipIndex &&
+      r.submitted_by_user_id === ownerId &&
+      r.source_url === sourceUrl
+  );
+  if (dupPrivate) {
+    return makeError(
+      "23505",
+      'duplicate key value violates unique constraint "idx_job_postings_private_user_source_url_unique"'
+    );
+  }
+  return null;
 }
 
 function matchIlike(value: unknown, pattern: string): boolean {
@@ -787,6 +846,9 @@ export class InMemoryQueryBuilder<
     if (USER_OWNED_TABLES.has(table)) {
       return role === "authenticated" && userId !== null && row[ownerColumn(table)] === userId;
     }
+    if (row.submitted_by_user_id != null) {
+      return role === "authenticated" && userId !== null && row.submitted_by_user_id === userId;
+    }
     return row.status === "active";
   }
 
@@ -809,7 +871,8 @@ export class InMemoryQueryBuilder<
       table === "onboarding_drafts" ||
       table === "career_memories" ||
       table === "career_interview_sessions" ||
-      table === "extension_tokens"
+      table === "extension_tokens" ||
+      table === "user_job_states"
     ) {
       const uid = row.user_id;
       const userExists =
@@ -818,6 +881,17 @@ export class InMemoryQueryBuilder<
         return makeError(
           "23503",
           `insert or update on table "${table}" violates foreign key constraint "${table}_user_id_fkey"`
+        );
+      }
+    }
+    if (table === "user_job_states") {
+      const jid = row.job_posting_id;
+      const jobExists =
+        typeof jid === "string" && this.store.tables.job_postings.some((j) => j.id === jid);
+      if (!jobExists) {
+        return makeError(
+          "23503",
+          'insert or update on table "user_job_states" violates foreign key constraint "user_job_states_job_posting_id_fkey"'
         );
       }
     }
@@ -1038,6 +1112,11 @@ export class InMemoryQueryBuilder<
                 }
               }
             }
+            if (table === "job_postings") {
+              const dupErr = checkJobPostingsPartialUnique(rows, merged, existingIdx);
+              if (dupErr) return { data: null, error: dupErr };
+            }
+
             if (table === "resume_profiles") {
               const limitErr = this.checkResumeProfileCap(rows, merged);
               if (limitErr) return { data: null, error: limitErr };
@@ -1062,6 +1141,26 @@ export class InMemoryQueryBuilder<
                 ),
               };
             }
+          }
+        }
+        if (table === "job_postings") {
+          const dupErr = checkJobPostingsPartialUnique(rows, candidate);
+          if (dupErr) return { data: null, error: dupErr };
+        }
+        if (table === "user_job_states") {
+          const dupComposite = rows.some(
+            (r) =>
+              r.user_id === candidate.user_id &&
+              r.job_posting_id === candidate.job_posting_id
+          );
+          if (dupComposite) {
+            return {
+              data: null,
+              error: makeError(
+                "23505",
+                'duplicate key value violates unique constraint "user_job_states_user_job_unique"'
+              ),
+            };
           }
         }
 
@@ -1124,6 +1223,11 @@ export class InMemoryQueryBuilder<
           }
         }
 
+        if (table === "job_postings") {
+          const dupErr = checkJobPostingsPartialUnique(rows, updated, i);
+          if (dupErr) return { data: null, error: dupErr };
+        }
+
         if (table === "resume_profiles") {
           const limitErr = this.checkResumeProfileCap(rows, updated);
           if (limitErr) return { data: null, error: limitErr };
@@ -1157,6 +1261,9 @@ export class InMemoryQueryBuilder<
 
       if (table === "job_postings" && typeof existing.id === "string") {
         const deletedJobId = existing.id;
+        this.store.tables.user_job_states = this.store.tables.user_job_states.filter(
+          (r) => r.job_posting_id !== deletedJobId
+        );
         for (const session of this.store.tables.career_interview_sessions) {
           if (session.job_posting_id === deletedJobId) {
             session.job_posting_id = null;
@@ -1174,6 +1281,7 @@ export class InMemoryQueryBuilder<
         this.store.tables.career_interview_sessions =
           this.store.tables.career_interview_sessions.filter((r) => r.user_id !== uid);
         this.store.tables.extension_tokens = this.store.tables.extension_tokens.filter((r) => r.user_id !== uid);
+        this.store.tables.user_job_states = this.store.tables.user_job_states.filter((r) => r.user_id !== uid);
         for (const job of this.store.tables.job_postings) {
           if (job.submitted_by_user_id === uid) {
             job.submitted_by_user_id = null;
@@ -1266,17 +1374,40 @@ export interface InMemoryAuthClient {
   }>;
 }
 
+export interface InMemoryStorageBucketApi {
+  upload(
+    path: string,
+    fileBody: ArrayBuffer | ArrayBufferView | Blob,
+    options?: { contentType?: string; upsert?: boolean }
+  ): Promise<{ data: { path: string } | null; error: { message: string } | null }>;
+  download(
+    path: string
+  ): Promise<{ data: Blob | null; error: { message: string } | null }>;
+  remove(
+    paths: string[]
+  ): Promise<{ data: Array<{ name: string }> | null; error: { message: string } | null }>;
+}
+
 export interface InMemorySupabaseClient {
   role: SupabaseRole;
   auth: InMemoryAuthClient;
+  storage?: {
+    from(bucket: string): InMemoryStorageBucketApi;
+  };
   from: <TTable extends CanonicalTableName>(
     table: TTable
   ) => InMemoryQueryBuilder<TTable>;
 }
 
+interface StoredObject {
+  bytes: Uint8Array;
+  contentType: string;
+}
+
 export class InMemorySupabaseStore {
   readonly authUsers = new Map<string, StoredAuthUser>();
   readonly oauthCodes = new Map<string, string>();
+  readonly storageBuckets = new Map<string, Map<string, StoredObject>>();
   readonly tables: TableStore = {
     users: [],
     profiles: [],
@@ -1287,6 +1418,7 @@ export class InMemorySupabaseStore {
     career_memories: [],
     career_interview_sessions: [],
     extension_tokens: [],
+    user_job_states: [],
   };
 
   createClient(options?: {
@@ -1470,11 +1602,83 @@ export class InMemorySupabaseStore {
       },
     };
 
+    const canAccessStoragePath = (objectPath: string): boolean => {
+      if (role === "service_role") return true;
+      if (role !== "authenticated" || !currentUserId) return false;
+      const firstSegment = objectPath.split("/")[0];
+      return firstSegment === currentUserId;
+    };
+
+    const toUint8Array = async (
+      body: ArrayBuffer | ArrayBufferView | Blob
+    ): Promise<Uint8Array> => {
+      if (body instanceof ArrayBuffer) return new Uint8Array(body.slice(0));
+      if (ArrayBuffer.isView(body)) {
+        return new Uint8Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength));
+      }
+      const ab = await body.arrayBuffer();
+      return new Uint8Array(ab);
+    };
+
+    const storage = {
+      from: (bucket: string): InMemoryStorageBucketApi => {
+        if (!this.storageBuckets.has(bucket)) {
+          this.storageBuckets.set(bucket, new Map());
+        }
+        const bucketMap = this.storageBuckets.get(bucket)!;
+
+        return {
+          upload: async (objectPath, fileBody, uploadOptions) => {
+            if (!canAccessStoragePath(objectPath)) {
+              return { data: null, error: { message: "new row violates row-level security policy" } };
+            }
+            if (bucketMap.has(objectPath) && !uploadOptions?.upsert) {
+              return { data: null, error: { message: "The resource already exists" } };
+            }
+            const bytes = await toUint8Array(fileBody);
+            bucketMap.set(objectPath, {
+              bytes,
+              contentType: uploadOptions?.contentType ?? "application/octet-stream",
+            });
+            return { data: { path: objectPath }, error: null };
+          },
+          download: async (objectPath) => {
+            if (!canAccessStoragePath(objectPath)) {
+              return { data: null, error: { message: "Object not found or access denied" } };
+            }
+            const stored = bucketMap.get(objectPath);
+            if (!stored) {
+              return { data: null, error: { message: "Object not found" } };
+            }
+            const copy = new Uint8Array(stored.bytes.byteLength);
+            copy.set(stored.bytes);
+            return {
+              data: new Blob([copy], { type: stored.contentType }),
+              error: null,
+            };
+          },
+          remove: async (paths) => {
+            const removed: Array<{ name: string }> = [];
+            for (const objectPath of paths) {
+              if (!canAccessStoragePath(objectPath)) {
+                return { data: null, error: { message: "Access denied" } };
+              }
+              if (bucketMap.delete(objectPath)) {
+                removed.push({ name: objectPath });
+              }
+            }
+            return { data: removed, error: null };
+          },
+        };
+      },
+    };
+
     return {
       get role() {
         return role;
       },
       auth,
+      storage,
       from: <TTable extends CanonicalTableName>(table: TTable) =>
         new InMemoryQueryBuilder<TTable>(
           this,

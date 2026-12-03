@@ -44,6 +44,7 @@ import {
 } from "./prompts";
 import {
   enforceLockedFieldsAndVerify,
+  evaluateOnePageBudget,
 } from "./verification";
 import {
   computeWritingReport,
@@ -253,6 +254,7 @@ export async function runTailoringHarness(
       : hardTurnCap;
 
   const language = request.language ?? "en";
+  const onePageTarget = request.onePageTarget !== false;
   const baseMarkdown =
     request.baseProfile.content?.trim() ||
     serializeStructuredResumeToMarkdown(request.baseStructured);
@@ -346,6 +348,7 @@ export async function runTailoringHarness(
       selectedSections: allowedSections,
       verifiedMemories: topVerifiedMemories,
       weakBulletPaths: beforeDiagnostics.writingReport.interviewCandidatePaths,
+      onePageTarget,
     });
     const planRes = await invokeTurn(planPrompt, DEEP_PLAN_MAX_TOKENS, 0.25);
     const parsedPlan = extractJsonObject(planRes.content);
@@ -378,6 +381,7 @@ export async function runTailoringHarness(
         additionalNotes: request.additionalNotes,
         tweakInstruction: request.tweakInstruction,
         tweakHistory: request.tweakHistory,
+        onePageTarget,
       }),
       mode === "deep" ? DEEP_DRAFT_MAX_TOKENS : QUICK_MAX_TOKENS,
       0.35
@@ -423,6 +427,7 @@ export async function runTailoringHarness(
     verifiedMemories: topVerifiedMemories,
     job: request.job,
     revertHardViolations: true,
+    onePageTarget,
   });
 
   // Check writing quality hard findings on the sanitized candidate
@@ -439,7 +444,10 @@ export async function runTailoringHarness(
 
   for (const warning of gate.bulletWarnings) {
     if (warning.path === "skills") continue;
-    if (warning.severity === "error") {
+    const isOnePageOverBudget = warning.reasons.some((r) =>
+      r.startsWith("one_page_budget:")
+    );
+    if (warning.severity === "error" || (onePageTarget && isOnePageOverBudget)) {
       repairTargetsMap.set(warning.path, {
         path: warning.path,
         originalText: warning.originalText,
@@ -479,6 +487,7 @@ export async function runTailoringHarness(
       targets: Array.from(repairTargetsMap.values()),
       selectedKeywords,
       verifiedMemories: topVerifiedMemories,
+      onePageTarget,
     });
 
     const repairResponse = await invokeTurn(
@@ -531,6 +540,7 @@ export async function runTailoringHarness(
       verifiedMemories: topVerifiedMemories,
       job: request.job,
       revertHardViolations: true,
+      onePageTarget,
     });
     postDraftWriting = computeWritingReport(gate.sanitizedStructured, language);
   }
@@ -582,6 +592,8 @@ export async function runTailoringHarness(
     model: resolvedModel,
   };
 
+  const onePageBudget = evaluateOnePageBudget(finalStructured, onePageTarget);
+
   return {
     mode,
     structuredContent: finalStructured,
@@ -597,6 +609,7 @@ export async function runTailoringHarness(
       lockedFieldViolations: gate.lockedFieldViolations,
       bulletWarnings: gate.bulletWarnings,
       removedAiPhrases: Array.from(removedAiPhrasesSet),
+      onePageBudget,
     },
     usage,
   };

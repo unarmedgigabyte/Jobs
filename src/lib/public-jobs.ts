@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { revalidateTag } from "next/cache";
 import type { TableRow } from "@/lib/db-types";
 import { createClient } from "@/lib/supabase/server";
-import { sanitizeJobDescription } from "@/lib/job-description";
+import { sanitizeJobDescription, sanitizeJobDescriptionHtml } from "@/lib/job-description";
 import {
   GLOBAL_MIDDLEMAN_BOARD_IDS,
   GLOBAL_MIDDLEMAN_REMOTE_PREFIX,
@@ -215,6 +215,7 @@ export function mapJobPostingRow(row: TableRow<"job_postings">): JobPosting {
     keySkillsMissing: requiredSkills,
     requiredSkills,
     description: sanitizeJobDescription(row.raw_text),
+    descriptionHtml: sanitizeJobDescriptionHtml(row.raw_text) || undefined,
     url: row.source_url,
     hub: canonicalHub,
     cluster: canonicalHub,
@@ -226,6 +227,11 @@ export function mapJobPostingRow(row: TableRow<"job_postings">): JobPosting {
     status: row.status,
     freshnessVerdict: row.freshness_verdict,
     experienceYears: row.experience_years ?? undefined,
+    submittedByUserId: row.submitted_by_user_id ?? null,
+    isExternal:
+      Boolean(row.submitted_by_user_id) ||
+      row.source === "manual" ||
+      row.source === "extension",
   };
 }
 

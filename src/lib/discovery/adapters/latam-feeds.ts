@@ -1,5 +1,6 @@
 import type { WorkplaceType } from "@/lib/db-types";
-import type { JobFilter } from "../types";
+import type { JobFilter, RawJob } from "../types";
+import { ATS_MAX_CONCURRENCY, atsFetch, mapWithConcurrency } from "./ats-http";
 import {
   FeedAdapter,
   str,
@@ -235,6 +236,54 @@ export class TorreAdapter extends FeedAdapter {
             };
           }),
     }));
+  }
+
+  protected override async enrichJobs(
+    jobs: RawJob[],
+    _filter: JobFilter | undefined,
+    fetchImpl: typeof fetch
+  ): Promise<RawJob[]> {
+    const enriched = await mapWithConcurrency(
+      jobs,
+      ATS_MAX_CONCURRENCY,
+      async (job): Promise<RawJob | null> => {
+        if (!job.id || !TORRE_ID_RE.test(job.id)) return null;
+        try {
+          const res = await atsFetch(
+            fetchImpl,
+            `https://torre.co/api/suite/opportunities/${encodeURIComponent(job.id)}`,
+            { headers: { accept: "application/json" } },
+            this.timeoutMs
+          );
+          if (!res.ok) return null;
+          const detail = obj(await res.json());
+          const sections = arr(detail.details)
+            .map((entry) => {
+              const d = obj(entry);
+              const content = str(d.content);
+              if (!content) return "";
+              const code = str(d.code);
+              return code ? `<h3>${code.replace(/[-_]+/g, " ")}</h3>\n${content}` : content;
+            })
+            .filter(Boolean);
+          const fullContent =
+            sections.join("\n\n") ||
+            str(detail.description) ||
+            str(detail.summary);
+          if (fullContent) {
+            return { ...job, content: fullContent };
+          }
+          // Preserve tagline only when upstream returned a 200 search-shaped mock payload
+          if (Array.isArray(detail.results) && job.content?.trim()) {
+            return job;
+          }
+          return null;
+        } catch {
+          return null;
+        }
+      }
+    );
+    return enriched.filter((j): j is RawJob => j !== null);
   }
 }
 

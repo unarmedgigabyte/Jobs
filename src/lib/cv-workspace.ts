@@ -76,6 +76,14 @@ export interface ParsedCvCreatePayload {
   isActive: boolean;
 }
 
+/**
+ * Strip `.pdf` or `.docx` extension (case-insensitive) from an uploaded CV filename
+ * so the initial Resume Profile name preserves the candidate's filename.
+ */
+export function formatUploadedResumeProfileName(fileName: string | null | undefined): string {
+  return (fileName ?? "").trim().replace(/\.(pdf|docx)$/i, "").trim();
+}
+
 export function buildParsedCvCreatePayload(
   parsed: Partial<ParsedCvResult>,
   fileName: string,
@@ -86,8 +94,8 @@ export function buildParsedCvCreatePayload(
     parseResumeTextToStructured(parsed.rawText ?? "");
 
   const fullName = normalizedStructured.contact.fullName || (parsed.fullName ?? "").trim();
-  const baseFileName = fileName.replace(/\.(pdf|docx)$/i, "").trim();
-  const name = fullName ? `${fullName} — Resume` : baseFileName || "Uploaded Resume";
+  const baseFileName = formatUploadedResumeProfileName(fileName);
+  const name = baseFileName || (fullName ? `${fullName} — Resume` : "Uploaded Resume");
 
   const inferredRole = normalizedStructured.experience[0]?.title?.trim() || "Data & Tech Specialist";
   const content = serializeStructuredResumeToMarkdown(normalizedStructured);
@@ -200,7 +208,10 @@ export interface CvPdfExportArtifact {
 }
 
 export function buildCvPdfExport(
-  profile: Pick<ResumeProfile, "name" | "targetRole" | "content" | "structuredContent" | "parsedSkills">,
+  profile: Pick<
+    ResumeProfile,
+    "name" | "targetRole" | "content" | "structuredContent" | "parsedSkills" | "styleProfile"
+  >,
   options: PdfExportOptions = {}
 ): CvPdfExportArtifact {
   const resolvedStructured = resolveStructuredResumeContent({
@@ -236,6 +247,7 @@ export function buildCvPdfExport(
     hasStructuredFields ? resolvedStructured : profile.content,
     {
       ...options,
+      styleProfile: options.styleProfile ?? profile.styleProfile ?? undefined,
       candidateName,
       jobTitle,
       templateFormat,

@@ -8,13 +8,15 @@ import {
   type LanguageProficiencyEntry,
 } from "@/lib/structured-resume";
 import {
-  buildCvPdfExport,
   syncPaperToStructured,
   syncStructuredToPaper,
 } from "@/lib/cv-workspace";
+import { buildResumePdfDownloadUrl } from "@/lib/resume-profiles-client";
 import { StructuredResumeForm } from "./StructuredResumeForm";
 import { PaperResumeCanvas } from "./PaperResumeCanvas";
 import { PdfExportBar } from "./PdfExportBar";
+import { BilingualCombobox } from "@/components/forms";
+import { TARGET_ROLE_OPTIONS } from "@/lib/structured-inputs";
 
 export interface CvSplitEditorProps {
   profile: CloudResumeProfile;
@@ -88,15 +90,22 @@ export function CvSplitEditor({
     });
   };
 
-  const handleQuickDownloadPdf = () => {
-    const { doc, fileName } = buildCvPdfExport(
-      {
-        ...profile,
-        structuredContent,
-      },
-      { candidateLanguages }
-    );
-    doc.save(fileName);
+  const handleDownloadPdfFromBar = (options: {
+    templateFormat: "name-company-role" | "name-role" | "name-resume" | "custom";
+    fileName: string;
+    resolvedFileName: string;
+  }) => {
+    const url = buildResumePdfDownloadUrl(profile.id, {
+      templateFormat: options.templateFormat,
+      jobTitle: profile.targetRole,
+      fileName: options.fileName,
+    });
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = options.resolvedFileName;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
   };
 
   const formattedUpdatedAt = new Date(profile.updatedAt).toLocaleDateString("en-US", {
@@ -178,23 +187,6 @@ export function CvSplitEditor({
           >
             {isSyncingProfile ? "Updating profile…" : "Update to profile"}
           </button>
-
-          <button
-            type="button"
-            onClick={handleQuickDownloadPdf}
-            className="inline-flex items-center gap-1.5 rounded-full bg-sky-deep px-4 py-1.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-sky-deep/90"
-          >
-            <svg viewBox="0 0 16 16" fill="none" className="h-3.5 w-3.5" aria-hidden="true">
-              <path
-                d="M8 2.5v7.5m0 0 2.75-2.75M8 10 5.25 7.25M3 12.5h10"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-            Export PDF
-          </button>
         </div>
       </div>
 
@@ -227,19 +219,14 @@ export function CvSplitEditor({
                 />
               </div>
               <div>
-                <label
-                  htmlFor="cv-editor-role"
-                  className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate"
-                >
-                  Target Role
-                </label>
-                <input
+                <BilingualCombobox
                   id="cv-editor-role"
-                  type="text"
+                  label="Target Role"
+                  compact
                   value={profile.targetRole}
-                  onChange={(e) => onTargetRoleChange(e.target.value)}
+                  onChange={onTargetRoleChange}
+                  options={TARGET_ROLE_OPTIONS}
                   placeholder="e.g. Senior Data Analyst"
-                  className="w-full rounded-xl border border-ink/15 bg-white px-3 py-2 text-xs text-ink focus:border-sky-deep focus:outline-none focus:ring-2 focus:ring-sky-soft"
                 />
               </div>
             </div>
@@ -254,26 +241,22 @@ export function CvSplitEditor({
 
         {/* Right Pane: Viewport-Bounded Sticky Container with Independent Vertical Scroller */}
         <div className="flex flex-col gap-3 xl:sticky xl:top-6 xl:max-h-[calc(100vh-3rem)]">
-          <div className="no-print shrink-0 space-y-3 rounded-2xl border border-line bg-white p-4 shadow-sm">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="min-w-0 flex-1">
-                <input
-                  aria-label="Editable CV title"
-                  type="text"
-                  value={profile.name}
-                  onChange={(e) => onTitleChange(e.target.value)}
-                  className="w-full truncate rounded-lg border border-transparent bg-transparent px-1.5 py-1 text-base font-semibold text-ink transition-colors hover:border-line focus:border-sky-deep focus:bg-white focus:outline-none"
-                />
-                <p className="px-1.5 text-xs text-slate">
-                  Click any line on the page below to edit directly, or edit structured sections on the left.
-                </p>
-              </div>
+          <div
+            data-testid="cv-details-header"
+            className="no-print shrink-0 space-y-2.5 rounded-2xl border border-line bg-white p-4 shadow-sm"
+          >
+            <div className="min-w-0">
+              <h2 className="truncate text-base font-semibold text-ink">{profile.name}</h2>
+              <p className="text-xs text-slate">
+                Click any line on the page below to edit directly, or edit structured sections on the left.
+              </p>
             </div>
 
             <PdfExportBar
               profile={{ ...profile, structuredContent }}
               jobTitle={profile.targetRole}
               candidateLanguages={candidateLanguages}
+              onDownloadPdf={handleDownloadPdfFromBar}
               compact
             />
           </div>

@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { NextRequest } from "next/server";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { handlePostManualJobEntry } from "../src/lib/manual-job-entry-handler";
 import { queryPublicJobs } from "../src/lib/public-jobs";
 import {
@@ -133,17 +137,29 @@ test("Manual Job Entry deduplicates on canonical URL and never overwrites anothe
   assert.equal(again.status, 200);
   assert.equal(store.tables.job_postings.length, 1);
 
-  // Another user pasting the same URL gets the existing posting back, with no overwrite.
+  // Another user cannot see Alice's private External Job in feed or get it leaked via duplicate response
+  const bobFeed = await queryPublicJobs({}, store.asUser(bob.id));
+  assert.equal(bobFeed.jobs.some((j) => j.submittedByUserId === alice.id), false);
+
+  // Bob can also privately capture the same source_url without a 409 conflict;
+  // Alice's row stays isolated and untouched.
   const other = await handlePostManualJobEntry(
-    manualRequest({ ...validEntry, title: "Hijacked" }),
+    manualRequest({ ...validEntry, title: "Bob Private Copy" }),
     store.asUser(bob.id)
   );
-  assert.equal(other.status, 200);
+  assert.equal(other.status, 201);
   const otherBody = await other.json();
-  assert.equal(otherBody.duplicate, true);
-  assert.equal(store.tables.job_postings.length, 1);
+  assert.equal(otherBody.success, true);
+  assert.equal(otherBody.job.title, "Bob Private Copy");
+  assert.equal(otherBody.job.submittedByUserId, bob.id);
+  assert.equal(store.tables.job_postings.length, 2);
   assert.equal(store.tables.job_postings[0].title, "Data Analyst");
   assert.equal(store.tables.job_postings[0].submitted_by_user_id, alice.id);
+  assert.equal(store.tables.job_postings[1].submitted_by_user_id, bob.id);
+
+  const bobFeedAfter = await queryPublicJobs({}, store.asUser(bob.id));
+  assert.equal(bobFeedAfter.jobs.some((j) => j.submittedByUserId === alice.id), false);
+  assert.equal(bobFeedAfter.jobs.some((j) => j.submittedByUserId === bob.id), true);
 });
 
 test("Manual Job Entry accepts unclassified roles without rejecting with 400 and honors optional user-supplied sector", async () => {
@@ -203,4 +219,83 @@ test("Manual Job Entry upserts public.users row for first-time users before inse
   assert.equal(store.tables.users[0].email, "firsttime@flowfru.mx");
   assert.equal(store.tables.job_postings.length, 1);
   assert.equal(store.tables.job_postings[0].submitted_by_user_id, firstTimeUser.id);
+});
+
+test("URL-only External Job capture auto-extracts public ATS URLs in one step and prompts Browser Extension for blocked sites", async () => {
+  const store = createInMemorySupabaseStore();
+  const user = seedAuthUser(store, { email: "urlonly@flowfru.mx", createPublicUser: true });
+  const client = store.asUser(user.id);
+
+  const publicDns = async () => [{ address: "151.101.1.140", family: 4 }];
+  const atsFetch: typeof fetch = async (input) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url === "https://boards-api.greenhouse.io/v1/boards/stripe/jobs/5544332") {
+      return Response.json({
+        id: 5544332,
+        title: "Senior Data Analyst",
+        company_name: "Stripe",
+        location: { name: "Austin, TX" },
+        first_published: "2026-04-10T15:30:00-04:00",
+        absolute_url: "https://boards.greenhouse.io/stripe/jobs/5544332",
+        content: "<p>Build SQL and Python analytics pipelines.</p>",
+      });
+    }
+    return new Response("Not found", { status: 404 });
+  };
+
+  // 1. URL-only submission for Greenhouse ATS URL -> extracts + saves in one step
+  const okRes = await handlePostManualJobEntry(
+    manualRequest({ url: "https://boards.greenhouse.io/stripe/jobs/5544332" }),
+    client,
+    { dnsLookup: publicDns, fetchImpl: atsFetch }
+  );
+  assert.equal(okRes.status, 201);
+  const okBody = await okRes.json();
+  assert.equal(okBody.success, true);
+  assert.equal(okBody.job.title, "Senior Data Analyst");
+  assert.equal(okBody.job.company, "Stripe");
+  assert.equal(okBody.job.submittedByUserId, user.id);
+  assert.equal(okBody.job.isExternal, true);
+
+  // 2. URL-only submission for login-walled LinkedIn URL -> 422 blocked + Browser Extension guidance
+  const blockedRes = await handlePostManualJobEntry(
+    manualRequest({ url: "https://www.linkedin.com/jobs/view/4000123456/" }),
+    client,
+    { dnsLookup: publicDns, fetchImpl: atsFetch }
+  );
+  assert.equal(blockedRes.status, 422);
+  const blockedBody = await blockedRes.json();
+  assert.equal(blockedBody.success, false);
+  assert.equal(blockedBody.status, "blocked");
+  assert.equal(blockedBody.blocked, true);
+  assert.match(String(blockedBody.message ?? blockedBody.error), /Browser Extension/i);
+});
+
+test("Web + Add External Job UI renders URL-only input without manual title/company/description fields and guides blocked URLs to Browser Extension", async () => {
+  (globalThis as unknown as { React: typeof React }).React = React;
+  const { ManualJobEntryForm } = await import("../src/components/dashboard/ManualJobEntryForm");
+  const html = renderToStaticMarkup(React.createElement(ManualJobEntryForm, { mode: "modal" }));
+
+  assert.match(html, /name="url"/);
+  assert.equal(/name="title"/.test(html), false, "manual title field must be removed");
+  assert.equal(/name="company"/.test(html), false, "manual company field must be removed");
+  assert.equal(/name="description"/.test(html), false, "manual description field must be removed");
+
+  const modalSrc = readFileSync(
+    join(process.cwd(), "src/components/dashboard/ManualJobEntryModal.tsx"),
+    "utf8"
+  );
+  assert.match(modalSrc, /Add External Job/);
+
+  const jobBoardSrc = readFileSync(
+    join(process.cwd(), "src/components/dashboard/JobBoard.tsx"),
+    "utf8"
+  );
+  assert.match(jobBoardSrc, /\+ Add External Job/);
+
+  const formSrc = readFileSync(
+    join(process.cwd(), "src/components/dashboard/ManualJobEntryForm.tsx"),
+    "utf8"
+  );
+  assert.match(formSrc, /Browser Extension/);
 });
