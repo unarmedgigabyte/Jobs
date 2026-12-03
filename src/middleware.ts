@@ -31,7 +31,9 @@ export const config = {
     "/jobs/:path*",
     "/dashboard/:path*",
     "/cv-customizer/:path*",
+    "/memory/:path*",
     "/onboarding/:path*",
     "/profile/:path*",
+    "/settings/:path*",
   ],
 };

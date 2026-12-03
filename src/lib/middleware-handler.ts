@@ -8,6 +8,7 @@ const PROTECTED_PREFIXES = [
   "/memory",
   "/onboarding",
   "/profile",
+  "/settings",
 ];
 const AUTH_PAGES = ["/", "/login", "/signup"];
 
