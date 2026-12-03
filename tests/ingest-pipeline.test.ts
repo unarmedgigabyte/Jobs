@@ -579,6 +579,27 @@ test("Ingest Pipeline closes postings flagged removed upstream and postings unse
       last_seen_at: "2026-11-15T12:00:00.000Z", // 10 days ago
       freshness_verdict: "fresh",
     },
+    {
+      id: "job-external-45d",
+      source: "manual",
+      source_url: "https://jobs.lever.co/stripe/ext-45",
+      title: "Staff Data Engineer",
+      company: "Stripe",
+      location: "Austin, TX",
+      country_code: "US",
+      sector: "data",
+      hub: "remote_mx_latam",
+      workplace_type: "remote",
+      raw_text: "Spark Kafka SQL",
+      status: "active",
+      first_seen_at: "2026-10-10T12:00:00.000Z",
+      last_seen_at: "2026-10-11T12:00:00.000Z", // 45 days ago, must NOT be closed
+      freshness_verdict: "fresh",
+      submitted_by_user_id: seedAuthUser(store, {
+        email: "ext-owner@flowfru.mx",
+        createPublicUser: true,
+      }).id,
+    },
   ]);
 
   const registry = new AdapterRegistry();
@@ -615,6 +636,7 @@ test("Ingest Pipeline closes postings flagged removed upstream and postings unse
   assert.equal(byId.get("job-rem-url")?.status, "closed");
   assert.equal(byId.get("job-stale-31d")?.status, "closed");
   assert.equal(byId.get("job-recent-10d")?.status, "active");
+  assert.equal(byId.get("job-external-45d")?.status, "active");
 });
 
 test("POST /api/jobs/sync enforces auth (405 GET, 401 anon/bad bearer) and runs end-to-end Layer 1 sync for CRON_SECRET and signed-in users", async () => {

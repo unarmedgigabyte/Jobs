@@ -299,7 +299,23 @@ export async function loadDashboardData(
         }
       };
 
-      const [profileRes, resumeLibrary, verifiedMemories, jobStateMap] =
+      const loadUserExternalJobs = async (): Promise<JobPosting[]> => {
+        try {
+          const { data, error } = await supabase
+            .from("job_postings")
+            .select("*")
+            .eq("status", "active")
+            .eq("submitted_by_user_id", user.id)
+            .order("first_seen_at", { ascending: false })
+            .range(0, 999);
+          if (error || !Array.isArray(data)) return [];
+          return data.map(mapJobPostingRow);
+        } catch {
+          return [];
+        }
+      };
+
+      const [profileRes, resumeLibrary, verifiedMemories, jobStateMap, externalJobs] =
         await Promise.all([
           supabase
             .from("profiles")
@@ -314,6 +330,7 @@ export async function loadDashboardData(
           }),
           loadVerifiedMemories(),
           loadUserJobStates(),
+          loadUserExternalJobs(),
         ]);
 
       const profileRow = profileRes.data;
@@ -344,6 +361,14 @@ export async function loadDashboardData(
       profiles = resumeLibrary.profiles;
       activeProfileId = resumeLibrary.activeProfileId;
       careerMemories = verifiedMemories;
+
+      if (externalJobs.length > 0) {
+        const seenIds = new Set(jobs.map((j) => j.id));
+        const missingExternal = externalJobs.filter((j) => !seenIds.has(j.id));
+        if (missingExternal.length > 0) {
+          jobs.unshift(...missingExternal);
+        }
+      }
 
       if (jobStateMap.size > 0 || jobs.length > 0) {
         for (const job of jobs) {

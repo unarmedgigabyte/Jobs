@@ -313,3 +313,96 @@ test("loadDashboardData reads active sanitized Job Postings, user preferences, a
   assert.ok(!data.jobs[0].description?.includes("<p>"));
   assert.ok(data.jobs[0].description?.includes("Build Power BI dashboards."));
 });
+
+test("loadDashboardData exempts user External Jobs from MX filter and 200-row cap, and Recommended feed keeps them", async () => {
+  const store = createInMemorySupabaseStore();
+  const serviceClient = store.asServiceRole();
+  const ana = seedAuthUser(store, { email: "ana-ext@flowfru.mx", createPublicUser: true });
+  const bob = seedAuthUser(store, { email: "bob-ext@flowfru.mx", createPublicUser: true });
+
+  await serviceClient.from("profiles").insert({
+    user_id: ana.id,
+    full_name: "Ana",
+    apply_scope: "specific",
+    apply_countries: ["MX"],
+  });
+
+  // Seed 205 newer MX catalog postings so a 200-row cap would drop older rows
+  const catalogRows = Array.from({ length: 205 }, (_, i) => ({
+    source: "open-jobs:greenhouse",
+    source_url: `https://boards.greenhouse.io/mxco/jobs/${i + 1}`,
+    title: `Catalog Role ${i + 1}`,
+    company: "MxCo",
+    location: "Ciudad de México, Mexico",
+    country_code: "MX",
+    sector: "data",
+    hub: "cdmx",
+    workplace_type: "onsite" as const,
+    raw_text: "SQL Python",
+    status: "active" as const,
+    posted_at: `2026-12-02T${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}:00.000Z`,
+    first_seen_at: `2026-12-02T${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}:00.000Z`,
+  }));
+  await serviceClient.from("job_postings").insert(catalogRows);
+
+  // Seed Ana's older, undated, non-Mexico External Job + Bob's private External Job
+  await serviceClient.from("job_postings").insert([
+    {
+      id: "ana-us-external",
+      source: "manual",
+      source_url: "https://jobs.lever.co/stripe/ana-austin",
+      title: "Senior Analytics Engineer",
+      company: "Stripe",
+      location: "Austin, TX",
+      country_code: "US",
+      sector: "data",
+      hub: "other_global",
+      workplace_type: "onsite",
+      raw_text: "dbt SQL Snowflake",
+      status: "active",
+      posted_at: null,
+      first_seen_at: "2026-10-01T00:00:00.000Z",
+      submitted_by_user_id: ana.id,
+    },
+    {
+      id: "bob-us-external",
+      source: "extension",
+      source_url: "https://jobs.lever.co/stripe/bob-nyc",
+      title: "Bob Private Role",
+      company: "Stripe",
+      location: "New York, NY",
+      country_code: "US",
+      sector: "tech",
+      hub: "other_global",
+      workplace_type: "onsite",
+      raw_text: "TypeScript React",
+      status: "active",
+      posted_at: null,
+      first_seen_at: "2026-12-03T00:00:00.000Z",
+      submitted_by_user_id: bob.id,
+    },
+  ]);
+
+  const data = await loadDashboardData(
+    store.asUser(ana.id) as unknown as Parameters<typeof loadDashboardData>[0]
+  );
+
+  assert.ok(
+    data.jobs.some((j) => j.id === "ana-us-external"),
+    "Ana's non-MX, undated External Job must load despite MX filter and 200-row cap"
+  );
+  assert.equal(
+    data.jobs.some((j) => j.id === "bob-us-external"),
+    false,
+    "Bob's private External Job must not leak into Ana's dashboard"
+  );
+
+  const recommended = filterAndScoreDashboardJobs(data.jobs, {
+    locationQuery: "Mexico City",
+    candidate: data.candidate,
+  });
+  assert.ok(
+    recommended.some((j) => j.id === "ana-us-external"),
+    "Recommended feed must surface Ana's External Job even under default Mexico City filter"
+  );
+});
