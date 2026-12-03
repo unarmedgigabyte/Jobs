@@ -49,6 +49,10 @@ export interface JobBoardDetailProps {
   careerMemories?: CareerMemoryRecord[];
   candidate?: CandidateDashboardContext | null;
   isGuest?: boolean;
+  isLiked?: boolean;
+  isApplied?: boolean;
+  onToggleLike?: (jobId: string, nextLiked: boolean) => void;
+  onToggleApplied?: (jobId: string, nextApplied: boolean) => void;
   onProfilesUpdated?: (payload: ResumeProfilesPayload) => void;
 }
 
@@ -72,6 +76,10 @@ export function JobBoardDetail({
   careerMemories = [],
   candidate = null,
   isGuest = false,
+  isLiked: propIsLiked,
+  isApplied: propIsApplied,
+  onToggleLike,
+  onToggleApplied,
   onProfilesUpdated,
 }: JobBoardDetailProps) {
   const [activeTab, setActiveTab] = useState<"overview" | "company">("overview");
@@ -80,12 +88,23 @@ export function JobBoardDetail({
     propProfiles ?? []
   );
   const [tailorSuccess, setTailorSuccess] = useState<string | null>(null);
+  const [showDidYouApplyPrompt, setShowDidYouApplyPrompt] = useState(false);
+
+  const isLiked = propIsLiked ?? Boolean(job.isLiked);
+  const isApplied = propIsApplied ?? Boolean(job.isApplied);
 
   // Reset per-job UI state when switching to a different Job Posting
   useEffect(() => {
     setActiveTab("overview");
     setTailorSuccess(null);
+    setShowDidYouApplyPrompt(false);
   }, [job.id]);
+
+  useEffect(() => {
+    if (isApplied) {
+      setShowDidYouApplyPrompt(false);
+    }
+  }, [isApplied]);
 
   useEffect(() => {
     if (isGuest || propProfiles !== undefined) return;
@@ -346,8 +365,37 @@ export function JobBoardDetail({
               </div>
             </div>
 
-            {/* Right Header Controls: Match Score Dial + Customize Your Resume CTA */}
+            {/* Right Header Controls: Like Heart + Match Score Dial + Customize Your Resume CTA */}
             <div className="flex shrink-0 flex-wrap items-center gap-3.5 xl:flex-nowrap">
+              <button
+                type="button"
+                data-testid="job-detail-like-btn"
+                aria-label={isLiked ? "Unlike job" : "Like job"}
+                aria-pressed={isLiked}
+                title={isLiked ? "Remove from Liked" : "Save to Liked"}
+                onClick={() => onToggleLike?.(job.id, !isLiked)}
+                className={`flex h-9 w-9 items-center justify-center rounded-full border transition-colors ${
+                  isLiked
+                    ? "border-rose-200 bg-rose-50 text-rose-500 hover:bg-rose-100"
+                    : "border-line bg-white text-slate/70 hover:border-rose-200 hover:text-rose-500"
+                }`}
+              >
+                <svg
+                  viewBox="0 0 20 20"
+                  fill={isLiked ? "currentColor" : "none"}
+                  stroke="currentColor"
+                  strokeWidth="1.7"
+                  aria-hidden="true"
+                  className="h-4 w-4"
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    d="M3.172 5.172a4 4 0 0 1 5.656 0L10 6.343l1.172-1.171a4 4 0 1 1 5.656 5.656L10 17.657l-6.828-6.829a4 4 0 0 1 0-5.656Z"
+                  />
+                </svg>
+              </button>
+
               {!isGuest && (
                 <div className="flex flex-col items-end gap-1">
                   <MatchScoreDial
@@ -598,33 +646,6 @@ export function JobBoardDetail({
                   </p>
                 )}
               </section>
-
-              {/* Footer Apply Bar */}
-              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-5">
-                {job.url ? (
-                  <a
-                    href={job.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 rounded-full border border-line bg-white px-5 py-2.5 text-xs font-semibold text-ink transition-colors hover:border-sky-deep/40 hover:bg-surface-raised"
-                  >
-                    <span>Apply on employer site</span>
-                    <span aria-hidden="true">↗</span>
-                  </a>
-                ) : (
-                  <span className="text-xs text-slate">via {job.source}</span>
-                )}
-
-                {!isGuest && (
-                  <button
-                    type="button"
-                    onClick={handleCustomizeClick}
-                    className="inline-flex items-center gap-1.5 rounded-full bg-sky-soft px-4 py-2 text-xs font-semibold text-sky-deep transition-colors hover:bg-sky-deep hover:text-white"
-                  >
-                    Customize Your Resume →
-                  </button>
-                )}
-              </div>
             </div>
           ) : (
             /* 100% Deterministic Company Tab — Zero AI Calls */
@@ -819,6 +840,98 @@ export function JobBoardDetail({
               </section>
             </div>
           )}
+        </div>
+
+        {/* Pinned Card Footer with Crisp Border */}
+        <div
+          data-testid="job-detail-footer"
+          className="shrink-0 border-t border-line bg-surface-raised/35 px-5 py-3.5 sm:px-6"
+        >
+          {showDidYouApplyPrompt && !isApplied && !isGuest && (
+            <div
+              data-testid="did-you-apply-prompt"
+              className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-deep/25 bg-sky-soft/50 px-3.5 py-2 text-xs"
+            >
+              <span className="font-medium text-ink">
+                Did you apply to <strong>{job.title}</strong>?
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onToggleApplied?.(job.id, true);
+                    setShowDidYouApplyPrompt(false);
+                  }}
+                  className="rounded-full bg-sky-deep px-3 py-1 text-xs font-semibold text-white transition-colors hover:bg-sky"
+                >
+                  Yes, I applied
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowDidYouApplyPrompt(false)}
+                  className="rounded-full border border-line bg-white px-3 py-1 text-xs font-semibold text-slate transition-colors hover:text-ink"
+                >
+                  Not yet
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              {job.url ? (
+                <a
+                  href={job.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => {
+                    if (!isGuest && !isApplied) {
+                      setShowDidYouApplyPrompt(true);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-line bg-white px-4 py-2 text-xs font-semibold text-ink shadow-2xs transition-colors hover:border-sky-deep/40 hover:bg-surface-raised"
+                >
+                  <span>Apply on employer site</span>
+                  <span aria-hidden="true">↗</span>
+                </a>
+              ) : (
+                <span className="text-xs text-slate">via {job.source}</span>
+              )}
+
+              {!isGuest && (
+                <button
+                  type="button"
+                  data-testid="job-detail-applied-btn"
+                  aria-pressed={isApplied}
+                  onClick={() => onToggleApplied?.(job.id, !isApplied)}
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-2 text-xs font-semibold transition-colors ${
+                    isApplied
+                      ? "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                      : "border-line bg-white text-slate hover:border-sky-deep/35 hover:text-ink"
+                  }`}
+                >
+                  {isApplied ? "Applied ✓" : "Mark Applied"}
+                </button>
+              )}
+            </div>
+
+            {isGuest ? (
+              <Link
+                href={buildGuestAuthHref(buildJobTailorPath(job.id), "signup")}
+                className="inline-flex items-center gap-1.5 rounded-full bg-sky-soft px-4 py-2 text-xs font-semibold text-sky-deep transition-colors hover:bg-sky-deep hover:text-white"
+              >
+                Customize Your Resume →
+              </Link>
+            ) : (
+              <button
+                type="button"
+                onClick={handleCustomizeClick}
+                className="inline-flex items-center gap-1.5 rounded-full bg-sky-soft px-4 py-2 text-xs font-semibold text-sky-deep transition-colors hover:bg-sky-deep hover:text-white"
+              >
+                Customize Your Resume →
+              </button>
+            )}
+          </div>
         </div>
       </motion.div>
 

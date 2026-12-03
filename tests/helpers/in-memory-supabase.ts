@@ -85,6 +85,7 @@ const CANONICAL_TABLES = new Set<string>([
   "career_memories",
   "career_interview_sessions",
   "extension_tokens",
+  "user_job_states",
 ]);
 
 const USER_OWNED_TABLES = new Set<CanonicalTableName>([
@@ -96,6 +97,7 @@ const USER_OWNED_TABLES = new Set<CanonicalTableName>([
   "career_memories",
   "career_interview_sessions",
   "extension_tokens",
+  "user_job_states",
 ]);
 
 const ISO2_RE = /^[A-Z]{2}$/;
@@ -293,6 +295,18 @@ function applyRowDefaults(table: CanonicalTableName, input: AnyRow): AnyRow {
         revoked_at: base.revoked_at ?? null,
         created_at: base.created_at ?? now,
       };
+    case "user_job_states":
+      return {
+        id: base.id ?? randomUUID(),
+        user_id: base.user_id,
+        job_posting_id: base.job_posting_id,
+        is_liked: base.is_liked ?? false,
+        liked_at: base.liked_at ?? null,
+        is_applied: base.is_applied ?? false,
+        applied_at: base.applied_at ?? null,
+        created_at: base.created_at ?? now,
+        updated_at: base.updated_at ?? now,
+      };
   }
 }
 
@@ -434,6 +448,8 @@ function getUniqueKeys(table: CanonicalTableName): string[] {
       return ["id", "token_hash"];
     case "job_postings":
       return ["id", "source_url"];
+    case "user_job_states":
+      return ["id"];
   }
 }
 
@@ -809,7 +825,8 @@ export class InMemoryQueryBuilder<
       table === "onboarding_drafts" ||
       table === "career_memories" ||
       table === "career_interview_sessions" ||
-      table === "extension_tokens"
+      table === "extension_tokens" ||
+      table === "user_job_states"
     ) {
       const uid = row.user_id;
       const userExists =
@@ -818,6 +835,17 @@ export class InMemoryQueryBuilder<
         return makeError(
           "23503",
           `insert or update on table "${table}" violates foreign key constraint "${table}_user_id_fkey"`
+        );
+      }
+    }
+    if (table === "user_job_states") {
+      const jid = row.job_posting_id;
+      const jobExists =
+        typeof jid === "string" && this.store.tables.job_postings.some((j) => j.id === jid);
+      if (!jobExists) {
+        return makeError(
+          "23503",
+          'insert or update on table "user_job_states" violates foreign key constraint "user_job_states_job_posting_id_fkey"'
         );
       }
     }
@@ -1064,6 +1092,22 @@ export class InMemoryQueryBuilder<
             }
           }
         }
+        if (table === "user_job_states") {
+          const dupComposite = rows.some(
+            (r) =>
+              r.user_id === candidate.user_id &&
+              r.job_posting_id === candidate.job_posting_id
+          );
+          if (dupComposite) {
+            return {
+              data: null,
+              error: makeError(
+                "23505",
+                'duplicate key value violates unique constraint "user_job_states_user_job_unique"'
+              ),
+            };
+          }
+        }
 
         if (table === "resume_profiles") {
           const limitErr = this.checkResumeProfileCap(rows, candidate);
@@ -1157,6 +1201,9 @@ export class InMemoryQueryBuilder<
 
       if (table === "job_postings" && typeof existing.id === "string") {
         const deletedJobId = existing.id;
+        this.store.tables.user_job_states = this.store.tables.user_job_states.filter(
+          (r) => r.job_posting_id !== deletedJobId
+        );
         for (const session of this.store.tables.career_interview_sessions) {
           if (session.job_posting_id === deletedJobId) {
             session.job_posting_id = null;
@@ -1174,6 +1221,7 @@ export class InMemoryQueryBuilder<
         this.store.tables.career_interview_sessions =
           this.store.tables.career_interview_sessions.filter((r) => r.user_id !== uid);
         this.store.tables.extension_tokens = this.store.tables.extension_tokens.filter((r) => r.user_id !== uid);
+        this.store.tables.user_job_states = this.store.tables.user_job_states.filter((r) => r.user_id !== uid);
         for (const job of this.store.tables.job_postings) {
           if (job.submitted_by_user_id === uid) {
             job.submitted_by_user_id = null;
@@ -1287,6 +1335,7 @@ export class InMemorySupabaseStore {
     career_memories: [],
     career_interview_sessions: [],
     extension_tokens: [],
+    user_job_states: [],
   };
 
   createClient(options?: {

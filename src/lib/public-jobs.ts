@@ -226,6 +226,11 @@ export function mapJobPostingRow(row: TableRow<"job_postings">): JobPosting {
     status: row.status,
     freshnessVerdict: row.freshness_verdict,
     experienceYears: row.experience_years ?? undefined,
+    submittedByUserId: row.submitted_by_user_id ?? null,
+    isExternal:
+      Boolean(row.submitted_by_user_id) ||
+      row.source === "manual" ||
+      row.source === "extension",
   };
 }
 
