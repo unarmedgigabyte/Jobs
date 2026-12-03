@@ -26,7 +26,10 @@ import type { CandidateDashboardContext } from "@/lib/dashboard-jobs";
 import { buildJobTailorPath, buildGuestAuthHref } from "@/lib/redirect-next";
 import { isDirectEmployerUrl } from "@/lib/discovery/source-classification";
 import { buildDeterministicCompanyProfile } from "@/lib/company-profile";
-import { parseJobDescriptionBlocks } from "@/lib/job-description";
+import {
+  extractStructuredJobSections,
+  parseJobDescriptionBlocks,
+} from "@/lib/job-description";
 import {
   formatJobPostedDate,
   getEmploymentTypeLabel,
@@ -89,6 +92,7 @@ export function JobBoardDetail({
   );
   const [tailorSuccess, setTailorSuccess] = useState<string | null>(null);
   const [showDidYouApplyPrompt, setShowDidYouApplyPrompt] = useState(false);
+  const [showFullDescription, setShowFullDescription] = useState(false);
 
   const isLiked = propIsLiked ?? Boolean(job.isLiked);
   const isApplied = propIsApplied ?? Boolean(job.isApplied);
@@ -98,6 +102,7 @@ export function JobBoardDetail({
     setActiveTab("overview");
     setTailorSuccess(null);
     setShowDidYouApplyPrompt(false);
+    setShowFullDescription(false);
   }, [job.id]);
 
   useEffect(() => {
@@ -195,9 +200,14 @@ export function JobBoardDetail({
   const directEmployer = isDirectEmployerUrl(job.url, job.company);
   const urlHost = getHostnameLabel(job.url);
 
+  const rawDescriptionSource = job.descriptionHtml || job.description;
+  const structuredSummary = useMemo(
+    () => extractStructuredJobSections(rawDescriptionSource),
+    [rawDescriptionSource]
+  );
   const descriptionBlocks = useMemo(
-    () => parseJobDescriptionBlocks(job.description),
-    [job.description]
+    () => parseJobDescriptionBlocks(rawDescriptionSource),
+    [rawDescriptionSource]
   );
 
   const companyProfile = useMemo(
@@ -607,7 +617,79 @@ export function JobBoardDetail({
                   Role Overview
                 </h3>
 
-                {descriptionBlocks.length > 0 ? (
+                {structuredSummary.hasStructuredBullets ? (
+                  <div className="space-y-4">
+                    {structuredSummary.sections.map((section) => (
+                      <div
+                        key={section.key}
+                        className="rounded-xl border border-line/80 bg-surface-raised/35 p-3.5"
+                      >
+                        <h4 className="font-display text-xs font-bold uppercase tracking-wider text-ink">
+                          {section.title}
+                        </h4>
+                        <ul className="mt-2 list-disc space-y-1.5 pl-5 text-sm leading-relaxed text-ink/90 marker:text-sky-deep/75">
+                          {section.bullets.map((bullet, bulletIdx) => (
+                            <li key={`${section.key}-${bulletIdx}`}>{bullet}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    ))}
+
+                    {descriptionBlocks.length > 0 && (
+                      <div className="pt-1">
+                        <button
+                          type="button"
+                          aria-expanded={showFullDescription}
+                          onClick={() => setShowFullDescription((prev) => !prev)}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-line bg-white px-3.5 py-1.5 text-xs font-semibold text-ink transition-colors hover:border-sky-deep/40 hover:bg-surface-raised"
+                        >
+                          <span>
+                            {showFullDescription
+                              ? "Hide full original description"
+                              : "Show full original description"}
+                          </span>
+                          <span aria-hidden="true">
+                            {showFullDescription ? "▴" : "▾"}
+                          </span>
+                        </button>
+
+                        {showFullDescription && (
+                          <div className="mt-3 space-y-3.5 rounded-xl border border-line/70 bg-white p-4 text-sm leading-relaxed text-ink/90">
+                            {descriptionBlocks.map((block, index) => {
+                              if (block.type === "heading") {
+                                return (
+                                  <h4
+                                    key={`h-${index}`}
+                                    className="pt-2 font-display text-sm font-bold tracking-tight text-ink first:pt-0"
+                                  >
+                                    {block.text}
+                                  </h4>
+                                );
+                              }
+                              if (block.type === "list") {
+                                return (
+                                  <ul
+                                    key={`ul-${index}`}
+                                    className="list-disc space-y-1.5 pl-5 text-sm leading-relaxed text-ink/90 marker:text-sky-deep/75"
+                                  >
+                                    {block.items.map((item, itemIdx) => (
+                                      <li key={`li-${index}-${itemIdx}`}>{item}</li>
+                                    ))}
+                                  </ul>
+                                );
+                              }
+                              return (
+                                <p key={`p-${index}`} className="text-sm leading-relaxed text-ink/90">
+                                  {block.text}
+                                </p>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ) : descriptionBlocks.length > 0 ? (
                   <div className="space-y-3.5 text-sm leading-relaxed text-ink/90">
                     {descriptionBlocks.map((block, index) => {
                       if (block.type === "heading") {

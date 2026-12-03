@@ -126,6 +126,14 @@ export abstract class FeedAdapter implements JobAdapter {
 
   protected abstract requests(filter: JobFilter): FeedRequest[];
 
+  protected async enrichJobs(
+    jobs: RawJob[],
+    _filter: JobFilter | undefined,
+    _fetchImpl: typeof fetch
+  ): Promise<RawJob[]> {
+    return jobs;
+  }
+
   async fetchJobs(filter?: JobFilter): Promise<FetchResult> {
     if (!this.enabled) return { status: "ok", jobs: [] };
 
@@ -159,7 +167,8 @@ export abstract class FeedAdapter implements JobAdapter {
       else failures.push((result.reason as Error)?.message || `${this.id} request failed`);
     }
 
-    const jobs = this.toRawJobs(candidates, filter, now);
+    const baseJobs = this.toRawJobs(candidates, filter, now);
+    const jobs = await this.enrichJobs(baseJobs, filter, fetchImpl);
     if (jobs.length === 0 && failures.length > 0) {
       return { status: "error", message: failures.join("; ") };
     }

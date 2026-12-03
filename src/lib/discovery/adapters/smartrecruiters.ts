@@ -172,10 +172,10 @@ export class SmartRecruitersJobAdapter implements JobAdapter {
 
     const targetList = filter?.limit ? matched.slice(0, filter.limit) : matched;
 
-    const jobs: RawJob[] = await mapWithConcurrency(
+    const maybeJobs = await mapWithConcurrency(
       targetList,
       ATS_MAX_CONCURRENCY,
-      async (posting) => {
+      async (posting): Promise<RawJob | null> => {
         const id = String(posting.id);
         const companySlug = posting.company?.identifier || this.companyId;
         let description: string | null = null;
@@ -193,17 +193,22 @@ export class SmartRecruitersJobAdapter implements JobAdapter {
               headers: { accept: "application/json", "user-agent": "flowfru-discovery/0.1" },
             }
           );
-          if (detailRes.ok) {
-            const detail = (await detailRes.json()) as SrDetailResponse;
-            description = renderSrSections(detail.jobAd?.sections);
-            detailUrl = detail.postingUrl ?? null;
-            detailReleasedDate = detail.releasedDate ?? null;
-            detailLocation = detail.location;
-            detailDepartment = detail.department?.label ?? null;
-            detailEmploymentType = detail.typeOfEmployment?.label ?? null;
+          if (!detailRes.ok) {
+            return null;
           }
+          const detail = (await detailRes.json()) as SrDetailResponse;
+          description = renderSrSections(detail.jobAd?.sections);
+          detailUrl = detail.postingUrl ?? null;
+          detailReleasedDate = detail.releasedDate ?? null;
+          detailLocation = detail.location;
+          detailDepartment = detail.department?.label ?? null;
+          detailEmploymentType = detail.typeOfEmployment?.label ?? null;
         } catch {
-          // ignore single posting detail failure (including timeouts)
+          return null;
+        }
+
+        if (!description || !description.trim()) {
+          return null;
         }
 
         const effectiveLocation = detailLocation ?? posting.location;
@@ -228,6 +233,7 @@ export class SmartRecruitersJobAdapter implements JobAdapter {
       }
     );
 
+    const jobs = maybeJobs.filter((j): j is RawJob => j !== null);
     return { status: "ok", jobs };
   }
 }

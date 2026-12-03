@@ -176,7 +176,24 @@ function stripDangerousBlocks(input: string): string {
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
     .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, " ")
+    .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe>/gi, " ")
+    .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, " ")
     .replace(/<!--[\s\S]*?-->/g, " ");
+}
+
+/**
+ * Sanitizes a raw Job Posting description while preserving safe semantic HTML
+ * headings, lists, paragraphs, and emphasis tags for downstream block parsing.
+ */
+export function sanitizeJobDescriptionHtml(raw?: string | null): string {
+  if (!raw) return "";
+  const prepared = stripDangerousBlocks(prepareRawDescription(raw));
+  return prepared
+    .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    .replace(/\s+(?:href|src)\s*=\s*(?:"\s*javascript:[^"]*"|'\s*javascript:[^']*')/gi, "")
+    .replace(/[ \t\f\v]+/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
 
 const HEADING_MARKER_OPEN = "\u0002H\u0002";
@@ -411,4 +428,185 @@ export function parseJobDescriptionBlocks(
   flushList();
 
   return blocks;
+}
+
+export type StructuredJobSectionKey =
+  | "responsibilities"
+  | "requirements"
+  | "niceToHave"
+  | "compensation";
+
+export interface StructuredJobSection {
+  key: StructuredJobSectionKey;
+  title:
+    | "Tasks / Responsibilities"
+    | "Requirements"
+    | "Nice to Have"
+    | "Compensation & Benefits";
+  bullets: string[];
+}
+
+export interface StructuredJobDescriptionSummary {
+  sections: StructuredJobSection[];
+  boilerplateCount: number;
+  hasStructuredBullets: boolean;
+}
+
+const SECTION_TITLES: Record<StructuredJobSectionKey, StructuredJobSection["title"]> = {
+  responsibilities: "Tasks / Responsibilities",
+  requirements: "Requirements",
+  niceToHave: "Nice to Have",
+  compensation: "Compensation & Benefits",
+};
+
+const SECTION_ORDER: readonly StructuredJobSectionKey[] = [
+  "responsibilities",
+  "requirements",
+  "niceToHave",
+  "compensation",
+];
+
+const HEADING_NICE_RE =
+  /^(?:nice\s+to\s+have|preferred(?:\s+qualifications|\s+skills)?|bonus(?:\s+points)?|good\s+to\s+have|desirable|plus|deseables?|conocimientos\s+deseables|ser[ií]a\s+un\s+plus|valorable|opcionales?)$/i;
+
+const HEADING_COMPENSATION_RE =
+  /^(?:compensation(?:\s*(?:&|and)\s*benefits)?|benefits(?:\s*(?:&|and)\s*perks)?|perks(?:\s*(?:&|and)\s*benefits)?|what\s+we\s+offer|salary(?:\s*(?:&|and)\s*benefits)?|rewards|beneficios|ofrecemos|prestaciones|compensaci[oó]n|sueldo|lo\s+que\s+ofrecemos|qu[eé]\s+ofrecemos)$/i;
+
+const HEADING_REQUIREMENTS_RE =
+  /^(?:requirements|required(?:\s+(?:skills|qualifications|experience))?|minimum\s+qualifications|qualifications|who\s+you\s+are|what\s+you(?:'|’)?ll\s+(?:bring|need)|must\s+have|skills(?:\s*(?:&|and)\s*experience)?|tech\s+stack|requisitos(?:\s+(?:m[ií]nimos|indispensables|b[aá]sicos|deseados))?|perfil(?:\s+(?:buscado|requerido))?|lo\s+que\s+(?:buscamos|necesitas)|qu[eé]\s+buscamos|habilidades(?:\s+(?:t[eé]cnicas|requeridas))?|conocimientos(?:\s+(?:t[eé]cnicos|requeridos))?|experiencia\s+requerida)$/i;
+
+const HEADING_RESPONSIBILITIES_RE =
+  /^(?:key\s+responsibilities|responsibilities|what\s+you(?:'|’)?ll\s+(?:do|be\s+doing)|the\s+role|role\s+overview|your\s+(?:impact|mission|role)|duties|responsabilidades(?:\s+principales)?|funciones(?:\s+principales)?|lo\s+que\s+har[aá]s|qu[eé]\s+har[aá]s|actividades(?:\s+principales)?|objetivo\s+del\s+puesto)$/i;
+
+const HEADING_BOILERPLATE_RE =
+  /^(?:about\s+(?:us|the\s+company|our\s+company)|our\s+(?:company|mission|culture|values|story)|why\s+join\s+us|equal\s+opportunity|eeo|diversity(?:\s*(?:&|and)\s*inclusion)?|privacy|legal|acerca\s+de\s+(?:nosotros|la\s+empresa)|sobre\s+(?:nosotros|la\s+empresa)|nuestra\s+(?:cultura|misi[oó]n|historia)|igualdad\s+de\s+oportunidades)$/i;
+
+const BOILERPLATE_SENTENCE_RE =
+  /(?:equal\s+opportunity\s+employer|without\s+regard\s+to\s+race|protected\s+veteran|disability\s+status|e-verify|aviso\s+de\s+privacidad|igualdad\s+de\s+oportunidades|sin\s+discriminaci[oó]n|we\s+are\s+a\s+(?:global\s+)?leader\b|somos\s+una\s+empresa\s+l[ií]der\b)/i;
+
+const SENTENCE_NICE_RE =
+  /\b(?:nice\s+to\s+have|preferred|bonus\s+if|a\s+plus|desirable|deseable|valorable|idealmente|ser[ií]a\s+un\s+plus)\b/i;
+
+const SENTENCE_COMPENSATION_RE =
+  /\b(?:salary|compensation|benefits|perks|pto|vacation|health\s+insurance|medical\s+insurance|401k|equity|stock\s+options|prestaciones|aguinaldo|vales\s+de\s+despensa|seguro\s+de\s+gastos\s+m[eé]dicos|fondo\s+de\s+ahorro|vacaciones|sueldo|salario|bono|esquema\s+h[ií]brido)\b/i;
+
+const SENTENCE_REQUIREMENTS_RE =
+  /\b(?:years?\s+(?:of\s+)?experience|bachelor|master|degree|proficien(?:t|cy)|fluent\s+in|strong\s+knowledge|experience\s+(?:with|in)|must\s+have|required|hands-on|a[ñn]os\s+de\s+experiencia|licenciatura|ingenier[ií]a|dominio\s+de|experiencia\s+(?:en|con)|indispensable|ingl[eé]s\s+(?:avanzado|intermedio|fluido)|conocimientos\s+(?:en|de))\b/i;
+
+const SENTENCE_RESPONSIBILITIES_RE =
+  /\b(?:design|build|develop|maintain|lead|manage|collaborate|analyze|create|implement|own|drive|monitor|optimize|partner\s+with|dise[ñn]ar|construir|desarrollar|mantener|liderar|gestionar|colaborar|analizar|crear|implementar|optimizar|responsable\s+de)\b/i;
+
+function classifyHeadingSection(
+  heading: string
+): StructuredJobSectionKey | "boilerplate" | null {
+  const clean = heading.replace(/[:\-–—]+$/, "").trim();
+  if (!clean) return null;
+  if (HEADING_BOILERPLATE_RE.test(clean)) return "boilerplate";
+  if (HEADING_NICE_RE.test(clean)) return "niceToHave";
+  if (HEADING_COMPENSATION_RE.test(clean)) return "compensation";
+  if (HEADING_REQUIREMENTS_RE.test(clean)) return "requirements";
+  if (HEADING_RESPONSIBILITIES_RE.test(clean)) return "responsibilities";
+  return null;
+}
+
+function classifySentenceSection(
+  text: string,
+  activeSection: StructuredJobSectionKey | "boilerplate" | null
+): StructuredJobSectionKey | "boilerplate" | null {
+  if (BOILERPLATE_SENTENCE_RE.test(text)) return "boilerplate";
+  if (activeSection && activeSection !== "boilerplate") {
+    return activeSection;
+  }
+  if (SENTENCE_NICE_RE.test(text)) return "niceToHave";
+  if (SENTENCE_COMPENSATION_RE.test(text)) return "compensation";
+  if (SENTENCE_REQUIREMENTS_RE.test(text)) return "requirements";
+  if (SENTENCE_RESPONSIBILITIES_RE.test(text)) return "responsibilities";
+  return activeSection;
+}
+
+function splitParagraphIntoItems(text: string): string[] {
+  const trimmed = text.trim();
+  if (!trimmed) return [];
+  const sentences = trimmed
+    .split(/(?<=[.!?])\s+(?=[A-ZÁÉÍÓÚÑ¿¡])/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 12);
+  return sentences.length > 0 ? sentences : [trimmed];
+}
+
+/**
+ * Classifies a Job Posting description (HTML or plain text) into scannable
+ * zero-AI EN/ES bullet blocks: Tasks / Responsibilities, Requirements,
+ * Nice to Have, and Compensation & Benefits, while counting collapsed boilerplate.
+ */
+export function extractStructuredJobSections(
+  raw?: string | null
+): StructuredJobDescriptionSummary {
+  const blocks = parseJobDescriptionBlocks(raw);
+  if (blocks.length === 0) {
+    return { sections: [], boilerplateCount: 0, hasStructuredBullets: false };
+  }
+
+  const buckets: Record<StructuredJobSectionKey, string[]> = {
+    responsibilities: [],
+    requirements: [],
+    niceToHave: [],
+    compensation: [],
+  };
+  const seenPerBucket: Record<StructuredJobSectionKey, Set<string>> = {
+    responsibilities: new Set(),
+    requirements: new Set(),
+    niceToHave: new Set(),
+    compensation: new Set(),
+  };
+
+  let activeSection: StructuredJobSectionKey | "boilerplate" | null = null;
+  let boilerplateCount = 0;
+
+  const pushBullet = (key: StructuredJobSectionKey, text: string) => {
+    const clean = text.replace(/\s+/g, " ").trim();
+    if (clean.length < 4) return;
+    const dedupeKey = clean.toLowerCase();
+    if (seenPerBucket[key].has(dedupeKey)) return;
+    seenPerBucket[key].add(dedupeKey);
+    buckets[key].push(clean);
+  };
+
+  for (const block of blocks) {
+    if (block.type === "heading") {
+      activeSection = classifyHeadingSection(block.text);
+      if (activeSection === "boilerplate") {
+        boilerplateCount += 1;
+      }
+      continue;
+    }
+
+    const candidates =
+      block.type === "list"
+        ? block.items
+        : splitParagraphIntoItems(block.text);
+
+    for (const item of candidates) {
+      const target = classifySentenceSection(item, activeSection);
+      if (target === "boilerplate") {
+        boilerplateCount += 1;
+      } else if (target) {
+        pushBullet(target, item);
+      }
+    }
+  }
+
+  const sections: StructuredJobSection[] = SECTION_ORDER
+    .filter((key) => buckets[key].length > 0)
+    .map((key) => ({
+      key,
+      title: SECTION_TITLES[key],
+      bullets: buckets[key],
+    }));
+
+  return {
+    sections,
+    boilerplateCount,
+    hasStructuredBullets: sections.length > 0,
+  };
 }
