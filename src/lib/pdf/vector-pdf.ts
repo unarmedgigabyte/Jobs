@@ -11,7 +11,7 @@ import {
   mergePdfStyleProfile,
   type PdfFontFamilyClass,
   type PdfStyleProfile,
-} from "@/lib/pdf/style-dna";
+} from "@/lib/pdf/style-profile";
 
 export interface PdfExportOptions {
   fileName?: string;
