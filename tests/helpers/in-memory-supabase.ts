@@ -806,6 +806,9 @@ export class InMemoryQueryBuilder<
     if (USER_OWNED_TABLES.has(table)) {
       return role === "authenticated" && userId !== null && row[ownerColumn(table)] === userId;
     }
+    if (row.submitted_by_user_id != null) {
+      return role === "authenticated" && userId !== null && row.submitted_by_user_id === userId;
+    }
     return row.status === "active";
   }
 

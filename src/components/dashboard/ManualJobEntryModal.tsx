@@ -59,17 +59,17 @@ export function ManualJobEntryModal({
               id="manual-job-entry-modal-title"
               className="font-display text-lg font-bold text-ink"
             >
-              Add Manual Job Entry
+              Add External Job
             </h2>
             <p className="mt-0.5 text-xs text-slate">
-              Paste a Job Posting URL to auto-extract from public ATS APIs or job metadata, or
-              enter role details directly to score against your Active Resume.
+              Paste a public or ATS Job Posting URL to auto-extract and save it privately to your
+              External Jobs.
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close Manual Job Entry modal"
+            aria-label="Close Add External Job modal"
             className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-lg text-slate transition-colors hover:bg-surface-raised hover:text-ink"
           >
             ×

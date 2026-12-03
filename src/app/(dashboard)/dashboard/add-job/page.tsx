@@ -5,8 +5,8 @@ export default function ManualJobEntryPage() {
   return (
     <>
       <PageHeader
-        title="Add Manual Job Entry"
-        description="Paste a Job Posting link to auto-extract details from official public ATS APIs or structured metadata, or enter the role details directly."
+        title="Add External Job"
+        description="Paste a public or ATS Job Posting URL to auto-extract and save it privately to your External Jobs."
       />
       <ManualJobEntryForm mode="page" />
     </>

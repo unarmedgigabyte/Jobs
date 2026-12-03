@@ -557,14 +557,14 @@ export function JobBoard({
               onClick={onAddJobClick}
               className="rounded-full border border-line bg-white px-3.5 py-1.5 text-xs font-semibold text-sky-deep transition-colors hover:border-sky-deep/40 hover:bg-sky-soft/45"
             >
-              + Add job
+              + Add External Job
             </button>
           ) : (
             <Link
               href={getGuestGatedHref("/dashboard/add-job", isGuest, "signup")}
               className="rounded-full border border-line bg-white px-3.5 py-1.5 text-xs font-semibold text-sky-deep transition-colors hover:border-sky-deep/40 hover:bg-sky-soft/45"
             >
-              + Add job
+              + Add External Job
             </Link>
           )}
 
