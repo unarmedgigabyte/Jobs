@@ -175,7 +175,7 @@ test("Slice 3.1: Quick Rewrite enforces maxTurns = 1, prompt caching, verified-o
     capturedRequests.push(req);
     return {
       provider: "anthropic",
-      model: "claude-sonnet-5-5",
+      model: "claude-sonnet-4-5-20250929",
       usage: {
         promptTokens: 500,
         completionTokens: 250,
@@ -290,7 +290,7 @@ test("Slice 3.2: Deep Tailor performs gap-planning + XYZ/CAR rewrite + at most 1
     if (callIndex === 1) {
       return {
         provider: "openai",
-        model: "gpt-6.2-sol",
+        model: "gpt-4o",
         usage: { promptTokens: 300, completionTokens: 120, totalTokens: 420 },
         content: `\`\`\`json
 {
@@ -309,7 +309,7 @@ test("Slice 3.2: Deep Tailor performs gap-planning + XYZ/CAR rewrite + at most 1
     if (callIndex === 2) {
       return {
         provider: "openai",
-        model: "gpt-6.2-sol",
+        model: "gpt-4o",
         usage: { promptTokens: 600, completionTokens: 300, totalTokens: 900 },
         content: `\`\`\`json
 {
@@ -343,7 +343,7 @@ test("Slice 3.2: Deep Tailor performs gap-planning + XYZ/CAR rewrite + at most 1
     assert.match(promptText, /added_number/i);
     return {
       provider: "openai",
-      model: "gpt-6.2-sol",
+      model: "gpt-4o",
       usage: { promptTokens: 400, completionTokens: 150, totalTokens: 550 },
       content: `\`\`\`json
 {
@@ -415,7 +415,7 @@ test("Slice 3.3: Deep Tailor caps automatic self-repair strictly at 1 turn even 
     if (callCount === 1) {
       return {
         provider: "gemini",
-        model: "gemini-4-hydrogen",
+        model: "gemini-2.5-flash",
         usage: { promptTokens: 200, completionTokens: 80, totalTokens: 280 },
         content: `{"targetMemoryIds": [], "targetSkills": ["dbt"], "bulletPlan": []}`,
       };
@@ -423,7 +423,7 @@ test("Slice 3.3: Deep Tailor caps automatic self-repair strictly at 1 turn even 
     if (callCount === 2) {
       return {
         provider: "gemini",
-        model: "gemini-4-hydrogen",
+        model: "gemini-2.5-flash",
         usage: { promptTokens: 400, completionTokens: 200, totalTokens: 600 },
         content: JSON.stringify({
           assistantReply: "Draft with hallucinated metric.",
@@ -442,7 +442,7 @@ test("Slice 3.3: Deep Tailor caps automatic self-repair strictly at 1 turn even 
     // Repair turn STILL hallucinates 85%
     return {
       provider: "gemini",
-      model: "gemini-4-hydrogen",
+      model: "gemini-2.5-flash",
       usage: { promptTokens: 300, completionTokens: 120, totalTokens: 420 },
       content: JSON.stringify({
         changes: [
@@ -545,7 +545,7 @@ test("Slice 3.4: POST /api/tailoring/run enforces auth, loads verified Career Me
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           provider: "anthropic",
-          model: "claude-sonnet-5-5",
+          model: "claude-sonnet-4-5-20250929",
           apiKey: secretKey,
         }),
       }),

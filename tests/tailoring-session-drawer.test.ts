@@ -421,7 +421,7 @@ test("Slice 3: unified Tailoring Harness client enforces BYOK auth (401/422), se
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           provider: "anthropic",
-          model: "claude-sonnet-5-5",
+          model: "claude-sonnet-4-5-20250929",
           apiKey: anthropicSecret,
         }),
       }),

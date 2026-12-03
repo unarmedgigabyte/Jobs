@@ -68,6 +68,7 @@ export function getProgressStageMessage(
 }
 
 const PROVIDER_DISPLAY_NAMES: Record<LLMProvider, string> = {
+  openrouter: "OpenRouter",
   anthropic: "Claude",
   openai: "OpenAI",
   gemini: "Gemini",

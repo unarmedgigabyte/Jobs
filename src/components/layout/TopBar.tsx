@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { logout } from "@/lib/auth-actions";
+import { resetByokStatusCache } from "@/lib/llm/byok-client";
 
 export interface TopBarProps {
   userInitial: string;
@@ -18,7 +19,7 @@ function AuthenticatedTopBarControls({
 }) {
   return (
     <div className="flex items-center gap-3 md:gap-4">
-      <form action={logout}>
+      <form action={logout} onSubmit={() => resetByokStatusCache()}>
         <button
           type="submit"
           className="text-sm text-slate transition-colors hover:text-ink"
