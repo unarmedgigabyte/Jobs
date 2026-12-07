@@ -1828,7 +1828,7 @@
      * Zero-cache in-flight EEO Response fill (ADR-0007).
      * Requires explicit eeoOptIn === true. Never retains eeoData on session state.
      */
-    function fillEeoFields(eeoData, { eeoOptIn = false } = {}) {
+    function fillEeoFields(eeoData, { eeoOptIn = false, appendToUndoBatch = false } = {}) {
       if (eeoOptIn !== true) {
         return {
           ok: false,
@@ -1860,7 +1860,7 @@
       }
 
       if (batch.length > 0) {
-        lastUndoBatch = batch;
+        lastUndoBatch = appendToUndoBatch ? [...lastUndoBatch, ...batch] : batch;
       }
 
       return {
@@ -1870,7 +1870,10 @@
       };
     }
 
-    async function fillEeoFieldsAsync(eeoData, { eeoOptIn = false } = {}) {
+    async function fillEeoFieldsAsync(
+      eeoData,
+      { eeoOptIn = false, appendToUndoBatch = false } = {}
+    ) {
       if (eeoOptIn !== true) {
         return {
           ok: false,
@@ -1902,7 +1905,7 @@
       }
 
       if (batch.length > 0) {
-        lastUndoBatch = batch;
+        lastUndoBatch = appendToUndoBatch ? [...lastUndoBatch, ...batch] : batch;
       }
 
       return {

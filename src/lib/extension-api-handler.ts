@@ -8,6 +8,10 @@ import {
   type CareerMemoryRecord,
 } from "@/lib/career-memory-types";
 import {
+  humanizeBoardSlug,
+  parseAtsBoardUrl,
+} from "@/lib/discovery/board-discovery";
+import {
   normalizeToDbJobPosting,
   parsePostedDateToIso,
 } from "@/lib/discovery/normalize";
@@ -85,17 +89,12 @@ function isHttpUrl(value: string): boolean {
   }
 }
 
-function formatCompanySlug(slug: string): string {
-  const cleaned = slug.trim();
-  if (!cleaned) return "";
-  return cleaned
-    .split(/[-_]+/)
-    .filter(Boolean)
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-    .join(" ");
-}
-
 function deriveCompanyFromJobUrl(rawUrl: string): string {
+  const atsBoard = parseAtsBoardUrl(rawUrl);
+  if (atsBoard?.company) {
+    return atsBoard.company;
+  }
+
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
@@ -107,33 +106,18 @@ function deriveCompanyFromJobUrl(rawUrl: string): string {
     return "";
   }
 
-  const segments = parsed.pathname.split("/").filter(Boolean);
-  if (
-    host === "boards.greenhouse.io" ||
-    host === "job-boards.greenhouse.io" ||
-    host === "jobs.lever.co" ||
-    host === "jobs.ashbyhq.com" ||
-    host === "apply.workable.com" ||
-    host === "jobs.smartrecruiters.com"
-  ) {
-    if (segments[0] && segments[0] !== "embed") {
-      return formatCompanySlug(segments[0]);
-    }
-    return "";
-  }
-
   const wdMatch = host.match(/^([a-z0-9-]+?)(?:\.wd\d+)?\.myworkdayjobs\.com$/i);
-  if (wdMatch?.[1]) return formatCompanySlug(wdMatch[1]);
+  if (wdMatch?.[1]) return humanizeBoardSlug(wdMatch[1]);
 
   const workableSub = host.match(/^([a-z0-9-]+)\.workable\.com$/i);
   if (workableSub?.[1] && workableSub[1] !== "apply") {
-    return formatCompanySlug(workableSub[1]);
+    return humanizeBoardSlug(workableSub[1]);
   }
 
   const careerSub = host.match(
     /^(?:careers|jobs|apply|talent|join|hiring)\.([a-z0-9-]+)\.[a-z.]+$/i
   );
-  if (careerSub?.[1]) return formatCompanySlug(careerSub[1]);
+  if (careerSub?.[1]) return humanizeBoardSlug(careerSub[1]);
 
   if (
     host.includes("linkedin.com") ||
@@ -146,8 +130,8 @@ function deriveCompanyFromJobUrl(rawUrl: string): string {
   }
 
   const hostParts = host.replace(/^www\./, "").split(".").filter(Boolean);
-  if (hostParts.length >= 2) {
-    return formatCompanySlug(hostParts[0]);
+  if (hostParts.length >= 2 && hostParts[0]) {
+    return humanizeBoardSlug(hostParts[0]);
   }
   return "";
 }

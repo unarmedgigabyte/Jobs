@@ -369,18 +369,22 @@ interface ProviderCallParams {
   signal: AbortSignal;
 }
 
-async function callAnthropicRaw(params: ProviderCallParams): Promise<ProviderCallResult> {
-  const {
-    apiKey,
-    model,
-    messages,
-    systemPrompt,
-    temperature,
-    maxTokens,
-    cacheSystemPrompt,
-    fetchImpl,
-    signal,
-  } = params;
+async function buildProviderHttpError(
+  res: Response,
+  errorLabel: string
+): Promise<ProviderCallResult> {
+  const data = await safeParseJson(res);
+  const errObj = data.error as { message?: string } | undefined;
+  return {
+    ok: false,
+    status: res.status,
+    error: errObj?.message || `${errorLabel} API error (${res.status})`,
+  };
+}
+
+function buildAnthropicRequest(params: ProviderCallParams, stream: boolean) {
+  const { apiKey, model, messages, systemPrompt, temperature, maxTokens, cacheSystemPrompt } =
+    params;
 
   const formattedMessages = messages
     .filter((m) => m.role === "user" || m.role === "assistant")
@@ -398,6 +402,9 @@ async function callAnthropicRaw(params: ProviderCallParams): Promise<ProviderCal
     max_tokens: maxTokens,
     messages: formattedMessages,
   };
+  if (stream) {
+    requestBody.stream = true;
+  }
 
   if (anthropicSupportsTemperature(model) && Number.isFinite(temperature)) {
     requestBody.temperature = Math.max(0, Math.min(1, temperature));
@@ -415,25 +422,21 @@ async function callAnthropicRaw(params: ProviderCallParams): Promise<ProviderCal
       : systemPrompt;
   }
 
-  const res = await fetchImpl("https://api.anthropic.com/v1/messages", {
-    method: "POST",
+  return {
+    url: "https://api.anthropic.com/v1/messages",
     headers: {
       "Content-Type": "application/json",
       "x-api-key": apiKey.trim(),
       "anthropic-version": "2023-06-01",
     },
     body: JSON.stringify(requestBody),
-    signal,
-  });
+  };
+}
 
-  const data = await safeParseJson(res);
-
-  if (!res.ok) {
-    const errObj = data.error as { message?: string } | undefined;
-    const errorMsg = errObj?.message || `Anthropic API error (${res.status})`;
-    return { ok: false, status: res.status, error: errorMsg };
-  }
-
+function parseAnthropicJsonPayload(
+  data: Record<string, unknown>,
+  model: string
+): LLMCompletionResponse {
   const contentArr = Array.isArray(data.content)
     ? (data.content as Array<{ text?: string }>)
     : [];
@@ -446,7 +449,7 @@ async function callAnthropicRaw(params: ProviderCallParams): Promise<ProviderCal
       }
     | undefined;
 
-  const responsePayload: LLMCompletionResponse = {
+  return {
     content: contentArr[0]?.text || "",
     provider: "anthropic",
     model,
@@ -462,32 +465,38 @@ async function callAnthropicRaw(params: ProviderCallParams): Promise<ProviderCal
         : {}),
     },
   };
-
-  return { ok: true, status: 200, payload: responsePayload };
 }
 
-async function callOpenAICompatibleRaw(
+async function callAnthropicRaw(params: ProviderCallParams): Promise<ProviderCallResult> {
+  const req = buildAnthropicRequest(params, false);
+  const res = await params.fetchImpl(req.url, {
+    method: "POST",
+    headers: req.headers,
+    body: req.body,
+    signal: params.signal,
+  });
+
+  if (!res.ok) {
+    return buildProviderHttpError(res, "Anthropic");
+  }
+
+  const data = await safeParseJson(res);
+  return {
+    ok: true,
+    status: 200,
+    payload: parseAnthropicJsonPayload(data, params.model),
+  };
+}
+
+function buildOpenAICompatibleRequest(
   params: ProviderCallParams & {
     provider: "openai" | "openrouter" | "custom_openai";
-    endpoint: string;
     extraHeaders?: Record<string, string>;
-    errorLabel: string;
-  }
-): Promise<ProviderCallResult> {
-  const {
-    provider,
-    endpoint,
-    extraHeaders,
-    errorLabel,
-    apiKey,
-    model,
-    messages,
-    systemPrompt,
-    temperature,
-    maxTokens,
-    fetchImpl,
-    signal,
-  } = params;
+  },
+  stream: boolean
+) {
+  const { provider, extraHeaders, apiKey, model, messages, systemPrompt, temperature, maxTokens } =
+    params;
 
   const formattedMessages: { role: string; content: string }[] = [];
   if (systemPrompt) {
@@ -496,7 +505,6 @@ async function callOpenAICompatibleRaw(
   for (const m of messages) {
     formattedMessages.push({ role: m.role, content: m.content });
   }
-
   if (formattedMessages.length === 0) {
     formattedMessages.push({ role: "user", content: "Hello" });
   }
@@ -508,6 +516,12 @@ async function callOpenAICompatibleRaw(
     model,
     messages: formattedMessages,
   };
+  if (stream) {
+    requestBody.stream = true;
+    if (provider === "openai" || provider === "openrouter") {
+      requestBody.stream_options = { include_usage: true };
+    }
+  }
 
   if (isReasoningModel) {
     requestBody.max_completion_tokens = maxTokens;
@@ -523,21 +537,17 @@ async function callOpenAICompatibleRaw(
     ...(extraHeaders ?? {}),
   };
 
-  const res = await fetchImpl(endpoint, {
-    method: "POST",
+  return {
     headers,
     body: JSON.stringify(requestBody),
-    signal,
-  });
+  };
+}
 
-  const data = await safeParseJson(res);
-
-  if (!res.ok) {
-    const errObj = data.error as { message?: string } | undefined;
-    const errorMsg = errObj?.message || `${errorLabel} API error (${res.status})`;
-    return { ok: false, status: res.status, error: errorMsg };
-  }
-
+function parseOpenAICompatibleJsonPayload(
+  data: Record<string, unknown>,
+  provider: "openai" | "openrouter" | "custom_openai",
+  model: string
+): LLMCompletionResponse {
   const choices = Array.isArray(data.choices)
     ? (data.choices as Array<{ message?: { content?: string } }>)
     : [];
@@ -545,7 +555,7 @@ async function callOpenAICompatibleRaw(
     | { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number }
     | undefined;
 
-  const responsePayload: LLMCompletionResponse = {
+  return {
     content: choices[0]?.message?.content || "",
     provider,
     model,
@@ -555,8 +565,34 @@ async function callOpenAICompatibleRaw(
       totalTokens: usage?.total_tokens,
     },
   };
+}
 
-  return { ok: true, status: 200, payload: responsePayload };
+async function callOpenAICompatibleRaw(
+  params: ProviderCallParams & {
+    provider: "openai" | "openrouter" | "custom_openai";
+    endpoint: string;
+    extraHeaders?: Record<string, string>;
+    errorLabel: string;
+  }
+): Promise<ProviderCallResult> {
+  const req = buildOpenAICompatibleRequest(params, false);
+  const res = await params.fetchImpl(params.endpoint, {
+    method: "POST",
+    headers: req.headers,
+    body: req.body,
+    signal: params.signal,
+  });
+
+  if (!res.ok) {
+    return buildProviderHttpError(res, params.errorLabel);
+  }
+
+  const data = await safeParseJson(res);
+  return {
+    ok: true,
+    status: 200,
+    payload: parseOpenAICompatibleJsonPayload(data, params.provider, params.model),
+  };
 }
 
 async function callOpenAIRaw(params: ProviderCallParams): Promise<ProviderCallResult> {
@@ -602,8 +638,11 @@ async function callOpenRouterRaw(params: ProviderCallParams): Promise<ProviderCa
   });
 }
 
-async function callGeminiRaw(params: ProviderCallParams): Promise<ProviderCallResult> {
-  const { apiKey, model, messages, systemPrompt, temperature, maxTokens, fetchImpl, signal } =
+function buildGeminiRequest(
+  params: ProviderCallParams & { fastNonReasoning?: boolean },
+  stream: boolean
+) {
+  const { apiKey, model, messages, systemPrompt, temperature, maxTokens, fastNonReasoning } =
     params;
 
   const contents = messages.map((m) => ({
@@ -615,12 +654,17 @@ async function callGeminiRaw(params: ProviderCallParams): Promise<ProviderCallRe
     contents.push({ role: "user", parts: [{ text: "Hello" }] });
   }
 
+  const generationConfig: Record<string, unknown> = {
+    temperature,
+    maxOutputTokens: maxTokens,
+  };
+  if (fastNonReasoning && model.startsWith("gemini-2.5-flash")) {
+    generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  }
+
   const requestBody: Record<string, unknown> = {
     contents,
-    generationConfig: {
-      temperature,
-      maxOutputTokens: maxTokens,
-    },
+    generationConfig,
   };
 
   if (systemPrompt) {
@@ -630,26 +674,23 @@ async function callGeminiRaw(params: ProviderCallParams): Promise<ProviderCallRe
   }
 
   // Strictly pass Gemini API key in HTTP header (NEVER ?key=... query string)
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const action = stream ? "streamGenerateContent?alt=sse" : "generateContent";
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:${action}`;
 
-  const res = await fetchImpl(url, {
-    method: "POST",
+  return {
+    url,
     headers: {
       "Content-Type": "application/json",
       "x-goog-api-key": apiKey.trim(),
     },
     body: JSON.stringify(requestBody),
-    signal,
-  });
+  };
+}
 
-  const data = await safeParseJson(res);
-
-  if (!res.ok) {
-    const errObj = data.error as { message?: string } | undefined;
-    const errorMsg = errObj?.message || `Gemini API error (${res.status})`;
-    return { ok: false, status: res.status, error: errorMsg };
-  }
-
+function parseGeminiJsonPayload(
+  data: Record<string, unknown>,
+  model: string
+): LLMCompletionResponse {
   const candidates = Array.isArray(data.candidates)
     ? (data.candidates as Array<{ content?: { parts?: Array<{ text?: string }> } }>)
     : [];
@@ -661,7 +702,7 @@ async function callGeminiRaw(params: ProviderCallParams): Promise<ProviderCallRe
       }
     | undefined;
 
-  const responsePayload: LLMCompletionResponse = {
+  return {
     content: candidates[0]?.content?.parts?.[0]?.text || "",
     provider: "gemini",
     model,
@@ -671,8 +712,27 @@ async function callGeminiRaw(params: ProviderCallParams): Promise<ProviderCallRe
       totalTokens: usage?.totalTokenCount,
     },
   };
+}
 
-  return { ok: true, status: 200, payload: responsePayload };
+async function callGeminiRaw(params: ProviderCallParams): Promise<ProviderCallResult> {
+  const req = buildGeminiRequest(params, false);
+  const res = await params.fetchImpl(req.url, {
+    method: "POST",
+    headers: req.headers,
+    body: req.body,
+    signal: params.signal,
+  });
+
+  if (!res.ok) {
+    return buildProviderHttpError(res, "Gemini");
+  }
+
+  const data = await safeParseJson(res);
+  return {
+    ok: true,
+    status: 200,
+    payload: parseGeminiJsonPayload(data, params.model),
+  };
 }
 
 async function consumeSseLines(
@@ -724,97 +784,29 @@ async function streamOpenAICompatibleRaw(
     onToken?: (delta: string) => void;
   }
 ): Promise<ProviderCallResult> {
-  const {
-    provider,
-    endpoint,
-    extraHeaders,
-    errorLabel,
-    apiKey,
-    model,
-    messages,
-    systemPrompt,
-    temperature,
-    maxTokens,
-    fetchImpl,
-    signal,
-    onToken,
-  } = params;
+  const { provider, endpoint, errorLabel, model, fetchImpl, signal, onToken } = params;
+  const req = buildOpenAICompatibleRequest(params, true);
 
-  const formattedMessages: { role: string; content: string }[] = [];
-  if (systemPrompt) {
-    formattedMessages.push({ role: "system", content: systemPrompt });
-  }
-  for (const m of messages) {
-    formattedMessages.push({ role: m.role, content: m.content });
-  }
-  if (formattedMessages.length === 0) {
-    formattedMessages.push({ role: "user", content: "Hello" });
-  }
-
-  const isReasoningModel =
-    provider === "openai" && isOpenAiReasoningOrGpt5Model("openai", model);
-
-  const requestBody: Record<string, unknown> = {
-    model,
-    messages: formattedMessages,
-    stream: true,
-  };
-  if (provider === "openai" || provider === "openrouter") {
-    requestBody.stream_options = { include_usage: true };
-  }
-  if (isReasoningModel) {
-    requestBody.max_completion_tokens = maxTokens;
-  } else {
-    requestBody.max_tokens = maxTokens;
-    requestBody.temperature = temperature;
-  }
-
-  const trimmedKey = apiKey.trim();
   const res = await fetchImpl(endpoint, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...(trimmedKey ? { Authorization: `Bearer ${trimmedKey}` } : {}),
-      ...(extraHeaders ?? {}),
-    },
-    body: JSON.stringify(requestBody),
+    headers: req.headers,
+    body: req.body,
     signal,
   });
 
   if (!res.ok) {
-    const data = await safeParseJson(res);
-    const errObj = data.error as { message?: string } | undefined;
-    return {
-      ok: false,
-      status: res.status,
-      error: errObj?.message || `${errorLabel} API error (${res.status})`,
-    };
+    return buildProviderHttpError(res, errorLabel);
   }
 
   const contentType = res.headers.get("Content-Type") ?? "";
   if (!res.body || contentType.includes("application/json")) {
     const data = await safeParseJson(res);
-    const choices = Array.isArray(data.choices)
-      ? (data.choices as Array<{ message?: { content?: string } }>)
-      : [];
-    const content = choices[0]?.message?.content || "";
-    if (content) onToken?.(content);
-    const usage = data.usage as
-      | { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number }
-      | undefined;
+    const payload = parseOpenAICompatibleJsonPayload(data, provider, model);
+    if (payload.content) onToken?.(payload.content);
     return {
       ok: true,
       status: 200,
-      payload: {
-        content,
-        provider,
-        model,
-        usage: {
-          promptTokens: usage?.prompt_tokens,
-          completionTokens: usage?.completion_tokens,
-          totalTokens: usage?.total_tokens,
-        },
-      },
+      payload,
     };
   }
 
@@ -860,87 +852,29 @@ async function streamOpenAICompatibleRaw(
 async function streamAnthropicRaw(
   params: ProviderCallParams & { onToken?: (delta: string) => void }
 ): Promise<ProviderCallResult> {
-  const {
-    apiKey,
-    model,
-    messages,
-    systemPrompt,
-    temperature,
-    maxTokens,
-    cacheSystemPrompt,
-    fetchImpl,
-    signal,
-    onToken,
-  } = params;
+  const { model, fetchImpl, signal, onToken } = params;
+  const req = buildAnthropicRequest(params, true);
 
-  const formattedMessages = messages
-    .filter((m) => m.role === "user" || m.role === "assistant")
-    .map((m) => ({
-      role: m.role as "user" | "assistant",
-      content: m.content,
-    }));
-  if (formattedMessages.length === 0) {
-    formattedMessages.push({ role: "user", content: "Hello" });
-  }
-
-  const requestBody: Record<string, unknown> = {
-    model,
-    max_tokens: maxTokens,
-    messages: formattedMessages,
-    stream: true,
-  };
-  if (anthropicSupportsTemperature(model) && Number.isFinite(temperature)) {
-    requestBody.temperature = Math.max(0, Math.min(1, temperature));
-  }
-  if (systemPrompt) {
-    requestBody.system = cacheSystemPrompt
-      ? [{ type: "text", text: systemPrompt, cache_control: { type: "ephemeral" } }]
-      : systemPrompt;
-  }
-
-  const res = await fetchImpl("https://api.anthropic.com/v1/messages", {
+  const res = await fetchImpl(req.url, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-api-key": apiKey.trim(),
-      "anthropic-version": "2023-06-01",
-    },
-    body: JSON.stringify(requestBody),
+    headers: req.headers,
+    body: req.body,
     signal,
   });
 
   if (!res.ok) {
-    const data = await safeParseJson(res);
-    const errObj = data.error as { message?: string } | undefined;
-    return {
-      ok: false,
-      status: res.status,
-      error: errObj?.message || `Anthropic API error (${res.status})`,
-    };
+    return buildProviderHttpError(res, "Anthropic");
   }
 
   const contentType = res.headers.get("Content-Type") ?? "";
   if (!res.body || contentType.includes("application/json")) {
     const data = await safeParseJson(res);
-    const contentArr = Array.isArray(data.content)
-      ? (data.content as Array<{ text?: string }>)
-      : [];
-    const content = contentArr[0]?.text || "";
-    if (content) onToken?.(content);
-    const usage = data.usage as { input_tokens?: number; output_tokens?: number } | undefined;
+    const payload = parseAnthropicJsonPayload(data, model);
+    if (payload.content) onToken?.(payload.content);
     return {
       ok: true,
       status: 200,
-      payload: {
-        content,
-        provider: "anthropic",
-        model,
-        usage: {
-          promptTokens: usage?.input_tokens,
-          completionTokens: usage?.output_tokens,
-          totalTokens: (usage?.input_tokens || 0) + (usage?.output_tokens || 0),
-        },
-      },
+      payload,
     };
   }
 
@@ -996,88 +930,29 @@ async function streamGeminiRaw(
     onToken?: (delta: string) => void;
   }
 ): Promise<ProviderCallResult> {
-  const {
-    apiKey,
-    model,
-    messages,
-    systemPrompt,
-    temperature,
-    maxTokens,
-    fastNonReasoning,
-    fetchImpl,
-    signal,
-    onToken,
-  } = params;
+  const { model, fetchImpl, signal, onToken } = params;
+  const req = buildGeminiRequest(params, true);
 
-  const contents = messages.map((m) => ({
-    role: m.role === "assistant" ? "model" : "user",
-    parts: [{ text: m.content }],
-  }));
-  if (contents.length === 0) {
-    contents.push({ role: "user", parts: [{ text: "Hello" }] });
-  }
-
-  const generationConfig: Record<string, unknown> = {
-    temperature,
-    maxOutputTokens: maxTokens,
-  };
-  if (fastNonReasoning && model.startsWith("gemini-2.5-flash")) {
-    generationConfig.thinkingConfig = { thinkingBudget: 0 };
-  }
-
-  const requestBody: Record<string, unknown> = {
-    contents,
-    generationConfig,
-  };
-  if (systemPrompt) {
-    requestBody.systemInstruction = { parts: [{ text: systemPrompt }] };
-  }
-
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
-  const res = await fetchImpl(url, {
+  const res = await fetchImpl(req.url, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-goog-api-key": apiKey.trim(),
-    },
-    body: JSON.stringify(requestBody),
+    headers: req.headers,
+    body: req.body,
     signal,
   });
 
   if (!res.ok) {
-    const data = await safeParseJson(res);
-    const errObj = data.error as { message?: string } | undefined;
-    return {
-      ok: false,
-      status: res.status,
-      error: errObj?.message || `Gemini API error (${res.status})`,
-    };
+    return buildProviderHttpError(res, "Gemini");
   }
 
   const contentType = res.headers.get("Content-Type") ?? "";
   if (!res.body || contentType.includes("application/json")) {
     const data = await safeParseJson(res);
-    const candidates = Array.isArray(data.candidates)
-      ? (data.candidates as Array<{ content?: { parts?: Array<{ text?: string }> } }>)
-      : [];
-    const content = candidates[0]?.content?.parts?.[0]?.text || "";
-    if (content) onToken?.(content);
-    const usage = data.usageMetadata as
-      | { promptTokenCount?: number; candidatesTokenCount?: number; totalTokenCount?: number }
-      | undefined;
+    const payload = parseGeminiJsonPayload(data, model);
+    if (payload.content) onToken?.(payload.content);
     return {
       ok: true,
       status: 200,
-      payload: {
-        content,
-        provider: "gemini",
-        model,
-        usage: {
-          promptTokens: usage?.promptTokenCount,
-          completionTokens: usage?.candidatesTokenCount,
-          totalTokens: usage?.totalTokenCount,
-        },
-      },
+      payload,
     };
   }
 
