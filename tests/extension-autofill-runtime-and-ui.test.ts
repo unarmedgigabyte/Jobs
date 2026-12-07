@@ -587,3 +587,89 @@ test("Ticket #92 Slice 4: Side Panel AutoFill auto-drafts open-ended answers whe
     "AutoFill summary must surface auto-drafted open-ended answers for human review"
   );
 });
+
+test("Ticket #91 / Wave 4 Review: unified AutoFill Undo reverts standard + EEO + open-ended fields together", async () => {
+  const doc = new MockDocument("https://boards.greenhouse.io/nubank/jobs/999");
+  const firstName = el("input", { id: "first_name", name: "first_name" });
+  const email = el("input", { id: "email", name: "email" });
+  const gender = el("select", { id: "gender", "aria-label": "Gender" }, [
+    el("option", { value: "", textContent: "Select" }),
+    el("option", { value: "female", textContent: "Female" }),
+  ]);
+  const essay = el("textarea", {
+    id: "why_nubank",
+    "aria-label": "Why do you want to work here?",
+  });
+  const form = el("form", { id: "application_form" }, [firstName, email, gender, essay]);
+  doc.body.appendChild(form);
+
+  const runtime = createAutofillRuntime({ doc, debounceMs: 0 });
+  const scanRes: Record<string, any> = await runtime.handleMessage({
+    type: "FLOWFRU_AUTOFILL_SCAN",
+  });
+  assert.equal(scanRes.standardFieldCount, 2);
+  assert.equal(scanRes.eeoFieldCount, 1);
+  assert.equal(scanRes.openEndedQuestions.length, 1);
+
+  // 1. Standard fill
+  const stdRes: Record<string, any> = await runtime.handleMessage({
+    type: "FLOWFRU_AUTOFILL_FILL_STANDARD",
+    payload: {
+      profileData: {
+        profile: { fullName: "Sofia Garza", email: "sofia@flowfru.mx" },
+      },
+      onlyEmpty: false,
+    },
+  });
+  assert.equal(stdRes.ok, true);
+  assert.equal(firstName.value, "Sofia");
+  assert.equal(email.value, "sofia@flowfru.mx");
+
+  // 2. EEO fill with appendToUndoBatch: true (unified AutoFill)
+  const eeoRes: Record<string, any> = await runtime.handleMessage({
+    type: "FLOWFRU_AUTOFILL_FILL_EEO",
+    payload: {
+      eeoOptIn: true,
+      eeo: { gender: "Female" },
+      appendToUndoBatch: true,
+    },
+  });
+  assert.equal(eeoRes.ok, true);
+  assert.equal(gender.value, "female");
+
+  // 3. Open-ended auto-draft fill with appendToUndoBatch: true
+  const oeRes: Record<string, any> = await runtime.handleMessage({
+    type: "FLOWFRU_AUTOFILL_FILL_OPEN_ENDED",
+    payload: {
+      answers: [
+        {
+          fieldId: scanRes.openEndedQuestions[0].fieldId,
+          answer: "I love building reliable analytics platforms.",
+        },
+      ],
+      appendToUndoBatch: true,
+    },
+  });
+  assert.equal(oeRes.ok, true);
+  assert.equal(essay.value, "I love building reliable analytics platforms.");
+
+  // 4. Single Undo must revert ALL three categories: standard + EEO + open-ended
+  const undoRes: Record<string, any> = await runtime.handleMessage({
+    type: "FLOWFRU_AUTOFILL_UNDO",
+  });
+  assert.equal(undoRes.ok, true);
+  assert.equal(firstName.value, "");
+  assert.equal(email.value, "");
+  assert.equal(gender.value, "");
+  assert.equal(essay.value, "");
+
+  // 5. popup.js must pass appendToUndoBatch: true on FLOWFRU_AUTOFILL_FILL_EEO
+  const popupJs = readFileSync(path.join(EXTENSION_DIR, "popup.js"), "utf8");
+  assert.match(
+    popupJs,
+    /FLOWFRU_AUTOFILL_FILL_EEO[\s\S]*?appendToUndoBatch:\s*true/,
+    "popup.js must pass appendToUndoBatch: true when sending FLOWFRU_AUTOFILL_FILL_EEO"
+  );
+
+  runtime.destroy();
+});

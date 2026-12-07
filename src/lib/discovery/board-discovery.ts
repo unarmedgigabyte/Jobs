@@ -67,7 +67,7 @@ const RESERVED_BOARD_SLUGS = new Set([
   "sitemap.xml",
 ]);
 
-function humanizeBoardSlug(slug: string): string {
+export function humanizeBoardSlug(slug: string): string {
   const cleaned = slug
     .trim()
     .replace(/[-_]+/g, " ")
