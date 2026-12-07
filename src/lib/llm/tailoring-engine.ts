@@ -267,6 +267,32 @@ export function buildKeywordChecklist(
 }
 
 /**
+ * Returns true when every missing keyword in the Keyword Checklist is currently selected.
+ */
+export function areAllMissingKeywordsSelected(
+  missingKeywords: readonly string[],
+  selectedKeywords: readonly string[]
+): boolean {
+  if (missingKeywords.length === 0) return false;
+  const selectedSet = new Set(selectedKeywords);
+  return missingKeywords.every((kw) => selectedSet.has(kw));
+}
+
+/**
+ * Toggles all missing keywords in the Keyword Checklist:
+ * clears all when all missing keywords are already selected, otherwise selects all.
+ */
+export function toggleAllMissingKeywords(
+  missingKeywords: readonly string[],
+  selectedKeywords: readonly string[]
+): string[] {
+  if (missingKeywords.length === 0) return [];
+  return areAllMissingKeywordsSelected(missingKeywords, selectedKeywords)
+    ? []
+    : [...missingKeywords];
+}
+
+/**
  * Parses markdown into sections and bullet points.
  */
 export function extractBulletsFromMarkdown(
