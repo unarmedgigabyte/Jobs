@@ -21,6 +21,10 @@ import {
   handleListCareerInterviewSessions,
   handleUpdateCareerInterviewSession,
 } from "../src/lib/career-interview-handler";
+import {
+  resolveFastNonReasoningModel,
+  streamProviderCompletion,
+} from "../src/lib/llm/generate-handler";
 
 function makeJsonRequest(url: string, method: string, body?: unknown): Request {
   return new Request(url, {
@@ -602,6 +606,385 @@ test("Slice 3: Turn execution uses server-side encrypted BYOK Key, tracks token 
       { supabase: aliceClient, fetchImpl: mockFetch }
     );
     assert.equal(turnOnCompletedRes.status, 409);
+  } finally {
+    if (prevMasterKey === undefined) {
+      delete process.env.ENCRYPTION_MASTER_KEY;
+    } else {
+      process.env.ENCRYPTION_MASTER_KEY = prevMasterKey;
+    }
+  }
+});
+
+function makeSseResponse(chunks: string[]): Response {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) {
+        controller.enqueue(encoder.encode(chunk));
+      }
+      controller.close();
+    },
+  });
+  return new Response(stream, {
+    status: 200,
+    headers: { "Content-Type": "text/event-stream" },
+  });
+}
+
+async function readSseEvents(
+  res: Response
+): Promise<Array<{ event: string; data: unknown }>> {
+  const text = await res.text();
+  const events: Array<{ event: string; data: unknown }> = [];
+  for (const block of text.split(/\r?\n\r?\n/)) {
+    const trimmed = block.trim();
+    if (!trimmed) continue;
+    let eventName = "message";
+    const dataLines: string[] = [];
+    for (const line of trimmed.split(/\r?\n/)) {
+      if (line.startsWith("event:")) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith("data:")) {
+        dataLines.push(line.slice(5).trim());
+      }
+    }
+    const rawData = dataLines.join("\n");
+    let parsed: unknown = rawData;
+    try {
+      parsed = JSON.parse(rawData);
+    } catch {
+      // keep raw string
+    }
+    events.push({ event: eventName, data: parsed });
+  }
+  return events;
+}
+
+test("Ticket #90: streamProviderCompletion streams tokens across all 5 AI Connection providers and resolves fast non-reasoning models", async () => {
+  assert.equal(resolveFastNonReasoningModel("openai", "o3-mini"), "gpt-4o-mini");
+  assert.equal(resolveFastNonReasoningModel("openai", "gpt-4o"), "gpt-4o");
+  assert.equal(
+    resolveFastNonReasoningModel("anthropic", "claude-3-7-sonnet-thinking"),
+    "claude-3-5-haiku-20241022"
+  );
+  assert.equal(
+    resolveFastNonReasoningModel("gemini", "gemini-2.5-pro"),
+    "gemini-2.5-flash"
+  );
+  assert.equal(
+    resolveFastNonReasoningModel("openrouter", "deepseek/deepseek-r1:free"),
+    "openrouter/free"
+  );
+  assert.equal(
+    resolveFastNonReasoningModel("custom_openai", "local-llama-3"),
+    "local-llama-3"
+  );
+
+  // OpenAI / OpenRouter / Custom OpenAI SSE format
+  for (const provider of ["openai", "openrouter", "custom_openai"] as const) {
+    const tokens: string[] = [];
+    const res = await streamProviderCompletion({
+      provider,
+      apiKey: "sk-test",
+      model: "test-model",
+      baseUrl: provider === "custom_openai" ? "http://localhost:20128/v1" : undefined,
+      messages: [{ role: "user", content: "Hi" }],
+      temperature: 0.3,
+      maxTokens: 512,
+      fastNonReasoning: true,
+      fetchImpl: async () =>
+        makeSseResponse([
+          'data: {"choices":[{"delta":{"content":"Hello "}}]}\n\n',
+          'data: {"choices":[{"delta":{"content":"world"}}]}\n\n',
+          'data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}\n\n',
+          "data: [DONE]\n\n",
+        ]),
+      signal: AbortSignal.timeout(5000),
+      onToken: (delta) => tokens.push(delta),
+    });
+    assert.equal(res.ok, true, `${provider} stream should succeed`);
+    assert.equal(res.payload?.content, "Hello world");
+    assert.deepEqual(tokens, ["Hello ", "world"]);
+    assert.equal(res.payload?.usage?.totalTokens, 12);
+  }
+
+  // Anthropic SSE format
+  {
+    const tokens: string[] = [];
+    const res = await streamProviderCompletion({
+      provider: "anthropic",
+      apiKey: "sk-ant-test",
+      model: "claude-3-5-haiku-20241022",
+      messages: [{ role: "user", content: "Hi" }],
+      temperature: 0.3,
+      maxTokens: 512,
+      fastNonReasoning: true,
+      fetchImpl: async () =>
+        makeSseResponse([
+          'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":15}}}\n\n',
+          'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Anthropic "}}\n\n',
+          'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"stream"}}\n\n',
+          'event: message_delta\ndata: {"type":"message_delta","usage":{"output_tokens":4}}\n\n',
+          'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+        ]),
+      signal: AbortSignal.timeout(5000),
+      onToken: (delta) => tokens.push(delta),
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.payload?.content, "Anthropic stream");
+    assert.deepEqual(tokens, ["Anthropic ", "stream"]);
+    assert.equal(res.payload?.usage?.totalTokens, 19);
+  }
+
+  // Gemini SSE format + thinkingBudget: 0 for fast non-reasoning routing
+  {
+    const tokens: string[] = [];
+    let capturedBody: Record<string, unknown> = {};
+    let capturedUrl = "";
+    const res = await streamProviderCompletion({
+      provider: "gemini",
+      apiKey: "AIza-test",
+      model: "gemini-2.5-flash",
+      messages: [{ role: "user", content: "Hi" }],
+      temperature: 0.3,
+      maxTokens: 512,
+      fastNonReasoning: true,
+      fetchImpl: async (url, init) => {
+        capturedUrl = String(url);
+        capturedBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        return makeSseResponse([
+          'data: {"candidates":[{"content":{"parts":[{"text":"Gemini "}]}}]}\n\n',
+          'data: {"candidates":[{"content":{"parts":[{"text":"fast"}]}}],"usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":2,"totalTokenCount":10}}\n\n',
+        ]);
+      },
+      signal: AbortSignal.timeout(5000),
+      onToken: (delta) => tokens.push(delta),
+    });
+    assert.equal(res.ok, true);
+    assert.match(capturedUrl, /streamGenerateContent\?alt=sse/);
+    assert.equal(
+      ((capturedBody.generationConfig as Record<string, unknown>)?.thinkingConfig as Record<string, unknown>)?.thinkingBudget,
+      0
+    );
+    assert.equal(res.payload?.content, "Gemini fast");
+    assert.deepEqual(tokens, ["Gemini ", "fast"]);
+    assert.equal(res.payload?.usage?.totalTokens, 10);
+  }
+});
+
+test("Ticket #90: SSE turn streaming emits status/token/done, uses batched memory insert, and injects autofill_learned context", async () => {
+  const prevMasterKey = process.env.ENCRYPTION_MASTER_KEY;
+  process.env.ENCRYPTION_MASTER_KEY = randomBytes(32).toString("base64");
+
+  try {
+    const store = createInMemorySupabaseStore();
+    const alice = seedAuthUser(store, {
+      email: "alice-burble@flowfru.test",
+      createPublicUser: true,
+    });
+    const aliceClient = store.asUser(alice.id);
+
+    await saveByokCredentials(
+      {
+        provider: "openai",
+        model: "o3-mini",
+        apiKey: "sk-openai-test-1234",
+      },
+      { supabase: aliceClient }
+    );
+
+    // Seed an autofill_learned Career Memory from a previous ATS application
+    await aliceClient.from("career_memories").insert({
+      user_id: alice.id,
+      kind: "reusable_answer",
+      question_prompt: "Describe a production outage you resolved.",
+      answer: "I mitigated a Kafka consumer lag spike during Black Friday.",
+      linked_company: "Kueski",
+      linked_role: "Senior Data Engineer",
+      provenance: "autofill_learned",
+      status: "verified",
+      skills: ["Kafka"],
+      verified_metrics: [],
+    });
+
+    const createRes = await handleCreateCareerInterviewSession(
+      makeJsonRequest("http://localhost/api/career-interview/sessions", "POST", {
+        mode: "standalone",
+        focusKind: "experience_story",
+      }),
+      { supabase: aliceClient }
+    );
+    assert.equal(createRes.status, 201);
+    const created = await createRes.json();
+    const sessionId = created.session.id as string;
+    assert.ok(
+      created.session.messages[0].options.length >= 2,
+      "Opening message should include clickable options"
+    );
+    assert.ok(
+      created.session.messages[0].recommendedAnswer,
+      "Opening message should include recommendedAnswer"
+    );
+
+    // Track batched insert calls on career_memories
+    let memoryInsertCallCount = 0;
+    const originalFrom = aliceClient.from.bind(aliceClient);
+    const instrumentedClient = {
+      ...aliceClient,
+      auth: aliceClient.auth,
+      from(table: string) {
+        const builder = originalFrom(table as never) as unknown as Record<string, unknown>;
+        if (table === "career_memories") {
+          return new Proxy(builder, {
+            get(target, prop, receiver) {
+              if (prop === "insert") {
+                return (values: unknown) => {
+                  memoryInsertCallCount += 1;
+                  assert.equal(
+                    Array.isArray(values),
+                    true,
+                    "Extracted memories must be persisted via a single batched insert array"
+                  );
+                  return (target.insert as (v: unknown) => unknown).call(
+                    target,
+                    values
+                  );
+                };
+              }
+              const val = Reflect.get(target, prop, receiver);
+              return typeof val === "function" ? val.bind(target) : val;
+            },
+          });
+        }
+        return builder;
+      },
+    };
+
+    let capturedSystemPrompt = "";
+    let capturedModel = "";
+    const jsonPayload = JSON.stringify({
+      phase: "technical_decisions",
+      assistantMessage:
+        "Got it on the Kafka lag spike. What consumer partitioning change did you make?",
+      recommendedAnswer:
+        "I increased partition count from 12 to 48 and tuned max.poll.interval.ms to prevent rebalances.",
+      options: [
+        "Increased Kafka partitions from 12 to 48",
+        "Added backpressure & dead-letter queue",
+        "Moved heavy enrichment out of consumers",
+      ],
+      extractedMemories: [
+        {
+          kind: "experience_story",
+          title: "Black Friday Kafka Lag Mitigation",
+          linkedCompany: "Kueski",
+          linkedRole: "Senior Data Engineer",
+          context: "Kafka consumer lag spiked during Black Friday traffic.",
+          actionsAndDecisions: "Rebalanced consumer groups and isolated slow sinks.",
+          verifiedMetrics: [{ value: "99.9%", label: "SLA met" }],
+          skills: ["Kafka"],
+        },
+        {
+          kind: "reusable_answer",
+          questionPrompt: "Describe a production outage you resolved.",
+          answer: "During Black Friday, I mitigated a Kafka lag spike to keep SLA at 99.9%.",
+          skills: ["Kafka"],
+        },
+      ],
+      sessionCompleteSuggested: false,
+    });
+
+    // Split jsonPayload into two SSE chunks to verify incremental token streaming
+    const splitAt = jsonPayload.indexOf("What consumer");
+    const chunk1 = JSON.stringify({
+      choices: [{ delta: { content: jsonPayload.slice(0, splitAt) } }],
+    });
+    const chunk2 = JSON.stringify({
+      choices: [{ delta: { content: jsonPayload.slice(splitAt) } }],
+      usage: { prompt_tokens: 100, completion_tokens: 80, total_tokens: 180 },
+    });
+
+    const sseRes = await handleCareerInterviewTurn(
+      new Request(
+        `http://localhost/api/career-interview/sessions/${sessionId}/turn?stream=1`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "text/event-stream",
+          },
+          body: JSON.stringify({
+            message: "I mitigated a Kafka consumer lag spike during Black Friday.",
+          }),
+        }
+      ),
+      sessionId,
+      {
+        supabase: instrumentedClient as never,
+        fetchImpl: async (_url, init) => {
+          const parsed = JSON.parse(String(init?.body ?? "{}"));
+          capturedModel = String(parsed.model ?? "");
+          capturedSystemPrompt = String(parsed.messages?.[0]?.content ?? "");
+          return makeSseResponse([
+            `data: ${chunk1}\n\n`,
+            `data: ${chunk2}\n\n`,
+            "data: [DONE]\n\n",
+          ]);
+        },
+      }
+    );
+
+    assert.equal(sseRes.status, 200);
+    assert.match(
+      sseRes.headers.get("Content-Type") ?? "",
+      /text\/event-stream/
+    );
+
+    const events = await readSseEvents(sseRes);
+    const statusEvents = events.filter((e) => e.event === "status");
+    const tokenEvents = events.filter((e) => e.event === "token");
+    const doneEvents = events.filter((e) => e.event === "done");
+
+    assert.ok(statusEvents.length >= 1, "Must emit status event");
+    assert.ok(tokenEvents.length >= 2, "Must stream incremental token events");
+    const streamedText = tokenEvents
+      .map((e) => (e.data as { text?: string }).text ?? "")
+      .join("");
+    assert.equal(
+      streamedText,
+      "Got it on the Kafka lag spike. What consumer partitioning change did you make?"
+    );
+
+    assert.equal(doneEvents.length, 1, "Must emit final done event");
+    const donePayload = doneEvents[0].data as {
+      assistantMessage: {
+        recommendedAnswer?: string;
+        options?: string[];
+      };
+      newlyExtractedMemories: unknown[];
+      turnUsage: { model: string };
+    };
+    assert.equal(
+      donePayload.assistantMessage.recommendedAnswer,
+      "I increased partition count from 12 to 48 and tuned max.poll.interval.ms to prevent rebalances."
+    );
+    assert.equal(donePayload.assistantMessage.options?.length, 3);
+    assert.equal(donePayload.newlyExtractedMemories.length, 2);
+    assert.equal(
+      memoryInsertCallCount,
+      1,
+      "All extracted Draft Career Memories must be persisted in a single batched insert"
+    );
+    assert.equal(
+      capturedModel,
+      "gpt-4o-mini",
+      "Reasoning default model o3-mini should route to fast non-reasoning gpt-4o-mini"
+    );
+    assert.match(
+      capturedSystemPrompt,
+      /I mitigated a Kafka consumer lag spike during Black Friday/,
+      "autofill_learned memory must be injected into Burble's system prompt"
+    );
   } finally {
     if (prevMasterKey === undefined) {
       delete process.env.ENCRYPTION_MASTER_KEY;

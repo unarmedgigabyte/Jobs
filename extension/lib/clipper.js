@@ -185,6 +185,7 @@ export function extractJobPostingFromPage(docOverride, urlOverride) {
     if (host.includes("myworkdayjobs.com")) return "workday";
     if (host.includes("ashbyhq.com")) return "ashby";
     if (host.includes("workable.com")) return "workable";
+    if (host.includes("smartrecruiters.com")) return "smartrecruiters";
     return "web";
   }
 
@@ -202,7 +203,10 @@ export function extractJobPostingFromPage(docOverride, urlOverride) {
       lower === "lever" ||
       lower === "workday" ||
       lower === "ashby" ||
-      lower === "workable"
+      lower === "workable" ||
+      lower === "smartrecruiters" ||
+      lower === "careers" ||
+      lower === "jobs"
     );
   }
 
@@ -227,9 +231,89 @@ export function extractJobPostingFromPage(docOverride, urlOverride) {
     }
   }
 
+  function collectOrganizationName(node) {
+    if (!node || typeof node !== "object") return "";
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        const found = collectOrganizationName(item);
+        if (found) return found;
+      }
+      return "";
+    }
+    const typeVal = node["@type"];
+    const isOrg =
+      typeVal === "Organization" ||
+      (Array.isArray(typeVal) && typeVal.includes("Organization")) ||
+      (typeof typeVal === "string" && typeVal.endsWith("/Organization"));
+    if (isOrg && typeof node.name === "string" && node.name.trim()) {
+      return cleanText(node.name);
+    }
+    if (node["@graph"]) {
+      const fromGraph = collectOrganizationName(node["@graph"]);
+      if (fromGraph) return fromGraph;
+    }
+    return "";
+  }
+
+  function formatCompanySlug(slug) {
+    if (typeof slug !== "string") return "";
+    const cleaned = slug.trim();
+    if (!cleaned || isGenericBoardName(cleaned)) return "";
+    return cleaned
+      .split(/[-_]+/)
+      .filter(Boolean)
+      .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+      .join(" ");
+  }
+
+  function deriveCompanyFromUrl(rawUrl) {
+    if (typeof rawUrl !== "string" || !rawUrl) return "";
+    let parsed;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      return "";
+    }
+    const host = parsed.hostname.toLowerCase();
+    const segments = parsed.pathname.split("/").filter(Boolean);
+
+    if (
+      host === "boards.greenhouse.io" ||
+      host === "job-boards.greenhouse.io" ||
+      host === "jobs.lever.co" ||
+      host === "jobs.ashbyhq.com" ||
+      host === "apply.workable.com" ||
+      host === "jobs.smartrecruiters.com"
+    ) {
+      if (segments[0] && segments[0] !== "embed") {
+        return formatCompanySlug(segments[0]);
+      }
+    }
+
+    const wdMatch = host.match(/^([a-z0-9-]+?)(?:\.wd\d+)?\.myworkdayjobs\.com$/i);
+    if (wdMatch && wdMatch[1]) {
+      return formatCompanySlug(wdMatch[1]);
+    }
+
+    const workableSubMatch = host.match(/^([a-z0-9-]+)\.workable\.com$/i);
+    if (workableSubMatch && workableSubMatch[1] && workableSubMatch[1] !== "apply") {
+      return formatCompanySlug(workableSubMatch[1]);
+    }
+
+    const careerSubMatch = host.match(
+      /^(?:careers|jobs|apply|talent|join|hiring)\.([a-z0-9-]+)\.[a-z.]+$/i
+    );
+    if (careerSubMatch && careerSubMatch[1]) {
+      return formatCompanySlug(careerSubMatch[1]);
+    }
+
+    return "";
+  }
+
   const source = detectSource(pageUrl);
   let title = "";
   let company = "";
+  let orgJsonLdCompany = "";
   let location = "";
   let postedAt = "";
   let url = "";
@@ -249,6 +333,9 @@ export function extractJobPostingFromPage(docOverride, urlOverride) {
         try {
           const parsed = JSON.parse(raw);
           collectJobPostings(parsed, postings);
+          if (!orgJsonLdCompany) {
+            orgJsonLdCompany = collectOrganizationName(parsed);
+          }
         } catch {
           // Ignore malformed JSON-LD blocks
         }
@@ -596,36 +683,82 @@ export function extractJobPostingFromPage(docOverride, urlOverride) {
     }
   }
 
-  /* ── Layer 3: OpenGraph / <title> / <meta> fallback ────────────── */
+  /* ── Layer 3: OpenGraph / <title> / <meta> / Logo / URL fallback ─ */
   const ogTitle = getMeta("og:title") || getMeta("twitter:title");
-  const ogSiteName = getMeta("og:site_name");
+  const ogSiteName = getMeta("og:site_name") || getMeta("application-name");
   const ogUrl = getMeta("og:url");
   const canonicalUrl = firstAttr(['link[rel="canonical"]'], "href");
   const ogDescription = getMeta("og:description") || getMeta("description");
   const rawDocTitle = doc && typeof doc.title === "string" ? doc.title.trim() : "";
 
   const rawTitleCandidate = ogTitle || rawDocTitle;
-  if (!title && rawTitleCandidate) {
-    // Strip trailing board suffixes like "| LinkedIn", "| Careers", "- Indeed"
+  if (rawTitleCandidate && (!title || !company)) {
+    // Strip trailing board/careers suffixes like "| LinkedIn", "| Stripe Careers", "- Indeed"
     const stripped = rawTitleCandidate
-      .replace(/\s*[|\-–—]\s*(LinkedIn|Indeed|Glassdoor|OCCMundial|Computrabajo|Careers|Jobs).*$/i, "")
+      .replace(
+        /\s*[|\-–—]\s*(?:[^|\-–—]*\b(?:LinkedIn|Indeed|Glassdoor|OCCMundial|Computrabajo|Careers|Jobs)\b[^|\-–—]*)$/i,
+        ""
+      )
       .trim();
 
     const atMatch = stripped.match(/^(.+?)\s+(?:at|@|en)\s+(.+)$/i);
     if (atMatch) {
-      title = atMatch[1].trim();
+      if (!title) title = atMatch[1].replace(/^Job Application for\s+/i, "").trim();
       if (!company && !isGenericBoardName(atMatch[2])) {
         company = atMatch[2].trim();
       }
     } else {
-      title = stripped;
+      const dashParts = stripped.split(/\s+[|\-–—]\s+/);
+      if (dashParts.length >= 2) {
+        if (!title) title = dashParts[0].trim();
+        const candidateCompany = dashParts[dashParts.length - 1].trim();
+        if (!company && candidateCompany && !isGenericBoardName(candidateCompany)) {
+          company = candidateCompany;
+        }
+      } else if (!title) {
+        title = stripped;
+      }
     }
     if (!method) method = "opengraph";
+  }
+
+  if (!company && orgJsonLdCompany && !isGenericBoardName(orgJsonLdCompany)) {
+    company = orgJsonLdCompany;
+    if (!method) method = "json-ld";
   }
 
   if (!company && ogSiteName && !isGenericBoardName(ogSiteName)) {
     company = ogSiteName.trim();
     if (!method) method = "opengraph";
+  }
+
+  if (!company && doc) {
+    const logoAlt = firstAttr(
+      [
+        'header img[alt]',
+        'a[href="/"] img[alt]',
+        'img[class*="logo"][alt]',
+        'img[alt*="logo" i]',
+      ],
+      "alt"
+    );
+    if (logoAlt) {
+      const cleanedLogo = logoAlt
+        .replace(/\s+(?:company\s+)?logo$/i, "")
+        .replace(/\s+careers?$/i, "")
+        .trim();
+      if (cleanedLogo && !isGenericBoardName(cleanedLogo)) {
+        company = cleanedLogo;
+        if (!method) method = "site-dom";
+      }
+    }
+  }
+
+  if (!company) {
+    const derived = deriveCompanyFromUrl(canonicalUrl || ogUrl || pageUrl);
+    if (derived) {
+      company = derived;
+    }
   }
 
   if (!description && ogDescription) {
@@ -698,4 +831,55 @@ export function buildClipJobPayload(extracted = {}, overrides = {}) {
   }
 
   return { ok: true, payload: merged };
+}
+
+export function mergeExtractedJobFrames(frameResults = [], fallbackUrl = "") {
+  const valid = (Array.isArray(frameResults) ? frameResults : [])
+    .map((entry) => ({
+      frameId: typeof entry?.frameId === "number" ? entry.frameId : 0,
+      result: entry?.result || null,
+    }))
+    .filter((entry) => entry.result && typeof entry.result === "object");
+
+  if (valid.length === 0) return null;
+
+  const topFrame = valid.find((e) => e.frameId === 0)?.result || valid[0].result;
+
+  const scoreResult = (res) => {
+    let score = 0;
+    if (res.title) score += 20;
+    if (res.company) score += 20;
+    if (res.description) score += Math.min(40, Math.floor(res.description.length / 50));
+    if (res.location) score += 5;
+    if (res.source && res.source !== "web") score += 10;
+    return score;
+  };
+
+  const sorted = [...valid].sort((a, b) => scoreResult(b.result) - scoreResult(a.result));
+  const best = sorted[0].result;
+
+  const merged = {
+    title: topFrame.title || best.title || "",
+    company: best.company || topFrame.company || "",
+    location: best.location || topFrame.location || "",
+    postedAt: best.postedAt || topFrame.postedAt || "",
+    url: topFrame.url || fallbackUrl || best.url || "",
+    description: best.description || topFrame.description || "",
+    descriptionHtml: best.descriptionHtml || topFrame.descriptionHtml || "",
+    source: best.source && best.source !== "web" ? best.source : topFrame.source || "web",
+    method: best.method || topFrame.method || "heuristic",
+    remote: Boolean(best.remote || topFrame.remote),
+  };
+
+  for (const item of sorted) {
+    if (!merged.title && item.result.title) merged.title = item.result.title;
+    if (!merged.company && item.result.company) merged.company = item.result.company;
+    if (!merged.location && item.result.location) merged.location = item.result.location;
+    if (!merged.description && item.result.description) {
+      merged.description = item.result.description;
+      if (item.result.descriptionHtml) merged.descriptionHtml = item.result.descriptionHtml;
+    }
+  }
+
+  return merged;
 }

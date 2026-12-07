@@ -165,6 +165,7 @@ export async function saveByokConfig(
     provider: LLMProvider;
     model: string;
     apiKey?: string;
+    baseUrl?: string;
   },
   fetchImpl: typeof fetch = fetch
 ): Promise<ByokStatusResponse> {
@@ -203,6 +204,7 @@ export async function testByokConnection(
     provider: LLMProvider;
     model?: string;
     apiKey?: string;
+    baseUrl?: string;
   },
   fetchImpl: typeof fetch = fetch
 ): Promise<TestByokConnectionResult> {
@@ -214,6 +216,7 @@ export async function testByokConnection(
         provider: input.provider,
         ...(input.model ? { model: input.model } : {}),
         ...(input.apiKey?.trim() ? { apiKey: input.apiKey.trim() } : {}),
+        ...(input.baseUrl?.trim() ? { baseUrl: input.baseUrl.trim() } : {}),
       }),
     });
 
@@ -264,32 +267,35 @@ export async function testByokConnection(
 
 export async function fetchByokModels(
   provider: LLMProvider,
-  options: { refresh?: boolean; apiKey?: string } = {},
+  options: { refresh?: boolean; apiKey?: string; baseUrl?: string } = {},
   fetchImpl: typeof fetch = fetch
 ): Promise<ByokModelsResponse> {
   const candidateKey = options.apiKey?.trim();
+  const candidateBaseUrl = options.baseUrl?.trim();
   try {
-    const res = candidateKey
-      ? await fetchImpl("/api/byok/models", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          cache: "no-store",
-          body: JSON.stringify({
-            provider,
-            apiKey: candidateKey,
-            refresh: Boolean(options.refresh),
-          }),
-        })
-      : await (() => {
-          const params = new URLSearchParams({ provider });
-          if (options.refresh) {
-            params.set("refresh", "1");
-          }
-          return fetchImpl(`/api/byok/models?${params.toString()}`, {
-            method: "GET",
+    const res =
+      candidateKey || candidateBaseUrl
+        ? await fetchImpl("/api/byok/models", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
             cache: "no-store",
-          });
-        })();
+            body: JSON.stringify({
+              provider,
+              ...(candidateKey ? { apiKey: candidateKey } : {}),
+              ...(candidateBaseUrl ? { baseUrl: candidateBaseUrl } : {}),
+              refresh: Boolean(options.refresh),
+            }),
+          })
+        : await (() => {
+            const params = new URLSearchParams({ provider });
+            if (options.refresh) {
+              params.set("refresh", "1");
+            }
+            return fetchImpl(`/api/byok/models?${params.toString()}`, {
+              method: "GET",
+              cache: "no-store",
+            });
+          })();
     if (!res.ok) {
       return {
         provider,
@@ -367,7 +373,12 @@ export function useByokStatus(options: UseByokStatusOptions = {}) {
   }, [enabled]);
 
   const save = useCallback(
-    async (input: { provider: LLMProvider; model: string; apiKey?: string }) => {
+    async (input: {
+      provider: LLMProvider;
+      model: string;
+      apiKey?: string;
+      baseUrl?: string;
+    }) => {
       return saveByokConfig(input);
     },
     []
@@ -378,7 +389,12 @@ export function useByokStatus(options: UseByokStatusOptions = {}) {
   }, []);
 
   const testConnection = useCallback(
-    async (input: { provider: LLMProvider; model?: string; apiKey?: string }) => {
+    async (input: {
+      provider: LLMProvider;
+      model?: string;
+      apiKey?: string;
+      baseUrl?: string;
+    }) => {
       return testByokConnection(input);
     },
     []

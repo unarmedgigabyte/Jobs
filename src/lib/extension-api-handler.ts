@@ -49,6 +49,7 @@ import {
   normalizeSyncedCareerSnapshot,
   resolveStructuredResumeContent,
 } from "@/lib/structured-resume";
+import { normalizeScreeningDefaults } from "@/lib/screening-defaults";
 
 const MAX_CLIP_REQUEST_BYTES = 1024 * 1024;
 const MAX_TITLE_LENGTH = 200;
@@ -82,6 +83,73 @@ function isHttpUrl(value: string): boolean {
   } catch {
     return false;
   }
+}
+
+function formatCompanySlug(slug: string): string {
+  const cleaned = slug.trim();
+  if (!cleaned) return "";
+  return cleaned
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
+}
+
+function deriveCompanyFromJobUrl(rawUrl: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return "";
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (!host || host === "localhost" || /^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
+    return "";
+  }
+
+  const segments = parsed.pathname.split("/").filter(Boolean);
+  if (
+    host === "boards.greenhouse.io" ||
+    host === "job-boards.greenhouse.io" ||
+    host === "jobs.lever.co" ||
+    host === "jobs.ashbyhq.com" ||
+    host === "apply.workable.com" ||
+    host === "jobs.smartrecruiters.com"
+  ) {
+    if (segments[0] && segments[0] !== "embed") {
+      return formatCompanySlug(segments[0]);
+    }
+    return "";
+  }
+
+  const wdMatch = host.match(/^([a-z0-9-]+?)(?:\.wd\d+)?\.myworkdayjobs\.com$/i);
+  if (wdMatch?.[1]) return formatCompanySlug(wdMatch[1]);
+
+  const workableSub = host.match(/^([a-z0-9-]+)\.workable\.com$/i);
+  if (workableSub?.[1] && workableSub[1] !== "apply") {
+    return formatCompanySlug(workableSub[1]);
+  }
+
+  const careerSub = host.match(
+    /^(?:careers|jobs|apply|talent|join|hiring)\.([a-z0-9-]+)\.[a-z.]+$/i
+  );
+  if (careerSub?.[1]) return formatCompanySlug(careerSub[1]);
+
+  if (
+    host.includes("linkedin.com") ||
+    host.includes("indeed.com") ||
+    host.includes("glassdoor.") ||
+    host.includes("occ.com.mx") ||
+    host.includes("computrabajo.")
+  ) {
+    return "";
+  }
+
+  const hostParts = host.replace(/^www\./, "").split(".").filter(Boolean);
+  if (hostParts.length >= 2) {
+    return formatCompanySlug(hostParts[0]);
+  }
+  return "";
 }
 
 function normalizeClipSource(rawSource: string): string {
@@ -144,7 +212,7 @@ export async function handleGetExtensionHealth(
 
   const { auth, supabase } = authResult;
 
-  const [userRes, activeResume] = await Promise.all([
+  const [userRes, activeResume, careerMemoryRes] = await Promise.all([
     supabase
       .from("users")
       .select("id, email, byok_credentials_encrypted")
@@ -157,6 +225,15 @@ export async function handleGetExtensionHealth(
       error: { message: string } | null;
     }>,
     loadActiveResumeRow(supabase, auth.userId),
+    supabase
+      .from("career_memories")
+      .select("id")
+      .eq("user_id", auth.userId)
+      .eq("status", "verified")
+      .limit(1) as Promise<{
+      data: Pick<TableRow<"career_memories">, "id">[] | null;
+      error: { message: string } | null;
+    }>,
   ]);
 
   if (userRes.error) {
@@ -169,6 +246,10 @@ export async function handleGetExtensionHealth(
 
   const maskedEmail = maskEmailAddress(userRes.data?.email);
   const hasByokKey = isEncryptedField(userRes.data?.byok_credentials_encrypted);
+  const hasVerifiedCareerMemory =
+    !careerMemoryRes.error &&
+    Array.isArray(careerMemoryRes.data) &&
+    careerMemoryRes.data.length > 0;
 
   return extensionJson(request, {
     connected: true,
@@ -184,6 +265,7 @@ export async function handleGetExtensionHealth(
     tokenLabel: auth.label,
     tokenPrefix: auth.tokenPrefix,
     hasByokKey,
+    hasVerifiedCareerMemory,
   });
 }
 
@@ -230,7 +312,6 @@ export async function handlePostExtensionClipJob(
   const sector = readOptionalString(body, "sector", 50);
 
   if (!title) return extensionJson(request, { error: "Title is required." }, 400);
-  if (!company) return extensionJson(request, { error: "Company is required." }, 400);
   if (!description) {
     return extensionJson(request, { error: "Description is required." }, 400);
   }
@@ -252,6 +333,11 @@ export async function handlePostExtensionClipJob(
       { error: "A valid http(s) job URL is required." },
       400
     );
+  }
+
+  const resolvedCompany = company || deriveCompanyFromJobUrl(url);
+  if (!resolvedCompany) {
+    return extensionJson(request, { error: "Company is required." }, 400);
   }
 
   const sourceUrl = canonicalizeSourceUrl(url);
@@ -297,7 +383,7 @@ export async function handlePostExtensionClipJob(
     {
       id: sourceUrl,
       title,
-      company,
+      company: resolvedCompany,
       location: location || null,
       url: sourceUrl,
       departments: [],
@@ -503,6 +589,9 @@ export async function handleGetExtensionProfile(
           : ["MX"],
       employmentTypes: profileRow?.employment_types ?? [],
       languageProficiencies,
+      screeningDefaults: normalizeScreeningDefaults(
+        profileRow?.screening_defaults_json
+      ),
       syncedResumeId: profileRow?.synced_resume_id ?? activeResume?.id ?? null,
       syncedCareer,
     },
@@ -977,7 +1066,7 @@ export async function handlePostExtensionDraftAnswer(
     );
   }
 
-  const { provider, model, apiKey } = resolvedByok;
+  const { provider, model, apiKey, baseUrl } = resolvedByok;
 
   // Load ONLY verified Career Memories and read-only Active Resume summary
   const [memoriesRes, activeResume] = await Promise.all([
@@ -1109,6 +1198,7 @@ export async function handlePostExtensionDraftAnswer(
       provider,
       apiKey,
       model,
+      baseUrl,
       messages: [{ role: "user", content: userSections.join("\n\n") }],
       systemPrompt,
       temperature: 0.3,

@@ -22,6 +22,8 @@ import { TailoringSessionDrawer } from "@/components/cv";
 
 export interface DashboardWorkspaceProps {
   jobs: JobPosting[];
+  totalPublicJobs?: number;
+  hasMorePublicJobs?: boolean;
   fullName: string | null;
   initialProfiles: CloudResumeProfile[];
   initialActiveProfileId: string | null;
@@ -39,6 +41,8 @@ export interface DashboardWorkspaceProps {
 
 export function DashboardWorkspace({
   jobs,
+  totalPublicJobs,
+  hasMorePublicJobs = false,
   fullName,
   initialProfiles,
   initialActiveProfileId,
@@ -171,6 +175,8 @@ export function DashboardWorkspace({
       >
         <JobBoard
           jobs={feedJobs}
+          totalPublicJobs={totalPublicJobs}
+          hasMorePublicJobs={hasMorePublicJobs}
           profiles={profiles}
           activeProfile={activeProfile}
           careerMemories={liveCareerMemories}

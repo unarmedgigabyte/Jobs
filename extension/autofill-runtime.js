@@ -146,7 +146,11 @@
         }
 
         case "FLOWFRU_AUTOFILL_FILL_STANDARD": {
-          const result = session.fillStandardFields(payload.profileData || {}, {
+          const fillFn =
+            typeof session.fillStandardFieldsAsync === "function"
+              ? session.fillStandardFieldsAsync
+              : session.fillStandardFields;
+          const result = await fillFn(payload.profileData || {}, {
             onlyEmpty: payload.onlyEmpty !== false,
             respectUserEdits: true,
           });
@@ -160,7 +164,11 @@
         case "FLOWFRU_AUTOFILL_FILL_EEO": {
           // Use EEO payload in-flight only and drop local reference immediately
           let eeoInFlight = payload.eeo || null;
-          const result = session.fillEeoFields(eeoInFlight, {
+          const fillEeoFn =
+            typeof session.fillEeoFieldsAsync === "function"
+              ? session.fillEeoFieldsAsync
+              : session.fillEeoFields;
+          const result = await fillEeoFn(eeoInFlight, {
             eeoOptIn: payload.eeoOptIn === true,
           });
           eeoInFlight = null;

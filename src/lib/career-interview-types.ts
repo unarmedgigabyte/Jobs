@@ -57,6 +57,8 @@ export interface CareerInterviewMessage {
   role: "assistant" | "user";
   content: string;
   phase?: CareerInterviewPhase;
+  recommendedAnswer?: string | null;
+  options?: string[];
   emittedMemoryIds?: string[];
   createdAt: string;
 }
@@ -70,6 +72,14 @@ export interface CareerInterviewTokenUsage {
   lastModel?: string | null;
 }
 
+export interface AutofillLearnedPromptEntry {
+  title?: string | null;
+  questionPrompt?: string | null;
+  answer?: string | null;
+  linkedCompany?: string | null;
+  linkedRole?: string | null;
+}
+
 export interface CareerInterviewSessionContext {
   mode: CareerInterviewMode;
   focusKind: CareerInterviewFocusKind;
@@ -79,6 +89,7 @@ export interface CareerInterviewSessionContext {
   jobCompany?: string | null;
   missingKeywords?: string[];
   unquantifiedBullets?: string[];
+  autofillLearnedCount?: number;
   currentPhase: CareerInterviewPhase;
 }
 
@@ -105,6 +116,8 @@ export interface CareerInterviewSessionDetail {
 export interface ParsedCareerInterviewTurn {
   phase: CareerInterviewPhase;
   assistantMessage: string;
+  recommendedAnswer: string | null;
+  options: string[];
   extractedMemories: NormalizedCareerMemoryPayload[];
   sessionCompleteSuggested: boolean;
 }
@@ -188,12 +201,65 @@ export interface BuildOpeningInterviewParams {
   jobCompany?: string | null;
   missingKeywords?: string[];
   unquantifiedBullets?: string[];
+  autofillLearnedMemories?: AutofillLearnedPromptEntry[];
+}
+
+function buildFallbackOptionsAndRecommended(
+  phase: CareerInterviewPhase,
+  contextHint?: string | null
+): { recommendedAnswer: string; options: string[] } {
+  const hint = contextHint?.trim();
+  switch (phase) {
+    case "scope":
+      return {
+        recommendedAnswer: hint
+          ? `On ${hint}, I owned the end-to-end architecture and delivery for our core team, solving a major reliability and scale bottleneck.`
+          : "I directly owned the core architecture and delivery, unblocking a critical bottleneck across our production systems.",
+        options: [
+          "I led the end-to-end architecture and rollout",
+          "I owned the backend pipeline and data model",
+          "I unblocked a critical production bottleneck",
+          "I partnered cross-functionally to ship v1",
+        ],
+      };
+    case "technical_decisions":
+      return {
+        recommendedAnswer:
+          "We evaluated two main approaches and chose the simpler incremental design so we could ship safely without sacrificing p99 latency.",
+        options: [
+          "Chose incremental rollout over full rewrite",
+          "Optimized for latency and cost predictability",
+          "Added strict validation and fallback paths",
+          "Simplified the schema to unblock downstream teams",
+        ],
+      };
+    case "measurable_outcomes":
+      return {
+        recommendedAnswer:
+          "After launch, we cut runtime by ~40% and eliminated recurring manual incidents across our weekly production runs.",
+        options: [
+          "Cut latency or runtime by 30–50%",
+          "Reduced infra spend or manual hours",
+          "Improved reliability / eliminated incidents",
+          "Increased adoption or throughput across teams",
+        ],
+      };
+    case "wrap_up":
+      return {
+        recommendedAnswer:
+          "Those metrics and decisions are accurate—let's finalize this Draft Career Memory card or probe one more project.",
+        options: [
+          "That captures it—finalize this memory card",
+          "Add one more metric or timeframe detail",
+          "Probe another project from this role",
+        ],
+      };
+  }
 }
 
 /**
- * Builds the deterministic Phase 1 (Scope) opening message containing exactly
- * one focused question grounded in either the chosen standalone topic or the
- * target Job Posting's missing skills and unquantified bullets.
+ * Builds the deterministic Phase 1 (Scope) opening message led by Burble
+ * containing exactly one focused question, 1 recommended answer, and 2-4 options.
  */
 export function buildOpeningInterviewMessage(
   params: BuildOpeningInterviewParams
@@ -204,8 +270,13 @@ export function buildOpeningInterviewMessage(
   const linkedParts = [params.linkedRole?.trim(), params.linkedCompany?.trim()]
     .filter(Boolean)
     .join(" at ");
+  const firstAutofill = params.autofillLearnedMemories?.find(
+    (entry) => Boolean(entry.answer?.trim())
+  );
 
   let content: string;
+  let recommendedAnswer: string;
+  let options: string[];
 
   if (params.mode === "job_contextual") {
     const jobLabel =
@@ -222,25 +293,59 @@ export function buildOpeningInterviewMessage(
 
     if (missing.length > 0) {
       content = `Let's uncover concrete evidence for ${jobLabel} around ${missing.join(", ")}. Which specific project or initiative best shows your hands-on ownership of ${missing[0]}, and what was the exact problem you were responsible for solving?`;
+      recommendedAnswer = `At ${params.linkedCompany || "my last team"}, I used ${missing[0]} to rebuild our core workflow, cutting manual effort and stabilizing production delivery.`;
+      options = [
+        `Built a production system with ${missing[0]}`,
+        `Migrated legacy workflows onto ${missing[0]}`,
+        `Used ${missing[0]} alongside a related tool`,
+        "I have adjacent experience to translate here",
+      ];
     } else if (firstUnquantified) {
       const clipped =
         firstUnquantified.length > 110
           ? `${firstUnquantified.slice(0, 107).trimEnd()}...`
           : firstUnquantified;
       content = `Let's deepen your story for ${jobLabel} starting with "${clipped}". What was the core problem, system scale, and your direct ownership on that project?`;
+      const fallback = buildFallbackOptionsAndRecommended("scope", jobLabel);
+      recommendedAnswer = fallback.recommendedAnswer;
+      options = fallback.options;
     } else {
       content = `Let's gather high-signal proof points for ${jobLabel}. Which project or role from your background is the strongest match, and what exact problem were you accountable for solving?`;
+      const fallback = buildFallbackOptionsAndRecommended("scope", jobLabel);
+      recommendedAnswer = fallback.recommendedAnswer;
+      options = fallback.options;
     }
+  } else if (firstAutofill && !target) {
+    const snippet = firstAutofill.answer!.trim().slice(0, 120);
+    const qLabel = firstAutofill.questionPrompt?.trim() || "your recent job application";
+    content = `I noticed from your recent application answer ("${qLabel}": "${snippet}${firstAutofill.answer!.trim().length > 120 ? "..." : ""}"). What concrete scale, technical trade-off, or measurable outcome was behind that work?`;
+    recommendedAnswer = `In that project, I owned the core implementation end-to-end and achieved measurable improvements in speed and reliability.`;
+    options = [
+      "Share the exact scale and system constraints",
+      "Walk through the key technical trade-off",
+      "Add the concrete metrics and timeframe",
+      "Focus on a different role or project instead",
+    ];
   } else if (focusKind === "reusable_answer") {
     const promptTopic = target || COMMON_INTERVIEW_PROMPTS[0];
     const cleanTopic = promptTopic.replace(/\?+$/, "").trim();
     content = `Let's craft a sharp Reusable Answer for "${cleanTopic}". Which specific project or moment do you want to anchor this answer on, and what was your direct role in it?`;
+    recommendedAnswer = `I want to anchor this on a high-impact project where I owned the technical direction from ambiguous requirements through production launch.`;
+    options = [
+      "Anchor on a major architecture or migration",
+      "Anchor on a high-stakes incident or latency fix",
+      "Anchor on a cross-functional product launch",
+      "Let's pick from my Active Resume roles",
+    ];
   } else {
     const scopeLabel =
       target && linkedParts && !target.toLowerCase().includes(linkedParts.toLowerCase())
         ? `${target} (${linkedParts})`
         : target || linkedParts || "your chosen project or role";
     content = `Let's start with Scope for ${scopeLabel}. What specific problem or bottleneck were you brought in to solve, and what part of the system or team did you directly own?`;
+    const fallback = buildFallbackOptionsAndRecommended("scope", scopeLabel);
+    recommendedAnswer = fallback.recommendedAnswer;
+    options = fallback.options;
   }
 
   return {
@@ -248,6 +353,8 @@ export function buildOpeningInterviewMessage(
     role: "assistant",
     content: enforceSingleFocusedQuestion(content),
     phase: "scope",
+    recommendedAnswer,
+    options,
     createdAt: now,
   };
 }
@@ -297,6 +404,7 @@ export interface BuildCareerInterviewSystemPromptParams {
   unquantifiedBullets?: string[];
   activeResumeSummary?: string | null;
   existingMemoryTitles?: string[];
+  autofillLearnedMemories?: AutofillLearnedPromptEntry[];
 }
 
 export function buildCareerInterviewSystemPrompt(
@@ -304,16 +412,17 @@ export function buildCareerInterviewSystemPrompt(
 ): string {
   const focusKind = params.focusKind ?? "experience_story";
   const lines: string[] = [
-    "You are FlowFRU's Career Interview Agent.",
-    "Your job is to interview a candidate in tightly structured turns to capture concrete, truthful Career Memory cards (Experience Stories and Reusable Answers).",
+    "You are Burble, FlowFRU's Career Interview interviewer.",
+    "Your job is to grill the candidate relentlessly yet constructively in tightly structured turns to capture concrete, truthful Career Memory cards (Experience Stories and Reusable Answers).",
     "",
     "STRICT INTERVIEW RULES:",
     "1. Walk strictly through phases: Scope -> Technical Decisions -> Measurable Outcomes -> Wrap-up.",
-    `2. Current phase before this turn: ${params.currentPhase}. Advance logically as soon as the current phase has enough detail.`,
+    `2. Current phase before this turn: ${params.currentPhase}. Do not settle for vague summaries—probe deeper until scope, decisions, trade-offs, and verified metrics are crystal clear, then advance.`,
     "3. Ask EXACTLY ONE focused question per turn (1-2 crisp sentences). Never stack multiple questions or ramble.",
-    "4. NEVER invent, estimate, or exaggerate numbers, percentages, timeframes, employers, or skills. Only capture facts and metrics the candidate explicitly stated.",
-    "5. Whenever the candidate has shared enough concrete detail for a useful Experience Story or Reusable Answer, emit it in `extractedMemories` immediately so it appears in the live Draft Career Memory panel without blocking the conversation.",
-    "6. Every emitted memory is saved by the server as status='draft' and provenance='career_interview' for candidate verification.",
+    "4. Always provide 1 realistic, concise `recommendedAnswer` (first-person, grounded in candidate context) and 2-4 clickable multiple-choice `options` (short, distinct choices the candidate can click to answer or steer the next probe).",
+    "5. NEVER invent, estimate, or exaggerate numbers, percentages, timeframes, employers, or skills. Only capture facts and metrics the candidate explicitly stated.",
+    "6. Whenever the candidate has shared enough concrete detail for a useful Experience Story or Reusable Answer, emit it in `extractedMemories` immediately so it appears in the live Draft Career Memory panel without blocking the conversation.",
+    "7. Every emitted memory is saved by the server as status='draft' and provenance='career_interview' for candidate verification.",
     "",
     `INTERVIEW MODE: ${params.mode === "job_contextual" ? "Job-Contextual (Deepen with Career Interview)" : "Standalone Career Memory Interview"}`,
     `TARGET FOCUS KIND: ${focusKind}`,
@@ -350,6 +459,22 @@ export function buildCareerInterviewSystemPrompt(
       `ALREADY CAPTURED MEMORIES (do not duplicate verbatim): ${params.existingMemoryTitles.slice(0, 10).join(" | ")}`
     );
   }
+  if (params.autofillLearnedMemories && params.autofillLearnedMemories.length > 0) {
+    const formattedAutofill = params.autofillLearnedMemories
+      .slice(0, 6)
+      .map((entry) => {
+        const prompt = entry.questionPrompt?.trim() || entry.title?.trim() || "Application question";
+        const answer = entry.answer?.trim() || "";
+        const roleTag = [entry.linkedRole, entry.linkedCompany].filter(Boolean).join(" @ ");
+        return `- [${roleTag || "Application Answer"}] ${prompt}: "${answer.slice(0, 240)}"`;
+      })
+      .filter(Boolean);
+    if (formattedAutofill.length > 0) {
+      lines.push(
+        `AUTOFILL-LEARNED APPLICATION ANSWERS TO PROBE DEEPER (ask deeper follow-up questions about scope, trade-offs, and metrics behind what the candidate wrote on employer ATS forms):\n${formattedAutofill.join("\n")}`
+      );
+    }
+  }
 
   lines.push(
     "",
@@ -357,6 +482,8 @@ export function buildCareerInterviewSystemPrompt(
     "{",
     '  "phase": "scope" | "technical_decisions" | "measurable_outcomes" | "wrap_up",',
     '  "assistantMessage": "Brief 1-sentence acknowledgement followed by ONE focused follow-up question ending in ?",',
+    '  "recommendedAnswer": "1-2 crisp first-person sentences suggesting how the candidate could answer this question",',
+    '  "options": ["Option 1 (concise choice)", "Option 2", "Option 3"],',
     '  "extractedMemories": [',
     "    {",
     '      "kind": "experience_story",',
@@ -451,6 +578,84 @@ function sanitizeExtractedMemories(
   return valid;
 }
 
+function sanitizeOptionsList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const cleaned = item.trim();
+    if (!cleaned || cleaned.length > 160) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned);
+    if (out.length >= 4) break;
+  }
+  return out;
+}
+
+/**
+ * Incrementally extracts the decoded `assistantMessage` value from a partial
+ * JSON stream so the UI can stream Burble's conversational text token-by-token
+ * without exposing raw JSON syntax. Falls back to raw text if not JSON.
+ */
+export function extractStreamingAssistantMessageText(partialRaw: string): string {
+  const trimmedStart = partialRaw.trimStart();
+  if (!trimmedStart) return "";
+
+  const looksLikeJson =
+    trimmedStart.startsWith("{") ||
+    trimmedStart.startsWith("```json") ||
+    trimmedStart.startsWith("```");
+
+  if (!looksLikeJson) {
+    return partialRaw;
+  }
+
+  const keyMatch = /"assistantMessage"\s*:\s*"/i.exec(trimmedStart);
+  if (!keyMatch) {
+    return "";
+  }
+
+  let i = keyMatch.index + keyMatch[0].length;
+  let result = "";
+  while (i < trimmedStart.length) {
+    const ch = trimmedStart[i];
+    if (ch === "\\") {
+      if (i + 1 >= trimmedStart.length) break;
+      const next = trimmedStart[i + 1];
+      if (next === '"') result += '"';
+      else if (next === "\\") result += "\\";
+      else if (next === "n") result += "\n";
+      else if (next === "r") result += "\r";
+      else if (next === "t") result += "\t";
+      else if (next === "/") result += "/";
+      else if (next === "u" && i + 5 < trimmedStart.length) {
+        const hex = trimmedStart.slice(i + 2, i + 6);
+        const code = Number.parseInt(hex, 16);
+        if (!Number.isNaN(code)) {
+          result += String.fromCharCode(code);
+          i += 6;
+          continue;
+        }
+        result += next;
+      } else {
+        result += next;
+      }
+      i += 2;
+      continue;
+    }
+    if (ch === '"') {
+      break;
+    }
+    result += ch;
+    i += 1;
+  }
+
+  return result;
+}
+
 export function parseCareerInterviewTurnResponse(
   rawText: string,
   currentPhase: CareerInterviewPhase,
@@ -473,6 +678,20 @@ export function parseCareerInterviewTurnResponse(
         "Thanks for those details. What measurable outcome or metric best demonstrates the impact of that work?"
     );
 
+    const fallback = buildFallbackOptionsAndRecommended(phase);
+    const rawRecommended =
+      typeof parsed.recommendedAnswer === "string" && parsed.recommendedAnswer.trim()
+        ? parsed.recommendedAnswer.trim()
+        : typeof parsed.recommended_answer === "string" && parsed.recommended_answer.trim()
+          ? parsed.recommended_answer.trim()
+          : fallback.recommendedAnswer;
+
+    const parsedOptions = sanitizeOptionsList(parsed.options);
+    const options =
+      parsedOptions.length >= 2
+        ? parsedOptions
+        : fallback.options;
+
     const extractedMemories = sanitizeExtractedMemories(
       parsed.extractedMemories ?? parsed.extracted_memories,
       defaults?.linkedCompany,
@@ -482,18 +701,24 @@ export function parseCareerInterviewTurnResponse(
     return {
       phase,
       assistantMessage,
+      recommendedAnswer: rawRecommended,
+      options,
       extractedMemories,
       sessionCompleteSuggested: Boolean(parsed.sessionCompleteSuggested),
     };
   }
 
   const cleanedPlain = rawText.replace(/```[\s\S]*?```/g, "").trim();
+  const nextPhase = nextInterviewPhase(currentPhase);
+  const fallback = buildFallbackOptionsAndRecommended(nextPhase);
   return {
-    phase: nextInterviewPhase(currentPhase),
+    phase: nextPhase,
     assistantMessage: enforceSingleFocusedQuestion(
       cleanedPlain ||
         "Thanks for sharing that. What was the key technical decision or trade-off you had to make?"
     ),
+    recommendedAnswer: fallback.recommendedAnswer,
+    options: fallback.options,
     extractedMemories: [],
     sessionCompleteSuggested: false,
   };
@@ -509,11 +734,18 @@ function parseStoredMessages(raw: Json): CareerInterviewMessage[] {
       obj.role === "assistant" || obj.role === "user" ? obj.role : null;
     const content = typeof obj.content === "string" ? obj.content : "";
     if (!role || !content) continue;
+    const recommendedAnswer =
+      typeof obj.recommendedAnswer === "string" && obj.recommendedAnswer.trim()
+        ? obj.recommendedAnswer.trim()
+        : undefined;
+    const options = sanitizeOptionsList(obj.options);
     out.push({
       id: typeof obj.id === "string" && obj.id ? obj.id : makeInterviewMessageId(role === "assistant" ? "asst" : "usr"),
       role,
       content,
       phase: isCareerInterviewPhase(obj.phase) ? obj.phase : undefined,
+      ...(recommendedAnswer ? { recommendedAnswer } : {}),
+      ...(options.length > 0 ? { options } : {}),
       emittedMemoryIds: Array.isArray(obj.emittedMemoryIds)
         ? obj.emittedMemoryIds.filter((x): x is string => typeof x === "string")
         : undefined,
@@ -602,6 +834,7 @@ export function parseStoredTokenUsageAndContext(
           (s): s is string => typeof s === "string"
         )
       : [],
+    autofillLearnedCount: readSafeNumber(ctxRaw.autofillLearnedCount),
     currentPhase,
   };
 
@@ -628,6 +861,7 @@ export function serializeTokenUsageAndContext(
       jobCompany: sessionContext.jobCompany ?? null,
       missingKeywords: sessionContext.missingKeywords ?? [],
       unquantifiedBullets: sessionContext.unquantifiedBullets ?? [],
+      autofillLearnedCount: sessionContext.autofillLearnedCount ?? 0,
       currentPhase: sessionContext.currentPhase,
     },
   } as unknown as Json;

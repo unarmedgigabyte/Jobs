@@ -431,6 +431,7 @@ export function parseJobDescriptionBlocks(
 }
 
 export type StructuredJobSectionKey =
+  | "overview"
   | "responsibilities"
   | "requirements"
   | "niceToHave"
@@ -439,6 +440,7 @@ export type StructuredJobSectionKey =
 export interface StructuredJobSection {
   key: StructuredJobSectionKey;
   title:
+    | "Overview"
     | "Tasks / Responsibilities"
     | "Requirements"
     | "Nice to Have"
@@ -453,6 +455,7 @@ export interface StructuredJobDescriptionSummary {
 }
 
 const SECTION_TITLES: Record<StructuredJobSectionKey, StructuredJobSection["title"]> = {
+  overview: "Overview",
   responsibilities: "Tasks / Responsibilities",
   requirements: "Requirements",
   niceToHave: "Nice to Have",
@@ -460,11 +463,15 @@ const SECTION_TITLES: Record<StructuredJobSectionKey, StructuredJobSection["titl
 };
 
 const SECTION_ORDER: readonly StructuredJobSectionKey[] = [
+  "overview",
   "responsibilities",
   "requirements",
   "niceToHave",
   "compensation",
 ];
+
+const HEADING_OVERVIEW_RE =
+  /^(?:about\s+(?:the|this)\s+(?:role|position|job|opportunity)|(?:role|position|job)\s+(?:summary|overview|description)|(?:the\s+)?opportunity|overview|summary|introduction|about\s+the\s+team|team\s+overview|acerca\s+del\s+(?:rol|puesto)|sobre\s+el\s+(?:rol|puesto)|resumen(?:\s+del\s+(?:rol|puesto))?|descripci[oó]n(?:\s+del\s+(?:rol|puesto))?|introducci[oó]n|acerca\s+del\s+equipo|sobre\s+el\s+equipo)$/i;
 
 const HEADING_NICE_RE =
   /^(?:nice\s+to\s+have|preferred(?:\s+qualifications|\s+skills)?|bonus(?:\s+points)?|good\s+to\s+have|desirable|plus|deseables?|conocimientos\s+deseables|ser[ií]a\s+un\s+plus|valorable|opcionales?)$/i;
@@ -502,6 +509,7 @@ function classifyHeadingSection(
   const clean = heading.replace(/[:\-–—]+$/, "").trim();
   if (!clean) return null;
   if (HEADING_BOILERPLATE_RE.test(clean)) return "boilerplate";
+  if (HEADING_OVERVIEW_RE.test(clean)) return "overview";
   if (HEADING_NICE_RE.test(clean)) return "niceToHave";
   if (HEADING_COMPENSATION_RE.test(clean)) return "compensation";
   if (HEADING_REQUIREMENTS_RE.test(clean)) return "requirements";
@@ -548,12 +556,14 @@ export function extractStructuredJobSections(
   }
 
   const buckets: Record<StructuredJobSectionKey, string[]> = {
+    overview: [],
     responsibilities: [],
     requirements: [],
     niceToHave: [],
     compensation: [],
   };
   const seenPerBucket: Record<StructuredJobSectionKey, Set<string>> = {
+    overview: new Set(),
     responsibilities: new Set(),
     requirements: new Set(),
     niceToHave: new Set(),
@@ -562,6 +572,8 @@ export function extractStructuredJobSections(
 
   let activeSection: StructuredJobSectionKey | "boilerplate" | null = null;
   let boilerplateCount = 0;
+  let nonBoilerplateChars = 0;
+  let preservedChars = 0;
 
   const pushBullet = (key: StructuredJobSectionKey, text: string) => {
     const clean = text.replace(/\s+/g, " ").trim();
@@ -570,6 +582,7 @@ export function extractStructuredJobSections(
     if (seenPerBucket[key].has(dedupeKey)) return;
     seenPerBucket[key].add(dedupeKey);
     buckets[key].push(clean);
+    preservedChars += clean.length;
   };
 
   for (const block of blocks) {
@@ -587,11 +600,17 @@ export function extractStructuredJobSections(
         : splitParagraphIntoItems(block.text);
 
     for (const item of candidates) {
-      const target = classifySentenceSection(item, activeSection);
+      const cleanItem = item.replace(/\s+/g, " ").trim();
+      const target = classifySentenceSection(cleanItem, activeSection);
       if (target === "boilerplate") {
         boilerplateCount += 1;
-      } else if (target) {
-        pushBullet(target, item);
+      } else {
+        if (cleanItem.length >= 4) {
+          nonBoilerplateChars += cleanItem.length;
+        }
+        if (target) {
+          pushBullet(target, cleanItem);
+        }
       }
     }
   }
@@ -604,9 +623,14 @@ export function extractStructuredJobSections(
       bullets: buckets[key],
     }));
 
+  const totalItems = sections.reduce((sum, section) => sum + section.bullets.length, 0);
+  const coverageRatio =
+    nonBoilerplateChars > 0 ? preservedChars / nonBoilerplateChars : 0;
+
   return {
     sections,
     boilerplateCount,
-    hasStructuredBullets: sections.length > 0,
+    hasStructuredBullets:
+      sections.length > 0 && totalItems >= 3 && coverageRatio >= 0.6,
   };
 }

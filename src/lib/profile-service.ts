@@ -18,6 +18,11 @@ import {
   type LanguageProficiencyEntry,
   type SyncedCareerSnapshot,
 } from "@/lib/structured-resume";
+import {
+  normalizeScreeningDefaults,
+  serializeScreeningDefaults,
+  type ScreeningDefaults,
+} from "@/lib/screening-defaults";
 
 export class ProfileAuthError extends Error {
   constructor(message = "Authentication required to manage Candidate Profile.") {
@@ -53,6 +58,7 @@ export interface DecryptedCandidateProfile {
   hideRestrictedCitizenshipJobs: boolean;
   employmentTypes: string[];
   languageProficiencies: LanguageProficiencyEntry[];
+  screeningDefaults: ScreeningDefaults;
   syncedResumeId?: string | null;
   syncedCareer?: SyncedCareerSnapshot | null;
 }
@@ -238,6 +244,7 @@ export async function loadCandidateProfileAndEeo(
       hideRestrictedCitizenshipJobs: Boolean(profileRow?.hide_restricted_citizenship_jobs),
       employmentTypes: profileRow?.employment_types ?? [],
       languageProficiencies: normalizeLanguageProficiencies(profileRow?.languages_json),
+      screeningDefaults: normalizeScreeningDefaults(profileRow?.screening_defaults_json),
       syncedResumeId: profileRow?.synced_resume_id ?? null,
       syncedCareer: normalizeSyncedCareerSnapshot(profileRow?.synced_career_json),
     },
@@ -315,6 +322,26 @@ export async function updateCandidateProfile(
     }
   }
 
+  let screeningDefaultsPatch: { screening_defaults_json: Json } | Record<string, never> = {};
+  if (formData.has("screeningDefaults")) {
+    const rawScreening = String(formData.get("screeningDefaults") ?? "").trim();
+    if (rawScreening) {
+      let parsedScreening: unknown;
+      try {
+        parsedScreening = JSON.parse(rawScreening);
+      } catch {
+        throw new ProfilePersistenceError("Invalid Screening Defaults payload submitted.");
+      }
+      screeningDefaultsPatch = {
+        screening_defaults_json: serializeScreeningDefaults(parsedScreening),
+      };
+    } else {
+      screeningDefaultsPatch = {
+        screening_defaults_json: serializeScreeningDefaults(null),
+      };
+    }
+  }
+
   // Upsert Candidate Profile and isolated EEO Response in parallel;
   // only falls back to upserting public.users if Postgres reports a 23503 missing-user FK conflict.
   const {
@@ -343,6 +370,7 @@ export async function updateCandidateProfile(
           phone_encrypted: phoneEncrypted,
           address_encrypted: addressEncrypted,
           ...languagesJsonPatch,
+          ...screeningDefaultsPatch,
         },
         { onConflict: "user_id" }
       ),

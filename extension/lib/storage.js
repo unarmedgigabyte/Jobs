@@ -27,6 +27,7 @@ export const ALLOWED_LOCAL_KEYS = new Set([
   "maskedEmail",
   "activeResumeTitle",
   "hasByokKey",
+  "hasVerifiedCareerMemory",
   "consentAccepted",
   "consentAcceptedAt",
   "consentVersion",
@@ -217,6 +218,7 @@ export async function getConnectionConfig(chromeApi) {
     "maskedEmail",
     "activeResumeTitle",
     "hasByokKey",
+    "hasVerifiedCareerMemory",
   ]);
 
   return {
@@ -233,6 +235,7 @@ export async function getConnectionConfig(chromeApi) {
         ? stored.activeResumeTitle
         : null,
     hasByokKey: stored.hasByokKey === true,
+    hasVerifiedCareerMemory: stored.hasVerifiedCareerMemory === true,
   };
 }
 
@@ -278,6 +281,9 @@ export async function saveConnectionConfig(chromeApi, config) {
   }
   if ("hasByokKey" in config) {
     patch.hasByokKey = config.hasByokKey === true;
+  }
+  if ("hasVerifiedCareerMemory" in config) {
+    patch.hasVerifiedCareerMemory = config.hasVerifiedCareerMemory === true;
   }
 
   await setLocalStrict(chromeApi, patch);
@@ -390,5 +396,6 @@ export async function disconnectAndWipe(chromeApi) {
     "maskedEmail",
     "activeResumeTitle",
     "hasByokKey",
+    "hasVerifiedCareerMemory",
   ]);
 }

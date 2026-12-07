@@ -39,6 +39,7 @@ import {
 export interface JobBoardDetailProps {
   job: JobPosting;
   allJobs?: JobPosting[];
+  isLoadingDescription?: boolean;
   onBack: () => void;
   onSelectJob?: (jobId: string) => void;
   /**
@@ -71,6 +72,7 @@ function getHostnameLabel(rawUrl?: string): string | null {
 export function JobBoardDetail({
   job,
   allJobs = [],
+  isLoadingDescription = false,
   onBack,
   onSelectJob,
   onCustomizeResume,
@@ -254,7 +256,7 @@ export function JobBoardDetail({
         initial={{ opacity: 0, y: 6 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.16, ease: "easeOut" }}
-        className="flex h-full min-w-0 flex-col overflow-hidden rounded-2xl border border-line bg-white shadow-md shadow-ink/5"
+        className="flex max-h-full min-w-0 flex-col overflow-hidden rounded-2xl border border-line bg-white shadow-md shadow-ink/5"
       >
         {/* Top Utility Bar: Original Employer Link + Back/Close */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-surface-raised/45 px-5 py-3">
@@ -617,7 +619,20 @@ export function JobBoardDetail({
                   Role Overview
                 </h3>
 
-                {structuredSummary.hasStructuredBullets ? (
+                {isLoadingDescription ? (
+                  <div
+                    data-testid="job-description-loading"
+                    className="space-y-2.5 py-2"
+                    aria-busy="true"
+                  >
+                    <div className="h-3.5 w-3/4 animate-pulse rounded bg-surface-raised" />
+                    <div className="h-3.5 w-full animate-pulse rounded bg-surface-raised" />
+                    <div className="h-3.5 w-5/6 animate-pulse rounded bg-surface-raised" />
+                    <p className="pt-1 text-xs text-slate">
+                      Loading full Job Posting description...
+                    </p>
+                  </div>
+                ) : structuredSummary.hasStructuredBullets ? (
                   <div className="space-y-4">
                     {structuredSummary.sections.map((section) => (
                       <div

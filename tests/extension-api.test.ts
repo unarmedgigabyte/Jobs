@@ -440,6 +440,16 @@ test("Slice 3: GET /api/extension/profile returns autofill fields including 4-di
         experience: Array<{ company: string }>;
         education: Array<{ school: string }>;
       } | null;
+      screeningDefaults: {
+        age18Plus: boolean;
+        meetsBasicQualifications: boolean;
+        acceptPrivacyNotice: boolean;
+        workedHereBefore: boolean;
+        relativesAtCompany: boolean;
+        governmentOfficial: boolean;
+        previousEmployerRestriction: boolean;
+        activeInfonavitFonacotLoan: boolean;
+      };
     };
     activeResume: { id: string; name: string } | null;
   };
@@ -469,6 +479,16 @@ test("Slice 3: GET /api/extension/profile returns autofill fields including 4-di
   );
   assert.equal(profileBody.profile.syncedCareer?.experience[0]?.company, "Kavak");
   assert.equal(profileBody.profile.syncedCareer?.education[0]?.school, "ITESM");
+  assert.deepEqual(profileBody.profile.screeningDefaults, {
+    age18Plus: true,
+    meetsBasicQualifications: true,
+    acceptPrivacyNotice: true,
+    workedHereBefore: false,
+    relativesAtCompany: false,
+    governmentOfficial: false,
+    previousEmployerRestriction: false,
+    activeInfonavitFonacotLoan: false,
+  });
   assert.equal(profileBody.activeResume?.name, "Analytics Lead CV");
 
   // Isolated GET /api/extension/eeo returns decrypted EEO with strict no-store headers
@@ -494,6 +514,61 @@ test("Slice 3: GET /api/extension/profile returns autofill fields including 4-di
     raceEthnicity: "Hispanic or Latino",
     veteranStatus: "I am not a veteran",
     disabilityStatus: "No, I do not have a disability",
+  });
+});
+
+test("GET /api/extension/profile returns normalized screeningDefaults with fallback for legacy profiles and customized overrides", async () => {
+  const store = createInMemorySupabaseStore();
+  const user = seedAuthUser(store, {
+    email: "legacy.screening@example.com",
+    createPublicUser: true,
+  });
+  store.tables.profiles.push({
+    id: "prof-legacy-ext",
+    user_id: user.id,
+    full_name: "Legacy Candidate",
+    headline: null,
+    linkedin: null,
+    city: null,
+    region: null,
+    country: null,
+    primary_citizenship: "MX",
+    secondary_citizenship: null,
+    apply_scope: "specific",
+    apply_countries: ["MX"],
+    hide_restricted_citizenship_jobs: false,
+    employment_types: [],
+    phone_encrypted: null,
+    address_encrypted: null,
+    synced_resume_id: null,
+    synced_career_json: null,
+    languages_json: [],
+    screening_defaults_json: {
+      workedHereBefore: true,
+      activeInfonavitFonacotLoan: true,
+    },
+    created_at: "2026-01-01T00:00:00.000Z",
+    updated_at: "2026-01-01T00:00:00.000Z",
+  });
+
+  const { token } = await issueTokenForUser(store, user.id);
+  const res = await handleGetExtensionProfile(
+    makeExtRequest("http://localhost:3000/api/extension/profile", { token }),
+    { supabase: store.asServiceRole() as never }
+  );
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as {
+    profile: { screeningDefaults: Record<string, boolean> };
+  };
+  assert.deepEqual(body.profile.screeningDefaults, {
+    age18Plus: true,
+    meetsBasicQualifications: true,
+    acceptPrivacyNotice: true,
+    workedHereBefore: true,
+    relativesAtCompany: false,
+    governmentOfficial: false,
+    previousEmployerRestriction: false,
+    activeInfonavitFonacotLoan: true,
   });
 });
 
@@ -868,4 +943,101 @@ test("Slice 5: POST /api/extension/learn-answer persists candidate-finalized ans
   assert.equal(store.tables.career_memories[0].user_id, alice.id);
   assert.equal(store.tables.career_memories[0].provenance, "autofill_learned");
   assert.equal(store.tables.career_memories[0].status, "verified");
+});
+
+test("Ticket #85: GET /api/extension/health reports hasVerifiedCareerMemory accurately", async () => {
+  const store = createInMemorySupabaseStore();
+  const alice = seedAuthUser(store, {
+    email: "alice.memory@example.com",
+    createPublicUser: true,
+  });
+  const { token } = await issueTokenForUser(store, alice.id, "Side Panel");
+  const serviceRole = store.asServiceRole();
+
+  const resBefore = await handleGetExtensionHealth(
+    makeExtRequest("http://localhost:3000/api/extension/health", { token }),
+    { supabase: serviceRole as never }
+  );
+  assert.equal(resBefore.status, 200);
+  const bodyBefore = (await resBefore.json()) as { hasVerifiedCareerMemory: boolean };
+  assert.equal(bodyBefore.hasVerifiedCareerMemory, false);
+
+  const { error: memErr } = await store.asUser(alice.id).from("career_memories").insert({
+    user_id: alice.id,
+    kind: "reusable_answer",
+    provenance: "career_interview",
+    status: "verified",
+    question_prompt: "Tell me about a project",
+    answer: "Built a lakehouse reducing query latency by 45%.",
+    verified_metrics: [],
+    skills: ["SQL"],
+  });
+  assert.equal(memErr, null);
+
+  const resAfter = await handleGetExtensionHealth(
+    makeExtRequest("http://localhost:3000/api/extension/health", { token }),
+    { supabase: serviceRole as never }
+  );
+  assert.equal(resAfter.status, 200);
+  const bodyAfter = (await resAfter.json()) as { hasVerifiedCareerMemory: boolean };
+  assert.equal(bodyAfter.hasVerifiedCareerMemory, true);
+});
+
+test("Ticket #85: POST /api/extension/clip-job derives company from ATS/careers URL fallback when omitted", async () => {
+  const store = createInMemorySupabaseStore();
+  const alice = seedAuthUser(store, {
+    email: "alice.clip@example.com",
+    createPublicUser: true,
+  });
+  const { token } = await issueTokenForUser(store, alice.id, "Side Panel");
+  const serviceRole = store.asServiceRole();
+
+  const ghRes = await handlePostExtensionClipJob(
+    makeExtRequest("http://localhost:3000/api/extension/clip-job", {
+      method: "POST",
+      token,
+      body: {
+        title: "Senior Data Engineer",
+        company: "",
+        url: "https://boards.greenhouse.io/nubank/jobs/999",
+        description: "Build scalable data pipelines across Latin America.",
+      },
+    }),
+    { supabase: serviceRole as never }
+  );
+  assert.equal(ghRes.status, 201);
+  const ghJson = (await ghRes.json()) as { job: { company: string } };
+  assert.equal(ghJson.job.company, "Nubank");
+
+  const wdRes = await handlePostExtensionClipJob(
+    makeExtRequest("http://localhost:3000/api/extension/clip-job", {
+      method: "POST",
+      token,
+      body: {
+        title: "Analytics Engineer",
+        company: "",
+        url: "https://acme-corp.wd5.myworkdayjobs.com/en-US/Careers/job/Analytics-Engineer",
+        description: "Own dbt models and warehouse governance.",
+      },
+    }),
+    { supabase: serviceRole as never }
+  );
+  assert.equal(wdRes.status, 201);
+  const wdJson = (await wdRes.json()) as { job: { company: string } };
+  assert.equal(wdJson.job.company, "Acme Corp");
+
+  const badRes = await handlePostExtensionClipJob(
+    makeExtRequest("http://localhost:3000/api/extension/clip-job", {
+      method: "POST",
+      token,
+      body: {
+        title: "Data Engineer",
+        company: "",
+        url: "http://127.0.0.1:8080/jobs/1",
+        description: "Local test.",
+      },
+    }),
+    { supabase: serviceRole as never }
+  );
+  assert.equal(badRes.status, 400);
 });

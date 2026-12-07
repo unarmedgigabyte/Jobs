@@ -37,35 +37,41 @@
   const COUNTRIES = [
     ["mexico", "mx", "mex", "méxico", "estados unidos mexicanos", "república mexicana", "+52"],
     ["united states", "us", "usa", "u.s.", "u.s.a.", "united states of america", "america", "estados unidos", "eeuu", "ee.uu.", "+1"],
-    ["canada", "ca", "can", "canadá"],
-    ["spain", "es", "esp", "españa"],
-    ["colombia", "co", "col"],
-    ["argentina", "ar", "arg"],
-    ["chile", "cl", "chl"],
-    ["peru", "pe", "per", "perú"],
-    ["brazil", "br", "bra", "brasil"],
-    ["uruguay", "uy", "ury"],
-    ["costa rica", "cr", "cri"],
-    ["panama", "pa", "pan", "panamá"],
-    ["ecuador", "ec", "ecu"],
-    ["united kingdom", "uk", "gb", "gbr", "great britain", "britain", "england", "reino unido"],
-    ["germany", "de", "deu", "deutschland", "alemania"],
-    ["france", "fr", "fra", "francia"],
-    ["italy", "it", "ita", "italia"],
-    ["netherlands", "nl", "nld", "holland", "the netherlands", "países bajos"],
-    ["portugal", "pt", "prt"],
-    ["ireland", "ie", "irl", "irlanda"],
-    ["switzerland", "ch", "che", "suiza"],
-    ["sweden", "se", "swe", "suecia"],
-    ["poland", "pl", "pol", "polska"],
-    ["australia", "au", "aus"],
-    ["new zealand", "nz", "nzl"],
-    ["india", "in", "ind"],
-    ["singapore", "sg", "sgp"],
-    ["japan", "jp", "jpn"],
-    ["south korea", "kr", "kor", "korea"],
-    ["israel", "il", "isr"],
-    ["philippines", "ph", "phl"],
+    ["canada", "ca", "can", "canadá", "+1"],
+    ["spain", "es", "esp", "españa", "+34"],
+    ["colombia", "co", "col", "+57"],
+    ["argentina", "ar", "arg", "+54"],
+    ["chile", "cl", "chl", "+56"],
+    ["peru", "pe", "per", "perú", "+51"],
+    ["brazil", "br", "bra", "brasil", "+55"],
+    ["uruguay", "uy", "ury", "+598"],
+    ["costa rica", "cr", "cri", "+506"],
+    ["panama", "pa", "pan", "panamá", "+507"],
+    ["ecuador", "ec", "ecu", "+593"],
+    ["united kingdom", "uk", "gb", "gbr", "great britain", "britain", "england", "reino unido", "+44"],
+    ["germany", "de", "deu", "deutschland", "alemania", "+49"],
+    ["france", "fr", "fra", "francia", "+33"],
+    ["italy", "it", "ita", "italia", "+39"],
+    ["netherlands", "nl", "nld", "holland", "the netherlands", "países bajos", "+31"],
+    ["portugal", "pt", "prt", "+351"],
+    ["ireland", "ie", "irl", "irlanda", "+353"],
+    ["switzerland", "ch", "che", "suiza", "+41"],
+    ["sweden", "se", "swe", "suecia", "+46"],
+    ["poland", "pl", "pol", "polska", "+48"],
+    ["australia", "au", "aus", "+61"],
+    ["new zealand", "nz", "nzl", "+64"],
+    ["india", "in", "ind", "+91"],
+    ["singapore", "sg", "sgp", "+65"],
+    ["japan", "jp", "jpn", "+81"],
+    ["south korea", "kr", "kor", "korea", "+82"],
+    ["israel", "il", "isr", "+972"],
+    ["philippines", "ph", "phl", "+63"],
+  ];
+
+  const PHONE_DEVICE_TYPES = [
+    ["mobile", "cell", "cellular", "cell phone", "mobile phone", "movil", "móvil", "celular", "personal"],
+    ["home", "landline", "casa", "fijo"],
+    ["work", "office", "business", "trabajo", "oficina"],
   ];
 
   const MX_STATES = [
@@ -571,6 +577,7 @@
     { pattern: /\b(veteran\w*|veterano)\b/i, tables: [VETERAN_STATUS] },
     { pattern: /\b(work\s*auth\w*|authorized?\s*to\s*work|legally\s*auth\w*|employment\s*eligib\w*|permiso\s*de\s*trabajo)\b/i, tables: [CITIZENSHIP_WORK_AUTH, BOOLEAN_YES_NO] },
     { pattern: /\b(sponsorship|visa\s*sponsor\w*|patrocinio)\b/i, tables: [SPONSORSHIP, BOOLEAN_YES_NO] },
+    { pattern: /\b(phone\s*device\s*type|device\s*type|phone\s*type|tipo\s*de\s*tel[eé]fono)\b/i, tables: [PHONE_DEVICE_TYPES] },
     { pattern: /\b(yes.?no|true.?false|agree|confirm)\b/i, tables: [BOOLEAN_YES_NO] },
   ];
 
@@ -597,7 +604,41 @@
     return String(value).replace(/\D/g, "");
   }
 
-  function extractCountryDialCode(phone) {
+  const COUNTRY_TO_DIAL_CODE = {
+    mexico: "+52",
+    "united states": "+1",
+    canada: "+1",
+    spain: "+34",
+    colombia: "+57",
+    argentina: "+54",
+    chile: "+56",
+    peru: "+51",
+    brazil: "+55",
+    uruguay: "+598",
+    "costa rica": "+506",
+    panama: "+507",
+    ecuador: "+593",
+    "united kingdom": "+44",
+    germany: "+49",
+    france: "+33",
+    italy: "+39",
+    netherlands: "+31",
+    portugal: "+351",
+    ireland: "+353",
+    switzerland: "+41",
+    sweden: "+46",
+    poland: "+48",
+    australia: "+61",
+    "new zealand": "+64",
+    india: "+91",
+    singapore: "+65",
+    japan: "+81",
+    "south korea": "+82",
+    israel: "+972",
+    philippines: "+63",
+  };
+
+  function extractCountryDialCode(phone, fallbackCountryOrCitizenship = "") {
     const raw = String(phone ?? "").trim();
     const plusMatch = raw.match(/^\+(\d{1,3})/);
     if (plusMatch) {
@@ -609,6 +650,13 @@
     const digits = normalizePhone(raw);
     if (digits.length === 12 && digits.startsWith("52")) return "+52";
     if (digits.length === 11 && digits.startsWith("1")) return "+1";
+
+    if (fallbackCountryOrCitizenship) {
+      const canon = canonicalCountryCode(fallbackCountryOrCitizenship);
+      if (canon && COUNTRY_TO_DIAL_CODE[canon]) {
+        return COUNTRY_TO_DIAL_CODE[canon];
+      }
+    }
     return "";
   }
 
@@ -728,7 +776,7 @@
     return "";
   }
 
-  function resolveCitizenshipAnswer(profile, fieldHints = {}, options = []) {
+  function resolveCitizenshipAnswer(profile, fieldHints = {}, options = [], context = {}) {
     if (!profile) return "";
     const hintText = cleanKey(
       [fieldHints.label, fieldHints.name, fieldHints.id, fieldHints.placeholder]
@@ -742,12 +790,13 @@
       .filter(Boolean);
 
     const primaryCanon = citizenships[0] || canonicalCountryCode(profile.country || "");
+    const postingCanon = canonicalCountryCode(context.postingCountry || "");
     const mentionedCountry = extractMentionedCountry(hintText);
 
-    // 1. Sponsorship question: requires sponsorship if NOT a citizen of the mentioned country
+    // 1. Sponsorship question: requires sponsorship if NOT a citizen of the posting's country
     if (/\b(sponsor|sponsorship|visa\s*sponsor|patrocinio)\b/i.test(hintText)) {
-      const targetCountry = mentionedCountry || "united states";
-      const isCitizen = citizenships.includes(targetCountry);
+      const targetCountry = mentionedCountry || postingCanon || primaryCanon;
+      const isCitizen = Boolean(targetCountry && citizenships.includes(targetCountry));
       const rawAnswer = isCitizen ? "No" : "Yes";
       if (Array.isArray(options) && options.length > 0) {
         const idx = normalizedMatch(options, rawAnswer, [SPONSORSHIP, BOOLEAN_YES_NO]);
@@ -758,7 +807,7 @@
 
     // 2. Work authorization question
     if (/\b(work\s*auth|authorized?\s*to\s*work|legally\s*auth|eligib.*work|permiso\s*de\s*trabajo)\b/i.test(hintText)) {
-      const targetCountry = mentionedCountry || primaryCanon;
+      const targetCountry = mentionedCountry || postingCanon || primaryCanon;
       const isAuthorized = Boolean(targetCountry && citizenships.includes(targetCountry));
       const rawAnswer = isAuthorized ? "Yes" : "No";
       if (Array.isArray(options) && options.length > 0) {
@@ -811,6 +860,7 @@
     extractCountryDialCode,
     formatPhoneLike,
     splitFullName,
+    extractMentionedCountry,
     resolveLanguageLevel,
     resolveCitizenshipAnswer,
   };

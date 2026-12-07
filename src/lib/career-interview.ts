@@ -20,8 +20,8 @@ import {
 } from "@/lib/llm/byok-service";
 import {
   LLM_REQUEST_TIMEOUT_MS,
-  invokeProviderCompletion,
   isTimeoutError,
+  streamProviderCompletion,
 } from "@/lib/llm/generate-handler";
 import {
   mapCareerMemoryRow,
@@ -35,12 +35,14 @@ import {
   buildCareerInterviewSystemPrompt,
   buildOpeningInterviewMessage,
   detectUnquantifiedBullets,
+  extractStreamingAssistantMessageText,
   isCareerInterviewFocusKind,
   isCareerInterviewSessionStatus,
   makeInterviewMessageId,
   mapCareerInterviewSessionRow,
   parseCareerInterviewTurnResponse,
   serializeTokenUsageAndContext,
+  type AutofillLearnedPromptEntry,
   type CareerInterviewFocusKind,
   type CareerInterviewMessage,
   type CareerInterviewMode,
@@ -175,11 +177,7 @@ export interface CareerInterviewSupabaseClient {
     select(columns?: string): TableQueryBuilder<TableRow<"career_memories">>;
     insert(
       values: TableInsert<"career_memories"> | TableInsert<"career_memories">[]
-    ): {
-      select(columns?: string): {
-        single(): PromiseLike<SupabaseResultLike<TableRow<"career_memories">>>;
-      };
-    };
+    ): TableQueryBuilder<TableRow<"career_memories">>;
   };
   from(table: "resume_profiles"): {
     select(columns?: string): TableQueryBuilder<TableRow<"resume_profiles">>;
@@ -593,10 +591,19 @@ export async function createCareerInterviewSession(
     }
   }
 
-  // Enrich job-contextual sessions with unquantified bullets from Active Resume if none supplied
-  if (mode === "job_contextual" && unquantifiedBullets.length === 0) {
-    const activeResume = await loadActiveResumeStructured(supabase, user.id);
-    unquantifiedBullets = detectUnquantifiedBullets(activeResume.structured, 5);
+  // Enrich job-contextual sessions with unquantified bullets from Active Resume if none supplied,
+  // and always load autofill_learned Career Memories so Burble probes deeper into application answers.
+  const [activeResumeForJob, autofillLearnedMemories] = await Promise.all([
+    mode === "job_contextual" && unquantifiedBullets.length === 0
+      ? loadActiveResumeStructured(supabase, user.id)
+      : Promise.resolve(null),
+    loadAutofillLearnedMemories(supabase, user.id),
+  ]);
+  if (activeResumeForJob) {
+    unquantifiedBullets = detectUnquantifiedBullets(
+      activeResumeForJob.structured,
+      5
+    );
   }
 
   if (!targetRoleOrProject) {
@@ -622,6 +629,7 @@ export async function createCareerInterviewSession(
     jobCompany,
     missingKeywords,
     unquantifiedBullets,
+    autofillLearnedMemories,
   });
 
   const initialTokenUsage: CareerInterviewTokenUsage = {
@@ -642,6 +650,7 @@ export async function createCareerInterviewSession(
     jobCompany,
     missingKeywords,
     unquantifiedBullets,
+    autofillLearnedCount: autofillLearnedMemories.length,
     currentPhase: "scope",
   };
 
@@ -786,10 +795,41 @@ export async function deleteCareerInterviewSession(
   return { deletedId: trimmedId };
 }
 
+async function loadAutofillLearnedMemories(
+  supabase: CareerInterviewSupabaseClient,
+  userId: string
+): Promise<AutofillLearnedPromptEntry[]> {
+  try {
+    const { data, error } = await supabase
+      .from("career_memories")
+      .select("title, question_prompt, answer, linked_company, linked_role")
+      .eq("user_id", userId)
+      .eq("provenance", "autofill_learned")
+      .order("updated_at", { ascending: false })
+      .limit(8);
+
+    if (error || !data) return [];
+    return data
+      .map((row) => ({
+        title: row.title,
+        questionPrompt: row.question_prompt,
+        answer: row.answer,
+        linkedCompany: row.linked_company,
+        linkedRole: row.linked_role,
+      }))
+      .filter((entry) => Boolean(entry.answer?.trim() || entry.title?.trim()));
+  } catch {
+    return [];
+  }
+}
+
 export async function executeCareerInterviewTurn(
   id: string,
   input: ExecuteCareerInterviewTurnInput,
-  deps: CareerInterviewDeps = {}
+  deps: CareerInterviewDeps = {},
+  streamCallbacks?: {
+    onToken?: (delta: string) => void;
+  }
 ): Promise<ExecuteCareerInterviewTurnResult> {
   const trimmedId = id.trim();
   if (!trimmedId) {
@@ -845,18 +885,20 @@ export async function executeCareerInterviewTurn(
     input.model
   );
 
-  const { provider, model, apiKey } = resolvedByok;
+  const { provider, model, apiKey, baseUrl } = resolvedByok;
 
-  // Load grounding context (Active Resume + existing Career Memory titles)
-  const [activeResume, existingMemoriesRes] = await Promise.all([
-    loadActiveResumeStructured(supabase, user.id),
-    supabase
-      .from("career_memories")
-      .select("title, question_prompt")
-      .eq("user_id", user.id)
-      .order("updated_at", { ascending: false })
-      .limit(15),
-  ]);
+  // Load grounding context (Active Resume + existing Career Memory titles + autofill_learned entries)
+  const [activeResume, existingMemoriesRes, autofillLearnedMemories] =
+    await Promise.all([
+      loadActiveResumeStructured(supabase, user.id),
+      supabase
+        .from("career_memories")
+        .select("title, question_prompt")
+        .eq("user_id", user.id)
+        .order("updated_at", { ascending: false })
+        .limit(15),
+      loadAutofillLearnedMemories(supabase, user.id),
+    ]);
 
   const existingMemoryTitles = (existingMemoriesRes.data ?? [])
     .map((m) => m.title || m.question_prompt || "")
@@ -875,6 +917,7 @@ export async function executeCareerInterviewTurn(
     unquantifiedBullets: session.sessionContext.unquantifiedBullets,
     activeResumeSummary: summarizeActiveResumeForPrompt(activeResume.structured),
     existingMemoryTitles,
+    autofillLearnedMemories,
   });
 
   const userMessage: CareerInterviewMessage = {
@@ -896,19 +939,35 @@ export async function executeCareerInterviewTurn(
   const fetchImpl = deps.fetchImpl ?? fetch;
   const timeoutMs = deps.timeoutMs ?? LLM_REQUEST_TIMEOUT_MS;
 
+  let rawBuffer = "";
+  let emittedText = "";
+
   let providerResult;
   try {
     const signal = AbortSignal.timeout(timeoutMs);
-    providerResult = await invokeProviderCompletion({
+    providerResult = await streamProviderCompletion({
       provider,
       apiKey,
       model,
+      baseUrl,
       messages: transcriptForLlm,
       systemPrompt,
       temperature: 0.3,
       maxTokens: 2048,
+      fastNonReasoning: !input.model,
       fetchImpl,
       signal,
+      onToken: streamCallbacks?.onToken
+        ? (delta) => {
+            rawBuffer += delta;
+            const extracted = extractStreamingAssistantMessageText(rawBuffer);
+            if (extracted.length > emittedText.length) {
+              const nextChunk = extracted.slice(emittedText.length);
+              emittedText = extracted;
+              streamCallbacks.onToken?.(nextChunk);
+            }
+          }
+        : undefined,
     });
   } catch (error) {
     if (isTimeoutError(error)) {
@@ -939,38 +998,39 @@ export async function executeCareerInterviewTurn(
     }
   );
 
-  // Persist any extracted memories strictly as status="draft" and provenance="career_interview"
-  const newlyExtractedMemories: CareerMemoryRecord[] = [];
-  for (const extracted of parsedTurn.extractedMemories) {
-    const insertMemoryPayload: TableInsert<"career_memories"> = {
-      user_id: user.id,
-      kind: extracted.kind,
-      title: extracted.title,
-      linked_company: extracted.linkedCompany,
-      linked_role: extracted.linkedRole,
-      context: extracted.context,
-      actions_and_decisions: extracted.actionsAndDecisions,
-      question_prompt: extracted.questionPrompt,
-      answer: extracted.answer,
-      verified_metrics: extracted.verifiedMetrics as unknown as Json,
-      skills: extracted.skills,
-      provenance: "career_interview",
-      status: "draft",
-    };
+  // Persist any extracted memories in a single batched DB insert, strictly as
+  // status="draft" and provenance="career_interview" (ADR-0006)
+  let newlyExtractedMemories: CareerMemoryRecord[] = [];
+  if (parsedTurn.extractedMemories.length > 0) {
+    const insertPayloads: TableInsert<"career_memories">[] =
+      parsedTurn.extractedMemories.map((extracted) => ({
+        user_id: user.id,
+        kind: extracted.kind,
+        title: extracted.title,
+        linked_company: extracted.linkedCompany,
+        linked_role: extracted.linkedRole,
+        context: extracted.context,
+        actions_and_decisions: extracted.actionsAndDecisions,
+        question_prompt: extracted.questionPrompt,
+        answer: extracted.answer,
+        verified_metrics: extracted.verifiedMetrics as unknown as Json,
+        skills: extracted.skills,
+        provenance: "career_interview",
+        status: "draft",
+      }));
 
-    const { data: createdMemRow, error: memError } = await supabase
+    const { data: createdMemRows, error: memError } = await supabase
       .from("career_memories")
-      .insert(insertMemoryPayload)
-      .select("*")
-      .single();
+      .insert(insertPayloads)
+      .select("*");
 
-    if (memError || !createdMemRow) {
+    if (memError || !createdMemRows) {
       throw new CareerInterviewPersistenceError(
         `Failed to save extracted Draft Career Memory: ${memError?.message ?? "Unknown error"}`,
         { cause: memError }
       );
     }
-    newlyExtractedMemories.push(mapCareerMemoryRow(createdMemRow));
+    newlyExtractedMemories = createdMemRows.map(mapCareerMemoryRow);
   }
 
   const newMemoryIds = newlyExtractedMemories.map((m) => m.id);
@@ -979,10 +1039,13 @@ export async function executeCareerInterviewTurn(
     role: "assistant",
     content: parsedTurn.assistantMessage,
     phase: parsedTurn.phase,
+    recommendedAnswer: parsedTurn.recommendedAnswer,
+    options: parsedTurn.options,
     ...(newMemoryIds.length > 0 ? { emittedMemoryIds: newMemoryIds } : {}),
     createdAt: new Date().toISOString(),
   };
 
+  const effectiveModel = providerResult.payload.model || model;
   const turnPromptTokens = providerResult.payload.usage?.promptTokens ?? 0;
   const turnCompletionTokens =
     providerResult.payload.usage?.completionTokens ?? 0;
@@ -996,11 +1059,12 @@ export async function executeCareerInterviewTurn(
     totalTokens: session.tokenUsage.totalTokens + turnTotalTokens,
     turns: session.tokenUsage.turns + 1,
     lastProvider: provider,
-    lastModel: model,
+    lastModel: effectiveModel,
   };
 
   const updatedContext: CareerInterviewSessionContext = {
     ...session.sessionContext,
+    autofillLearnedCount: autofillLearnedMemories.length,
     currentPhase: parsedTurn.phase,
   };
 
@@ -1049,7 +1113,7 @@ export async function executeCareerInterviewTurn(
       completionTokens: turnCompletionTokens,
       totalTokens: turnTotalTokens,
       provider,
-      model,
+      model: effectiveModel,
     },
   };
 }
