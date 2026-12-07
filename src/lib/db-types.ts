@@ -9,6 +9,21 @@ export type Json =
 export type ApplyScope = "specific" | "worldwide";
 export type WorkplaceType = "remote" | "hybrid" | "onsite";
 export type JobPostingStatus = "active" | "closed";
+export type JobApplyMethod = "ats" | "email";
+export type WatchlistAdapterType =
+  | "greenhouse"
+  | "lever"
+  | "ashby"
+  | "workday"
+  | "smartrecruiters"
+  | "workable";
+export type WatchlistDiscoverySource =
+  | "seed"
+  | "common_crawl"
+  | "open_jobs"
+  | "github_directory"
+  | "search_api"
+  | "manual";
 export type FreshnessVerdict = "fresh" | "stale" | "restamped" | "ghost";
 export type CareerMemoryKind = "experience_story" | "reusable_answer";
 export type CareerMemoryProvenance = "career_interview" | "manual" | "autofill_learned";
@@ -280,6 +295,8 @@ export interface Database {
           first_seen_at: string;
           last_seen_at: string;
           freshness_verdict: FreshnessVerdict;
+          apply_method?: JobApplyMethod | null;
+          recruiter_email?: string | null;
           submitted_by_user_id: string | null;
           created_at: string;
           updated_at: string;
@@ -306,6 +323,8 @@ export interface Database {
           first_seen_at?: string;
           last_seen_at?: string;
           freshness_verdict?: FreshnessVerdict;
+          apply_method?: JobApplyMethod | null;
+          recruiter_email?: string | null;
           submitted_by_user_id?: string | null;
           created_at?: string;
           updated_at?: string;
@@ -332,6 +351,8 @@ export interface Database {
           first_seen_at?: string;
           last_seen_at?: string;
           freshness_verdict?: FreshnessVerdict;
+          apply_method?: JobApplyMethod | null;
+          recruiter_email?: string | null;
           submitted_by_user_id?: string | null;
           created_at?: string;
           updated_at?: string;
@@ -345,6 +366,60 @@ export interface Database {
             referencedColumns: ["id"];
           },
         ];
+      };
+      company_watchlist: {
+        Row: {
+          id: string;
+          company: string;
+          adapter: WatchlistAdapterType;
+          slug: string;
+          params: Json;
+          domain: string | null;
+          sector: string;
+          country: string;
+          discovery_source: WatchlistDiscoverySource;
+          verified: boolean;
+          active: boolean;
+          last_polled_at: string | null;
+          last_status: "ok" | "gone" | "error" | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          company: string;
+          adapter: WatchlistAdapterType;
+          slug: string;
+          params?: Json;
+          domain?: string | null;
+          sector?: string;
+          country?: string;
+          discovery_source?: WatchlistDiscoverySource;
+          verified?: boolean;
+          active?: boolean;
+          last_polled_at?: string | null;
+          last_status?: "ok" | "gone" | "error" | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          company?: string;
+          adapter?: WatchlistAdapterType;
+          slug?: string;
+          params?: Json;
+          domain?: string | null;
+          sector?: string;
+          country?: string;
+          discovery_source?: WatchlistDiscoverySource;
+          verified?: boolean;
+          active?: boolean;
+          last_polled_at?: string | null;
+          last_status?: "ok" | "gone" | "error" | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
       };
       career_memories: {
         Row: {

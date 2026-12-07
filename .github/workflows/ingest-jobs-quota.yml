@@ -46,6 +46,8 @@ jobs:
           SERPAPI_API_KEY: ${{ secrets.SERPAPI_API_KEY }}
           JSEARCH_API_KEY: ${{ secrets.JSEARCH_API_KEY }}
           FANTASTIC_JOBS_API_KEY: ${{ secrets.FANTASTIC_JOBS_API_KEY }}
+          BRAVE_SEARCH_API_KEY: ${{ secrets.BRAVE_SEARCH_API_KEY }}
+          SERPER_API_KEY: ${{ secrets.SERPER_API_KEY }}
           SECTOR_INPUT: ${{ inputs.sector }}
           MAX_QUERIES_INPUT: ${{ inputs.max_queries }}
         run: |
@@ -55,7 +57,7 @@ jobs:
           if [ -n "${ADZUNA_APP_ID:-}" ] && [ -n "${ADZUNA_APP_KEY:-}" ]; then
             HAS_LAYER3_KEY=true
           fi
-          if [ -n "${SERPAPI_API_KEY:-}" ] || [ -n "${JSEARCH_API_KEY:-}" ] || [ -n "${FANTASTIC_JOBS_API_KEY:-}" ]; then
+          if [ -n "${SERPAPI_API_KEY:-}" ] || [ -n "${JSEARCH_API_KEY:-}" ] || [ -n "${FANTASTIC_JOBS_API_KEY:-}" ] || [ -n "${BRAVE_SEARCH_API_KEY:-}" ] || [ -n "${SERPER_API_KEY:-}" ]; then
             HAS_LAYER3_KEY=true
           fi
           if [ "${HAS_LAYER3_KEY}" != "true" ]; then

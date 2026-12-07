@@ -976,6 +976,22 @@ export function JobBoardDetail({
 
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
+              {job.applyMethod === "email" && job.recruiterEmail ? (
+                <a
+                  href={`mailto:${job.recruiterEmail}?subject=${encodeURIComponent(`Application: ${job.title}`)}`}
+                  data-testid="job-detail-email-recruiter-btn"
+                  onClick={() => {
+                    if (!isGuest && !isApplied) {
+                      setShowDidYouApplyPrompt(true);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-sky-deep/30 bg-sky-soft/70 px-4 py-2 text-xs font-semibold text-sky-deep shadow-2xs transition-colors hover:bg-sky-deep hover:text-white"
+                >
+                  <span>Email Recruiter</span>
+                  <span aria-hidden="true">✉</span>
+                </a>
+              ) : null}
+
               {job.url ? (
                 <a
                   href={job.url}
@@ -991,7 +1007,7 @@ export function JobBoardDetail({
                   <span>Apply on employer site</span>
                   <span aria-hidden="true">↗</span>
                 </a>
-              ) : (
+              ) : job.applyMethod === "email" && job.recruiterEmail ? null : (
                 <span className="text-xs text-slate">via {job.source}</span>
               )}
 
