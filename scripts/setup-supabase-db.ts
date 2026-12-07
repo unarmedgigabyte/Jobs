@@ -161,6 +161,9 @@ async function run() {
   for (const migrationFile of SUPABASE_MIGRATION_FILES) {
     console.log(`  ${DIM}  • ${migrationFile}${RESET}`);
   }
+  console.log(
+    `  ${DIM}If PostgREST reports a stale schema cache (PGRST204), run in SQL Editor: NOTIFY pgrst, 'reload schema';${RESET}`
+  );
   console.log(`  ${DIM}Re-run verification anytime with: npm run db:verify${RESET}\n`);
 }
 
