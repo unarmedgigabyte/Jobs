@@ -18,7 +18,12 @@ import {
   type ByokStatusResponse,
   type LLMProvider,
   type StoredByokCredentials,
+  type StoredProviderCredentials,
 } from "./types";
+import {
+  validateCustomOpenAiBaseUrl,
+  type CustomOpenAiDnsLookup,
+} from "./custom-openai-url";
 
 export class ByokAuthError extends Error {
   constructor(message = "Authentication required to manage BYOK credentials.") {
@@ -83,6 +88,8 @@ export interface ByokSupabaseClient {
 
 export interface ByokServiceDeps {
   supabase?: ByokSupabaseClient;
+  isProduction?: boolean;
+  dnsLookup?: CustomOpenAiDnsLookup;
 }
 
 export async function resolveByokSupabase(
@@ -108,6 +115,17 @@ export async function requireByokUser(
   };
 }
 
+function isProviderEntryConfigured(
+  provider: LLMProvider,
+  entry: StoredProviderCredentials | undefined
+): boolean {
+  if (!entry) return false;
+  if (provider === "custom_openai") {
+    return Boolean(entry.baseUrl?.trim());
+  }
+  return Boolean(entry.apiKey?.trim());
+}
+
 function parseStoredByokJson(raw: string): StoredByokCredentials | null {
   try {
     const parsed = JSON.parse(raw) as unknown;
@@ -125,19 +143,28 @@ function parseStoredByokJson(raw: string): StoredByokCredentials | null {
       if (!entry || typeof entry !== "object") continue;
       const entryObj = entry as Record<string, unknown>;
       const apiKey = typeof entryObj.apiKey === "string" ? entryObj.apiKey.trim() : "";
+      const baseUrl =
+        typeof entryObj.baseUrl === "string" ? entryObj.baseUrl.trim() : "";
       const model = resolveCurrentModelId(provider, entryObj.model);
-      if (apiKey) {
+      if (provider === "custom_openai") {
+        if (baseUrl) {
+          providers[provider] = { apiKey, model, baseUrl };
+        }
+      } else if (apiKey) {
         providers[provider] = { apiKey, model };
       }
     }
 
-    const configuredProviders = ALLOWED_LLM_PROVIDERS.filter((p) => Boolean(providers[p]?.apiKey));
+    const configuredProviders = ALLOWED_LLM_PROVIDERS.filter((p) =>
+      isProviderEntryConfigured(p, providers[p])
+    );
     if (configuredProviders.length === 0) {
       return null;
     }
 
     const activeProvider =
-      isAllowedProvider(obj.activeProvider) && providers[obj.activeProvider]?.apiKey
+      isAllowedProvider(obj.activeProvider) &&
+      isProviderEntryConfigured(obj.activeProvider, providers[obj.activeProvider])
         ? obj.activeProvider
         : configuredProviders[0];
 
@@ -158,17 +185,20 @@ export function sanitizeByokStatus(
 
   for (const provider of ALLOWED_LLM_PROVIDERS) {
     const entry = stored.providers[provider];
-    if (entry?.apiKey) {
+    if (isProviderEntryConfigured(provider, entry)) {
       status.providers[provider] = {
         configured: true,
-        model: resolveCurrentModelId(provider, entry.model),
-        maskedKey: maskApiKey(entry.apiKey),
+        model: resolveCurrentModelId(provider, entry?.model),
+        maskedKey: entry?.apiKey ? maskApiKey(entry.apiKey) : null,
+        ...(provider === "custom_openai"
+          ? { baseUrl: entry?.baseUrl ?? null }
+          : {}),
       };
     }
   }
 
   const activeEntry = stored.providers[stored.activeProvider];
-  if (activeEntry?.apiKey) {
+  if (isProviderEntryConfigured(stored.activeProvider, activeEntry)) {
     status.configured = true;
     status.activeProvider = stored.activeProvider;
     status.activeModel = status.providers[stored.activeProvider].model;
@@ -226,12 +256,15 @@ export interface ResolveAuthorizedByokProviderParams {
   requestedModel?: unknown;
   missingAccountMessage?: string;
   missingProviderMessage?: (provider: LLMProvider) => string;
+  isProduction?: boolean;
+  dnsLookup?: CustomOpenAiDnsLookup;
 }
 
 export interface ResolvedByokProvider {
   provider: LLMProvider;
   model: string;
   apiKey: string;
+  baseUrl?: string;
 }
 
 /**
@@ -302,17 +335,29 @@ export async function resolveAuthorizedByokProvider(
   const provider: LLMProvider = requestedProvider ?? stored.activeProvider;
   const providerCreds = stored.providers[provider];
 
-  if (!providerCreds?.apiKey) {
+  if (!isProviderEntryConfigured(provider, providerCreds)) {
     throw new ByokNotConfiguredError(
       params.missingProviderMessage
         ? params.missingProviderMessage(provider)
-        : `No BYOK Key configured for ${provider}. Click Connect to your LLM inside Customize Resume to save your encrypted ${provider} API key.`
+        : `No AI Connection configured for ${provider}. Open AI Connection settings to configure ${provider}.`
     );
+  }
+
+  let validatedBaseUrl: string | undefined;
+  if (provider === "custom_openai") {
+    const urlCheck = await validateCustomOpenAiBaseUrl(providerCreds?.baseUrl, {
+      isProduction: params.isProduction,
+      dnsLookup: params.dnsLookup,
+    });
+    if (!urlCheck.ok) {
+      throw new ByokValidationError(urlCheck.error);
+    }
+    validatedBaseUrl = urlCheck.baseUrl;
   }
 
   const model = hasRequestedModel
     ? normalizedRequestedModel
-    : resolveCurrentModelId(provider, providerCreds.model);
+    : resolveCurrentModelId(provider, providerCreds?.model);
 
   if (!isAllowedModel(provider, model)) {
     throw new ByokValidationError(
@@ -323,7 +368,8 @@ export async function resolveAuthorizedByokProvider(
   return {
     provider,
     model,
-    apiKey: providerCreds.apiKey,
+    apiKey: providerCreds?.apiKey ?? "",
+    ...(validatedBaseUrl ? { baseUrl: validatedBaseUrl } : {}),
   };
 }
 
@@ -340,6 +386,7 @@ export interface SaveByokInput {
   provider: unknown;
   model?: unknown;
   apiKey?: unknown;
+  baseUrl?: unknown;
 }
 
 export async function saveByokCredentials(
@@ -383,8 +430,26 @@ export async function saveByokCredentials(
     existing = null;
   }
 
-  const effectiveApiKey = providedApiKey || existing?.providers[provider]?.apiKey || "";
-  if (!effectiveApiKey) {
+  const effectiveApiKey =
+    input.apiKey === null
+      ? ""
+      : providedApiKey || existing?.providers[provider]?.apiKey || "";
+
+  let validatedBaseUrl: string | undefined;
+  if (provider === "custom_openai") {
+    const providedBaseUrl =
+      typeof input.baseUrl === "string" ? input.baseUrl.trim() : "";
+    const effectiveBaseUrl =
+      providedBaseUrl || existing?.providers.custom_openai?.baseUrl || "";
+    const urlCheck = await validateCustomOpenAiBaseUrl(effectiveBaseUrl, {
+      isProduction: deps.isProduction,
+      dnsLookup: deps.dnsLookup,
+    });
+    if (!urlCheck.ok) {
+      throw new ByokValidationError(urlCheck.error);
+    }
+    validatedBaseUrl = urlCheck.baseUrl;
+  } else if (!effectiveApiKey) {
     throw new ByokValidationError(
       `An API key is required to configure ${provider}.`
     );
@@ -397,6 +462,7 @@ export async function saveByokCredentials(
       [provider]: {
         apiKey: effectiveApiKey,
         model: requestedModel,
+        ...(validatedBaseUrl ? { baseUrl: validatedBaseUrl } : {}),
       },
     },
   };
@@ -441,7 +507,9 @@ export async function deleteByokCredentials(
     if (existing) {
       const nextProviders = { ...existing.providers };
       delete nextProviders[options.provider];
-      const remaining = ALLOWED_LLM_PROVIDERS.filter((p) => Boolean(nextProviders[p]?.apiKey));
+      const remaining = ALLOWED_LLM_PROVIDERS.filter((p) =>
+        isProviderEntryConfigured(p, nextProviders[p])
+      );
       if (remaining.length > 0) {
         const nextStored: StoredByokCredentials = {
           activeProvider: remaining.includes(existing.activeProvider)

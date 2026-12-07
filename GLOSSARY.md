@@ -49,8 +49,12 @@ _Avoid_: Public jobs page, anonymous dashboard, demo mode
 ### Candidate & Resumes
 
 **Candidate Profile**:
-A signed-in user's personal identity, contact details, **Citizenship**, **Apply Scope**, **Language Proficiency**, work preferences, and structured experience/education/certifications synced from their **Active Resume**, kept ready for job filtering and future application autofill.
+A signed-in user's personal identity, contact details, **Citizenship**, **Apply Scope**, **Language Proficiency**, **Screening Defaults**, work preferences, and structured experience/education/certifications synced from their **Active Resume**, kept ready for job filtering and **Application Autofill**.
 _Avoid_: Account, user settings, bio
+
+**Screening Defaults**:
+A candidate's reusable default answers to common **ATS** screening questions (such as age eligibility, basic qualifications, prior employment, conflicts of interest, employer agreements, payroll loans, and privacy notices), stored on the **Candidate Profile** for **Application Autofill**.
+_Avoid_: Hardcoded rules, compliance answers, questionnaire presets
 
 **Language Proficiency**:
 A candidate's structured CEFR self-assessment for each spoken language across Reading, Speaking, Writing, and General levels, stored on the **Candidate Profile** for application autofill and summarized by General level on **Resume Profiles**.
@@ -87,8 +91,12 @@ _Avoid_: Knowledge base, chat history, notes, experience bank
 ### Matching & Tailoring
 
 **Career Interview**:
-An interactive, multi-turn AI interview workflow that probes a candidate's roles and projects to capture concrete scope, decisions, and verified metrics into **Career Memory**.
+An interactive, multi-turn AI interview workflow led by **Burble** that probes a candidate's roles and projects to capture concrete scope, decisions, and verified metrics into **Career Memory**.
 _Avoid_: Mini-interview, grill session, onboarding chat
+
+**Burble**:
+The AI interviewer persona that conducts a **Career Interview**, probing a candidate's roles and projects with guided options and follow-up questions until their context is deeply captured in **Career Memory**.
+_Avoid_: Interview bot, chat assistant, harness LLM
 
 **Match Score**:
 A 0–100 rating computed dynamically for a specific pair of **Active Resume** and **Job Posting** across four weighted dimensions: Title/Seniority (25%), Technical Skills (35%), Experience Timeline (25%), and Education/Certifications (15%).
@@ -107,7 +115,7 @@ The list of recommended skills and terms extracted from a **Job Posting** that a
 _Avoid_: Missing keywords, skill tags
 
 **AI Connection**:
-A candidate's server-encrypted AI provider credential—connected primarily via one-click OpenRouter OAuth (unlocking free and paid multi-provider models) or optionally via a free Google AI Studio key or direct Anthropic/OpenAI key—used to power **Tailoring Sessions**, **Career Interviews**, and **Application Autofill** open-ended drafts.
+A candidate's server-encrypted AI provider credential—connected via OpenRouter OAuth, a Google AI Studio key, a custom OpenAI-compatible gateway, or a direct Anthropic/OpenAI key—used to power **Tailoring Sessions**, **Career Interviews**, and **Application Autofill** open-ended drafts.
 _Avoid_: BYOK Key, LLM settings, billing key, raw token
 
 **ATS Vector PDF**:

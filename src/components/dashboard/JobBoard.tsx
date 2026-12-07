@@ -25,6 +25,8 @@ import {
   extractAvailableCompanies,
   filterAndScoreDashboardJobs,
   isWorldwideLocationQuery,
+  mergeJobPostingDetail,
+  mergePaginatedJobPostings,
   type CandidateDashboardContext,
 } from "@/lib/dashboard-jobs";
 import {
@@ -53,6 +55,8 @@ import {
 
 export interface JobBoardProps {
   jobs: JobPosting[];
+  totalPublicJobs?: number;
+  hasMorePublicJobs?: boolean;
   profiles?: CloudResumeProfile[];
   activeProfile?: CloudResumeProfile | null;
   careerMemories?: CareerMemoryRecord[];
@@ -113,8 +117,12 @@ function resolveInitialLocationState(initialLocationQuery: string): {
   return { query: trimmed, option: null };
 }
 
+const PAGINATED_PAGE_SIZE = 50;
+
 export function JobBoard({
   jobs,
+  totalPublicJobs,
+  hasMorePublicJobs = false,
   profiles: propProfiles,
   activeProfile: propActiveProfile,
   careerMemories = [],
@@ -166,8 +174,22 @@ export function JobBoard({
   const [jobStateOverrides, setJobStateOverrides] = useState<
     Record<string, FeedJobState>
   >({});
-  const [worldwideExtraJobs, setWorldwideExtraJobs] = useState<JobPosting[]>([]);
+  const [extraPublicJobs, setExtraPublicJobs] = useState<JobPosting[]>([]);
+  const [publicTotalCount, setPublicTotalCount] = useState<number>(
+    totalPublicJobs ?? jobs.length
+  );
+  const [hasMorePublic, setHasMorePublic] = useState<boolean>(hasMorePublicJobs);
+  const [isLoadingMore, setIsLoadingMore] = useState<boolean>(false);
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
+  const [regionalOffset, setRegionalOffset] = useState<number>(() =>
+    jobs.filter((job) => !job.isExternal).length
+  );
+  const [worldwideOffset, setWorldwideOffset] = useState<number>(0);
   const worldwideFetchedRef = useRef(false);
+  const [jobDetailCache, setJobDetailCache] = useState<
+    Record<string, JobPosting>
+  >({});
+  const [loadingDetailId, setLoadingDetailId] = useState<string | null>(null);
 
   const [localProfiles, setLocalProfiles] = useState<CloudResumeProfile[]>(
     propProfiles ?? []
@@ -232,13 +254,20 @@ export function JobBoard({
     if (!includeGlobalRemoteBoards || worldwideFetchedRef.current) return;
     worldwideFetchedRef.current = true;
     const controller = new AbortController();
-    fetch("/api/jobs?location=Worldwide&limit=200", {
+    fetch(`/api/jobs?location=Worldwide&limit=${PAGINATED_PAGE_SIZE}&offset=0&summary=true`, {
       signal: controller.signal,
     })
       .then((res) => (res.ok ? res.json() : null))
-      .then((payload: { jobs?: JobPosting[] } | null) => {
-        if (payload && Array.isArray(payload.jobs) && payload.jobs.length > 0) {
-          setWorldwideExtraJobs(payload.jobs);
+      .then((payload: { jobs?: JobPosting[]; total?: number; hasMore?: boolean } | null) => {
+        if (payload && Array.isArray(payload.jobs)) {
+          setExtraPublicJobs((prev) => mergePaginatedJobPostings(prev, payload.jobs!));
+          setWorldwideOffset(payload.jobs.length);
+          if (typeof payload.total === "number") {
+            setPublicTotalCount(payload.total);
+          }
+          if (typeof payload.hasMore === "boolean") {
+            setHasMorePublic(payload.hasMore);
+          }
         }
       })
       .catch(() => {
@@ -249,18 +278,89 @@ export function JobBoard({
     };
   }, [includeGlobalRemoteBoards]);
 
-  const allLoadedJobs = useMemo(() => {
-    if (worldwideExtraJobs.length === 0) return jobs;
-    const seen = new Set(jobs.map((j) => j.id));
-    const merged = [...jobs];
-    for (const extra of worldwideExtraJobs) {
-      if (!seen.has(extra.id)) {
-        seen.add(extra.id);
-        merged.push(extra);
-      }
+  const allLoadedJobs = useMemo(
+    () => mergePaginatedJobPostings(jobs, extraPublicJobs),
+    [jobs, extraPublicJobs]
+  );
+
+  const handleLoadMoreJobs = async () => {
+    if (isLoadingMore || !hasMorePublic) return;
+    setIsLoadingMore(true);
+    setLoadMoreError(null);
+    const params = new URLSearchParams({
+      limit: String(PAGINATED_PAGE_SIZE),
+      summary: "true",
+    });
+    if (includeGlobalRemoteBoards) {
+      params.set("location", "Worldwide");
+      params.set("offset", String(worldwideOffset));
+    } else {
+      params.set("regionalOnly", "true");
+      params.set("offset", String(regionalOffset));
     }
-    return merged;
-  }, [jobs, worldwideExtraJobs]);
+    try {
+      const res = await fetch(`/api/jobs?${params.toString()}`);
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const payload = (await res.json()) as {
+        jobs?: JobPosting[];
+        total?: number;
+        hasMore?: boolean;
+      };
+      const incoming = Array.isArray(payload.jobs) ? payload.jobs : [];
+      setExtraPublicJobs((prev) => mergePaginatedJobPostings(prev, incoming));
+      if (includeGlobalRemoteBoards) {
+        setWorldwideOffset((prev) => prev + incoming.length);
+      } else {
+        setRegionalOffset((prev) => prev + incoming.length);
+      }
+      if (typeof payload.total === "number") {
+        setPublicTotalCount(payload.total);
+      }
+      setHasMorePublic(Boolean(payload.hasMore));
+    } catch {
+      setLoadMoreError("Could not load additional Job Postings. Please try again.");
+    } finally {
+      setIsLoadingMore(false);
+    }
+  };
+
+  // Fetch full Job Posting description on demand when opening a summary card
+  useEffect(() => {
+    if (!selectedId) {
+      setLoadingDetailId(null);
+      return;
+    }
+    const targetJob = allLoadedJobs.find((job) => job.id === selectedId);
+    if (!targetJob || !targetJob.isSummary || jobDetailCache[selectedId]) {
+      setLoadingDetailId(null);
+      return;
+    }
+    const controller = new AbortController();
+    setLoadingDetailId(selectedId);
+    fetch(`/api/jobs/${encodeURIComponent(selectedId)}`, {
+      signal: controller.signal,
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload: { job?: JobPosting } | null) => {
+        if (payload?.job) {
+          setJobDetailCache((prev) => ({
+            ...prev,
+            [selectedId]: payload.job!,
+          }));
+        }
+      })
+      .catch(() => {
+        // Keep summary fallback if detail fetch fails or is aborted
+      })
+      .finally(() => {
+        setLoadingDetailId((curr) => (curr === selectedId ? null : curr));
+      });
+    return () => {
+      controller.abort();
+    };
+  }, [selectedId, allLoadedJobs, jobDetailCache]);
 
   const stateMap = useMemo(() => {
     const map = new Map<string, FeedJobState>();
@@ -406,20 +506,33 @@ export function JobBoard({
   // Keep selected Job Posting dynamically scored against the current Active Resume
   const selected = useMemo(() => {
     if (!selectedId) return null;
-    const inFiltered = filteredJobs.find((job) => job.id === selectedId);
-    if (inFiltered) return inFiltered;
-    const raw = allLoadedJobs.find((job) => job.id === selectedId);
-    if (!raw) return null;
-    const rescored = filterAndScoreDashboardJobs([raw], {
+    const cachedDetail = jobDetailCache[selectedId];
+    const baseInFiltered = filteredJobs.find((job) => job.id === selectedId);
+    const baseRaw = baseInFiltered ?? allLoadedJobs.find((job) => job.id === selectedId);
+    if (!baseRaw) return null;
+    if (!cachedDetail && baseInFiltered) return baseInFiltered;
+
+    const hydrated = cachedDetail ? mergeJobPostingDetail(baseRaw, cachedDetail) : baseRaw;
+    const rescored = filterAndScoreDashboardJobs([hydrated], {
       activeSector: "all",
       includeGlobalRemoteBoards: true,
       activeProfile: isGuest ? null : activeProfile,
+      careerMemories: isGuest ? [] : careerMemories,
       candidate: candidate
         ? { ...candidate, hideRestrictedCitizenshipJobs: false, applyScope: "worldwide" }
         : null,
     });
-    return rescored[0] ?? raw;
-  }, [selectedId, filteredJobs, allLoadedJobs, isGuest, activeProfile, candidate]);
+    return rescored[0] ?? hydrated;
+  }, [
+    selectedId,
+    filteredJobs,
+    allLoadedJobs,
+    jobDetailCache,
+    isGuest,
+    activeProfile,
+    careerMemories,
+    candidate,
+  ]);
 
   const selectJob = (id: string | null) => {
     setSelectedId(id);
@@ -823,7 +936,7 @@ export function JobBoard({
         data-testid="split-pane-container"
         className={
           isSplitPane
-            ? "grid min-h-0 flex-1 grid-cols-1 gap-4 lg:h-[calc(100dvh-20.5rem)] lg:min-h-[460px] lg:grid-cols-[minmax(340px,410px)_minmax(0,1fr)] lg:overflow-hidden"
+            ? "grid min-h-0 flex-1 grid-cols-1 gap-4 lg:h-[calc(100dvh-20.5rem)] lg:min-h-[460px] lg:grid-cols-[minmax(340px,410px)_minmax(0,1fr)] lg:items-start lg:overflow-hidden"
             : "flex min-h-0 flex-1 flex-col"
         }
       >
@@ -840,6 +953,11 @@ export function JobBoard({
           <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-slate">
             <span>
               Showing <strong className="text-ink">{filteredJobs.length}</strong>{" "}
+              {hasMorePublic && publicTotalCount > allLoadedJobs.length ? (
+                <>
+                  of <strong className="text-ink">{publicTotalCount}</strong>{" "}
+                </>
+              ) : null}
               {filteredJobs.length === 1 ? "Job Posting" : "Job Postings"}
               {locationQuery ? (
                 <>
@@ -901,25 +1019,45 @@ export function JobBoard({
               </div>
             </div>
           ) : (
-            filteredJobs.map((job) => {
-              const jobState = resolveJobState(job, stateMap);
-              return (
-                <JobBoardCard
-                  key={job.id}
-                  job={job}
-                  isSelected={job.id === selectedId}
-                  compact={isSplitPane}
-                  isGuest={isGuest}
-                  hasActiveResume={Boolean(activeProfile)}
-                  isLiked={jobState.isLiked}
-                  isApplied={jobState.isApplied}
-                  onSelect={() => selectJob(job.id)}
-                  onToggleLike={(jobId, nextLiked) => {
-                    void toggleJobState(jobId, { isLiked: nextLiked });
-                  }}
-                />
-              );
-            })
+            <>
+              {filteredJobs.map((job) => {
+                const jobState = resolveJobState(job, stateMap);
+                return (
+                  <JobBoardCard
+                    key={job.id}
+                    job={job}
+                    isSelected={job.id === selectedId}
+                    compact={isSplitPane}
+                    isGuest={isGuest}
+                    hasActiveResume={Boolean(activeProfile)}
+                    isLiked={jobState.isLiked}
+                    isApplied={jobState.isApplied}
+                    onSelect={() => selectJob(job.id)}
+                    onToggleLike={(jobId, nextLiked) => {
+                      void toggleJobState(jobId, { isLiked: nextLiked });
+                    }}
+                  />
+                );
+              })}
+              {hasMorePublic && activeFeedTab === "recommended" && (
+                <div className="flex flex-col items-center gap-2 pt-2 pb-4">
+                  {loadMoreError && (
+                    <p className="text-xs text-rose-700">{loadMoreError}</p>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="load-more-jobs-button"
+                    disabled={isLoadingMore}
+                    onClick={() => void handleLoadMoreJobs()}
+                    className="rounded-full border border-line bg-white px-5 py-2 text-xs font-semibold text-sky-deep shadow-2xs transition-colors hover:border-sky-deep/40 hover:bg-sky-soft/45 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {isLoadingMore
+                      ? "Loading more Job Postings..."
+                      : `Load more Job Postings (${Math.max(0, publicTotalCount - allLoadedJobs.length)} remaining)`}
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </div>
 
@@ -927,11 +1065,12 @@ export function JobBoard({
         {selected && (
           <div
             data-testid="job-detail-scroll-pane"
-            className="min-h-0 min-w-0 lg:h-full lg:overflow-hidden"
+            className="min-h-0 min-w-0 lg:max-h-full lg:flex lg:flex-col lg:overflow-hidden"
           >
             <JobBoardDetail
               job={selected}
               allJobs={allLoadedJobs}
+              isLoadingDescription={loadingDetailId === selected.id}
               onBack={() => selectJob(null)}
               onSelectJob={(nextJobId) => selectJob(nextJobId)}
               onCustomizeResume={onCustomizeResume}

@@ -9,6 +9,7 @@ import {
   applyExcludeGlobalMiddlemanBoards,
   applyMexicoRegionalCountryFilter,
   mapJobPostingRow,
+  mapJobPostingSummaryRow,
   MAX_PUBLIC_JOBS_LIMIT,
   PUBLIC_JOBS_CACHE_TAG,
 } from "@/lib/public-jobs";
@@ -34,6 +35,8 @@ import {
 
 export interface DashboardPageData {
   jobs: JobPosting[];
+  totalPublicJobs: number;
+  hasMorePublicJobs: boolean;
   fullName: string | null;
   profiles: CloudResumeProfile[];
   activeProfileId: string | null;
@@ -81,6 +84,7 @@ export interface DashboardJobPostingsQuery {
   ): PromiseLike<{
     data: TableRow<"job_postings">[] | null;
     error: { message: string } | null;
+    count?: number | null;
   }>;
 }
 
@@ -98,7 +102,10 @@ export interface DashboardSupabaseClient {
     }>;
   };
   from(table: "job_postings"): {
-    select(columns?: "*"): DashboardJobPostingsQuery;
+    select(
+      columns?: "*",
+      options?: { count?: "exact" | "planned" | "estimated"; head?: boolean }
+    ): DashboardJobPostingsQuery;
   };
   from(table: "profiles"): {
     select(columns: string): {
@@ -116,16 +123,24 @@ export interface DashboardSupabaseClient {
   from(table: "resume_profiles"): ReturnType<ResumeProfilesSupabaseClient["from"]>;
 }
 
+interface CachedPublicDashboardJobsResult {
+  jobs: JobPosting[];
+  total: number;
+}
+
 async function fetchActiveJobPostingRows(
   client: Pick<DashboardSupabaseClient, "from">,
-  includeGlobalRemoteBoards: boolean
+  includeGlobalRemoteBoards: boolean,
+  offset = 0,
+  limit = MAX_PUBLIC_JOBS_LIMIT
 ): Promise<{
   data: TableRow<"job_postings">[] | null;
   error: { message: string } | null;
+  count?: number | null;
 }> {
   let query = client
     .from("job_postings")
-    .select("*")
+    .select("*", { count: "exact" })
     .eq("status", "active");
 
   if (!includeGlobalRemoteBoards && typeof query.not === "function") {
@@ -138,14 +153,16 @@ async function fetchActiveJobPostingRows(
   return query
     .order("posted_at", { ascending: false, nullsFirst: false })
     .order("first_seen_at", { ascending: false })
-    .range(0, MAX_PUBLIC_JOBS_LIMIT - 1);
+    .range(offset, offset + limit - 1);
 }
 
 const getCachedPublicDashboardJobs = unstable_cache(
-  async (includeGlobalRemoteBoards: boolean): Promise<JobPosting[]> => {
+  async (
+    includeGlobalRemoteBoards: boolean
+  ): Promise<CachedPublicDashboardJobsResult> => {
     const publicClient =
       createPublicAnonClient() as unknown as Pick<DashboardSupabaseClient, "from">;
-    const { data, error } = await fetchActiveJobPostingRows(
+    const { data, error, count } = await fetchActiveJobPostingRows(
       publicClient,
       includeGlobalRemoteBoards
     );
@@ -154,11 +171,15 @@ const getCachedPublicDashboardJobs = unstable_cache(
         "Could not load cached active job_postings from Supabase:",
         error.message
       );
-      return [];
+      return { jobs: [], total: 0 };
     }
-    return (data ?? []).map(mapJobPostingRow);
+    const jobs = (data ?? []).map(mapJobPostingSummaryRow);
+    return {
+      jobs,
+      total: typeof count === "number" ? count : jobs.length,
+    };
   },
-  ["dashboard-public-job-postings"],
+  ["dashboard-public-job-postings-v2"],
   {
     revalidate: 300,
     tags: [PUBLIC_JOBS_CACHE_TAG],
@@ -169,7 +190,7 @@ async function loadPublicDashboardJobs(
   supabase: DashboardSupabaseClient,
   useCache: boolean,
   includeGlobalRemoteBoards: boolean
-): Promise<JobPosting[]> {
+): Promise<CachedPublicDashboardJobsResult> {
   if (useCache) {
     try {
       return await getCachedPublicDashboardJobs(includeGlobalRemoteBoards);
@@ -188,7 +209,11 @@ async function loadPublicDashboardJobs(
       jobsRes.error.message
     );
   }
-  return (jobsRes.data ?? []).map(mapJobPostingRow);
+  const jobs = (jobsRes.data ?? []).map(mapJobPostingSummaryRow);
+  return {
+    jobs,
+    total: typeof jobsRes.count === "number" ? jobsRes.count : jobs.length,
+  };
 }
 
 /**
@@ -208,7 +233,7 @@ export async function loadDashboardData(
     options.includeGlobalRemoteBoards ??
     isWorldwideLocationQuery(options.location);
 
-  const [jobs, authRes] = await Promise.all([
+  const [publicJobsResult, authRes] = await Promise.all([
     loadPublicDashboardJobs(
       supabase,
       !supabaseClient,
@@ -216,6 +241,9 @@ export async function loadDashboardData(
     ),
     getRequestAuthUser(supabase),
   ]);
+  const jobs = [...publicJobsResult.jobs];
+  const totalPublicJobs = publicJobsResult.total;
+  const hasMorePublicJobs = totalPublicJobs > jobs.length;
 
   const user = authRes.data.user;
   const isGuest = !user;
@@ -390,6 +418,8 @@ export async function loadDashboardData(
 
   return {
     jobs,
+    totalPublicJobs,
+    hasMorePublicJobs,
     fullName,
     profiles,
     activeProfileId,

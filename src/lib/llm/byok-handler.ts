@@ -25,6 +25,7 @@ import {
   isOpenAiReasoningOrGpt5Model,
   isTimeoutError,
 } from "./generate-handler";
+import { validateCustomOpenAiBaseUrl } from "./custom-openai-url";
 
 export const BYOK_TEST_TIMEOUT_MS = 15_000;
 
@@ -98,6 +99,7 @@ export async function handleSaveByok(
         provider: body.provider,
         model: body.model,
         apiKey: body.apiKey,
+        baseUrl: body.baseUrl,
       },
       deps
     );
@@ -167,9 +169,17 @@ export async function handleTestByok(
     const provider: LLMProvider = body.provider;
     const candidateApiKey =
       typeof body.apiKey === "string" ? body.apiKey.trim() : "";
+    const candidateBaseUrl =
+      typeof body.baseUrl === "string" ? body.baseUrl.trim() : "";
 
     let stored = null;
-    if (!candidateApiKey || body.model === undefined || body.model === null || body.model === "") {
+    if (
+      !candidateApiKey ||
+      (provider === "custom_openai" && !candidateBaseUrl) ||
+      body.model === undefined ||
+      body.model === null ||
+      body.model === ""
+    ) {
       stored = await loadDecryptedByokCredentialsForUser(supabase, user.id);
     }
 
@@ -191,8 +201,24 @@ export async function handleTestByok(
       );
     }
 
+    let validatedBaseUrl: string | undefined;
+    if (provider === "custom_openai") {
+      const effectiveBaseUrl = candidateBaseUrl || storedProviderCreds?.baseUrl || "";
+      const urlCheck = await validateCustomOpenAiBaseUrl(effectiveBaseUrl, {
+        isProduction: deps.isProduction,
+        dnsLookup: deps.dnsLookup,
+      });
+      if (!urlCheck.ok) {
+        return NextResponse.json(
+          { ok: false, error: urlCheck.error },
+          { status: 400 }
+        );
+      }
+      validatedBaseUrl = urlCheck.baseUrl;
+    }
+
     const effectiveApiKey = candidateApiKey || storedProviderCreds?.apiKey || "";
-    if (!effectiveApiKey) {
+    if (!effectiveApiKey && provider !== "custom_openai") {
       return NextResponse.json(
         {
           ok: false,
@@ -216,6 +242,7 @@ export async function handleTestByok(
         provider,
         apiKey: effectiveApiKey,
         model: requestedModel,
+        ...(validatedBaseUrl ? { baseUrl: validatedBaseUrl } : {}),
         messages: [
           { role: "user", content: "Respond strictly with the single word: OK" },
         ],

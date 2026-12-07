@@ -58,8 +58,14 @@ export type JobPosting = {
   description?: string;
   /** Safe semantic HTML job description preserved for structured block parsing. */
   descriptionHtml?: string;
+  /** True when this posting is a lightweight feed summary awaiting on-demand full description fetch. */
+  isSummary?: boolean;
   /** The real listing on the company's own site/board. */
   url?: string;
+  /** How candidates apply: standard ATS portal link or direct public recruiter email. */
+  applyMethod?: "ats" | "email";
+  /** Public recruiter email address when applyMethod is "email". */
+  recruiterEmail?: string | null;
   /** ISO-2 country code from canonical job_postings schema (defaults to "MX"). */
   countryCode?: string;
   /** Regional Hub identifier (e.g., remote_mx_latam, cdmx, monterrey, guadalajara, queretaro, other_mx). */

@@ -192,6 +192,9 @@ export async function verifyPostgresMigration(
       assert.equal(colSet.has("job_postings.freshness_verdict"), true);
       assert.equal(colSet.has("resume_profiles.is_active"), true);
       assert.equal(colSet.has("resume_profiles.structured_content"), true);
+      assert.equal(colSet.has("resume_profiles.original_file_path"), true);
+      assert.equal(colSet.has("resume_profiles.style_profile"), true);
+      assert.equal(colSet.has("resume_profiles.has_user_edits"), true);
       assert.equal(colSet.has("profiles.synced_resume_id"), true);
       assert.equal(colSet.has("profiles.synced_career_json"), true);
       assert.equal(colSet.has("profiles.languages_json"), true);

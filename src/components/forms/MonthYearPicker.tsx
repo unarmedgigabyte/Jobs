@@ -132,7 +132,7 @@ export function MonthYearPicker({
   return (
     <div className={className}>
       {(label || statusMode !== "none") && (
-        <div className="mb-1 flex items-center justify-between gap-2">
+        <div className="mb-1 flex min-h-6 items-center justify-between gap-2">
           {label ? (
             <label htmlFor={`${baseId}-year`} className={labelClass}>
               {label}
@@ -146,7 +146,7 @@ export function MonthYearPicker({
               disabled={disabled}
               onClick={handleToggleStatus}
               aria-pressed={statusMode === "present" ? isPresent : isExpected}
-              className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+              className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-none transition-colors ${
                 (statusMode === "present" && isPresent) ||
                 (statusMode === "expected" && isExpected)
                   ? "border-sky-deep bg-sky-soft text-sky-deep"

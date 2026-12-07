@@ -48,6 +48,9 @@
   const REMOVE_FILE_TEXT_PATTERN =
     /\b(remove|delete|replace|clear|eliminar|quitar|reemplazar)\b/i;
 
+  const PLACEHOLDER_OPTION_PATTERN =
+    /^(select(\s+one|\s+an?\s+option)?|choose(\s+an?\s+option)?|please\s+select|--\s*select\s*--|--|\.\.\.)$/i;
+
   // ─── Hard Never-Submit Guard ──────────────────────────────────────────────
 
   function isSubmitControl(el) {
@@ -247,6 +250,36 @@
     } catch {
       return "";
     }
+  }
+
+  function findRowContextLabel(el) {
+    let ancestor = el && el.parentElement;
+    for (let i = 0; i < 6 && ancestor; i++) {
+      const role = String(ancestor.getAttribute?.("role") || "").toLowerCase();
+      const tag = String(ancestor.tagName || "").toUpperCase();
+      const autoId = String(ancestor.getAttribute?.("data-automation-id") || "").toLowerCase();
+      if (role === "row" || tag === "TR" || tag === "FIELDSET" || autoId.includes("language")) {
+        if (typeof ancestor.querySelectorAll === "function") {
+          const parts = [];
+          for (const child of Array.from(ancestor.children || [])) {
+            if (child === el) continue;
+            const cTag = String(child.tagName || "").toUpperCase();
+            if (["SPAN", "LABEL", "DIV", "P", "TD", "TH", "LEGEND", "H3", "H4"].includes(cTag)) {
+              const txt = readElementText(child);
+              if (txt && txt.length < 120) parts.push(txt);
+            } else if (cTag === "SELECT" && child.value) {
+              parts.push(String(child.value));
+            } else if (cTag === "BUTTON") {
+              const txt = readElementText(child);
+              if (txt && !PLACEHOLDER_OPTION_PATTERN.test(txt)) parts.push(txt);
+            }
+          }
+          if (parts.length > 0) return parts.join(" ");
+        }
+      }
+      ancestor = ancestor.parentElement;
+    }
+    return "";
   }
 
   function findGroupQuestionLabel(el, doc) {
@@ -467,6 +500,9 @@
     if (/\b(phone\s*country\s*code|country\s*phone\s*code|dial\s*code|lada)\b/i.test(combined)) {
       return { category: "standard", semantic: "phone_country_code" };
     }
+    if (/\b(phone\s*device\s*type|device\s*type|phone\s*type|tipo\s*de\s*tel[eé]fono)\b/i.test(combined)) {
+      return { category: "standard", semantic: "phone_device_type" };
+    }
     if (/\b(phone\s*ext|extension)\b/i.test(combined)) {
       return { category: "ignored", semantic: "phone_extension" };
     }
@@ -483,11 +519,56 @@
       return { category: "standard", semantic: "website" };
     }
     if (/\b(english|spanish|portuguese|french|german|language|idioma|ingles|espanol)\b/i.test(combined) &&
-        /\b(proficiency|level|fluency|reading|speaking|writing|cefr|nivel)\b/i.test(combined)) {
+        /\b(proficiency|level|fluency|reading|speaking|writing|comprehension|overall|listening|cefr|nivel)\b/i.test(combined)) {
       return { category: "standard", semantic: "language_proficiency" };
+    }
+    if (/\b(skills?|technical\s*skills|habilidades|competencias)\b/i.test(combined)) {
+      return { category: "standard", semantic: "skills" };
+    }
+    if (
+      adapterHint === "source" ||
+      /\b(how\s*did\s*you\s*hear|referral\s*source|hear\s*about\s*us|como\s*te\s*enteraste)\b/i.test(combined)
+    ) {
+      return { category: "standard", semantic: "how_did_you_hear" };
     }
     if (/\b(citizenship|nationality|ciudadania|nacionalidad|work\s*auth|authorized?\s*to\s*work|legally\s*auth|sponsor|sponsorship|visa\s*sponsor|itar)\b/i.test(combined)) {
       return { category: "standard", semantic: "citizenship_work_auth" };
+    }
+    if (/\b(18\s*years|at\s*least\s*18|age\s*18|over\s*18|legal\s*working\s*age|mayor\s*de\s*edad)\b/i.test(combined)) {
+      return { category: "standard", semantic: "screening_age_18_plus" };
+    }
+    if (/\b(basic\s*qualifications|minimum\s*qualifications|meet\s*all\s*(?:the\s*)?(?:basic|minimum)\s*requirements|requisitos\s*m[ií]nimos)\b/i.test(combined)) {
+      return { category: "standard", semantic: "screening_basic_qualifications" };
+    }
+    if (/\b(privacy\s*notice|privacy\s*policy|sensitive\s*personal\s*info|data\s*processing|aviso\s*de\s*privacidad|datos\s*personales)\b/i.test(combined)) {
+      return { category: "standard", semantic: "screening_privacy_notice" };
+    }
+    if (/\b(worked\s*(?:here|for\s*(?:this|us))\s*before|previously\s*employed|prior\s*employment|former\s*employee|trabajado\s*antes)\b/i.test(combined)) {
+      return { category: "standard", semantic: "screening_worked_here_before" };
+    }
+    if (/\b(relatives?|family\s*members?|intimate\s*relationship|close\s*personal\s*relationship|familiares)\b/i.test(combined)) {
+      return { category: "standard", semantic: "screening_relatives_at_company" };
+    }
+    if (/\b(government\s*official|public\s*official|public\s*sector|funcionario\s*p[uú]blico)\b/i.test(combined)) {
+      return { category: "standard", semantic: "screening_government_official" };
+    }
+    if (/\b(non.?compete|previous\s*employer\s*(?:agreement|restriction)|post.?employment\s*restriction|acuerdo\s*de\s*confidencialidad)\b/i.test(combined)) {
+      return { category: "standard", semantic: "screening_previous_employer_restriction" };
+    }
+    if (/\b(infonavit|fonacot)\b/i.test(combined)) {
+      return { category: "standard", semantic: "screening_infonavit_fonacot_loan" };
+    }
+    if (
+      field.autocomplete === "postal-code" ||
+      /\b(postal\s*code|zip\s*code|zip|codigo\s*postal|c\.p\.)\b/i.test(combined)
+    ) {
+      return { category: "standard", semantic: "postal_code" };
+    }
+    if (
+      field.autocomplete === "address-line2" ||
+      /\b(address\s*line\s*2|address\s*2|apt|suite|unit|interior|ext\.?\s*int|colonia)\b/i.test(combined)
+    ) {
+      return { category: "standard", semantic: "address_line_2" };
     }
     if (/\b(address|street|direccion|calle)\b/i.test(combined) || field.autocomplete === "street-address") {
       return { category: "standard", semantic: "address_line_1" };
@@ -553,8 +634,19 @@
     if (/\b(reading|lectura)\b/i.test(cleaned)) dimension = "reading";
     else if (/\b(speaking|oral|hablado|conversacion)\b/i.test(cleaned)) dimension = "speaking";
     else if (/\b(writing|written|escritura|escrito)\b/i.test(cleaned)) dimension = "writing";
+    else if (/\b(comprehension|overall|listening|general|comprension)\b/i.test(cleaned)) dimension = "general";
 
     return { language, dimension };
+  }
+
+  function extractPostalCode(address) {
+    const raw = String(address || "").trim();
+    if (!raw) return "";
+    const cpMatch = raw.match(/(?:c\.?p\.?|postal\s*code|zip)\s*[:#-]?\s*([A-Z0-9 -]{4,10})/i);
+    if (cpMatch) return cpMatch[1].trim();
+    const trailingDigits = raw.match(/\b(\d{5}(?:-\d{4})?)\b\s*$/);
+    if (trailingDigits) return trailingDigits[1];
+    return "";
   }
 
   function resolveStandardValue(field, profilePayload, context) {
@@ -574,14 +666,43 @@
       case "email":
         return profile.email || "";
       case "phone_country_code":
-        return normalize.extractCountryDialCode(profile.phone || "");
+        return normalize.extractCountryDialCode(
+          profile.phone || "",
+          profile.country || profile.primaryCitizenship || ""
+        );
+      case "phone_device_type":
+        return "Mobile";
       case "phone":
         return normalize.formatPhoneLike(profile.phone || "", field.placeholder || "", {
           stripCountryCode: context.hasPhoneCountryCodeField,
-          countryCode: normalize.extractCountryDialCode(profile.phone || ""),
+          countryCode: normalize.extractCountryDialCode(
+            profile.phone || "",
+            profile.country || profile.primaryCitizenship || ""
+          ),
         });
       case "address_line_1":
         return profile.address || "";
+      case "address_line_2":
+        return profile.addressLine2 || profile.address_line_2 || "";
+      case "postal_code":
+        return (
+          profile.postalCode ||
+          profile.postal_code ||
+          profile.zipCode ||
+          extractPostalCode(profile.address || "") ||
+          ""
+        );
+      case "skills":
+        return Array.isArray(career.skills) ? career.skills.filter(Boolean) : [];
+      case "how_did_you_hear": {
+        const opts = Array.isArray(field.optionLabels) ? field.optionLabels : [];
+        if (opts.length === 0) return "__FIRST_VALID_OPTION__";
+        const valid = opts.find((opt) => {
+          const t = String(opt || "").trim();
+          return t && !PLACEHOLDER_OPTION_PATTERN.test(t);
+        });
+        return valid || "";
+      }
       case "city":
         return profile.city || "";
       case "state":
@@ -625,8 +746,51 @@
             id: field.id,
             placeholder: field.placeholder,
           },
-          field.optionLabels || []
+          field.optionLabels || [],
+          {
+            postingCountry: context?.jobContext?.postingCountry || "",
+          }
         );
+      case "screening_age_18_plus":
+      case "screening_basic_qualifications":
+      case "screening_privacy_notice":
+      case "screening_worked_here_before":
+      case "screening_relatives_at_company":
+      case "screening_government_official":
+      case "screening_previous_employer_restriction":
+      case "screening_infonavit_fonacot_loan": {
+        const defaults = {
+          age18Plus: true,
+          meetsBasicQualifications: true,
+          acceptPrivacyNotice: true,
+          workedHereBefore: false,
+          relativesAtCompany: false,
+          governmentOfficial: false,
+          previousEmployerRestriction: false,
+          activeInfonavitFonacotLoan: false,
+          ...(profile.screeningDefaults && typeof profile.screeningDefaults === "object"
+            ? profile.screeningDefaults
+            : {}),
+        };
+        const keyMap = {
+          screening_age_18_plus: "age18Plus",
+          screening_basic_qualifications: "meetsBasicQualifications",
+          screening_privacy_notice: "acceptPrivacyNotice",
+          screening_worked_here_before: "workedHereBefore",
+          screening_relatives_at_company: "relativesAtCompany",
+          screening_government_official: "governmentOfficial",
+          screening_previous_employer_restriction: "previousEmployerRestriction",
+          screening_infonavit_fonacot_loan: "activeInfonavitFonacotLoan",
+        };
+        const boolVal = Boolean(defaults[keyMap[field.semantic]]);
+        const rawAnswer = boolVal ? "Yes" : "No";
+        const opts = Array.isArray(field.optionLabels) ? field.optionLabels : [];
+        if (opts.length > 0) {
+          const idx = normalize.normalizedMatch(opts, rawAnswer, [normalize.BOOLEAN_YES_NO]);
+          if (idx >= 0) return opts[idx];
+        }
+        return rawAnswer;
+      }
       default:
         return "";
     }
@@ -668,6 +832,10 @@
     if (field.tag === "select") {
       return String(field.el.value || "");
     }
+    if (field.tag === "button") {
+      const text = readElementText(field.el);
+      return PLACEHOLDER_OPTION_PATTERN.test(text) ? "" : text;
+    }
     if (field.isContentEditable) {
       return String(field.el.textContent || "").trim();
     }
@@ -689,6 +857,13 @@
         checked: Boolean(field.el.checked),
       };
     }
+    if (field.tag === "button") {
+      return {
+        field,
+        kind: "button_text",
+        value: readElementText(field.el),
+      };
+    }
     return {
       field,
       kind: "value",
@@ -705,9 +880,20 @@
     }
   }
 
+  function markOpenEndedReviewHighlight(el) {
+    if (!el || typeof el.setAttribute !== "function") return;
+    el.setAttribute("data-flowfru-filled", "true");
+    el.setAttribute("data-flowfru-review", "true");
+    if (el.style) {
+      el.style.outline = "2px solid #d97706";
+      el.style.backgroundColor = "#fffbeb";
+    }
+  }
+
   function clearFieldHighlight(el) {
     if (!el || typeof el.removeAttribute !== "function") return;
     el.removeAttribute("data-flowfru-filled");
+    el.removeAttribute("data-flowfru-review");
     if (el.style) {
       el.style.outline = "";
       el.style.backgroundColor = "";
@@ -774,19 +960,123 @@
     return options;
   }
 
-  function applyValueToField(field, rawValue, docOverride) {
-    const targetVal = String(rawValue ?? "").trim();
-    if (!targetVal) return false;
-    const activeDoc = docOverride || field._doc || (typeof document !== "undefined" ? document : null);
+  function selectMatchedComboboxOption(field, targetVal, options, hintTables) {
+    if (!Array.isArray(options) || options.length === 0) return false;
+    const optTexts = options.map(
+      (o) =>
+        readElementText(o) ||
+        String(o.getAttribute?.("aria-label") || o.getAttribute?.("data-value") || o.value || "").trim()
+    );
+    const optValues = options.map(
+      (o) => String(o.getAttribute?.("data-value") || o.value || readElementText(o) || "").trim()
+    );
 
-    const hintTables = normalize.detectFieldCategory([
-      field.label,
-      field.groupLabel,
-      field.name,
-      field.id,
-      field.semantic,
-    ]);
+    let matchIdx = -1;
+    if (targetVal === "__FIRST_VALID_OPTION__") {
+      matchIdx = optTexts.findIndex((t) => t && !PLACEHOLDER_OPTION_PATTERN.test(t));
+    } else {
+      matchIdx = normalize.normalizedMatch(optTexts, targetVal, hintTables);
+      if (matchIdx < 0) {
+        matchIdx = normalize.normalizedMatch(optValues, targetVal, hintTables);
+      }
+      if (matchIdx < 0) {
+        const targetLower = targetVal.toLowerCase();
+        matchIdx = optTexts.findIndex((t) => t.toLowerCase() === targetLower);
+      }
+    }
+    if (matchIdx < 0) return false;
 
+    const chosenOption = options[matchIdx];
+    const chosenText = optTexts[matchIdx] || targetVal;
+    safeInteractControl(chosenOption);
+    if (field.tag === "input" && String(field.el.value || "").trim() !== chosenText) {
+      setNativeValue(field.el, chosenText);
+    }
+    dispatchInputEvents(field.el, ["change", "blur"]);
+    markFieldHighlighted(field.el);
+    return true;
+  }
+
+  function prepareCustomComboboxInteraction(field, targetVal) {
+    if (isSubmitControl(field.el)) return false;
+    if (typeof field.el.focus === "function") {
+      field.el.focus();
+    }
+    safeInteractControl(field.el);
+    if (field.tag === "input") {
+      setNativeValue(field.el, targetVal);
+      dispatchInputEvents(field.el, ["keydown", "input", "keyup"], { key: targetVal.slice(-1) || "Unidentified" });
+    }
+    return true;
+  }
+
+  function finalizeComboboxFallback(field, targetVal) {
+    if (field.tag === "button") return false;
+    if (field.tag === "input" || field.isContentEditable) {
+      setNativeValue(field.el, targetVal);
+    }
+    dispatchInputEvents(field.el, ["keydown", "input", "keyup"], { key: "Enter" });
+    dispatchInputEvents(field.el, ["change", "blur"]);
+    markFieldHighlighted(field.el);
+    return true;
+  }
+
+  function waitForComboboxOptions(el, doc, { timeoutMs = 450, pollIntervalMs = 15 } = {}) {
+    const immediate = collectComboboxOptions(el, doc);
+    if (immediate.length > 0) return Promise.resolve(immediate);
+
+    return new Promise((resolve) => {
+      const startedAt = Date.now();
+      let settled = false;
+      let observer = null;
+      let timer = null;
+
+      const finish = (opts) => {
+        if (settled) return;
+        settled = true;
+        if (observer && typeof observer.disconnect === "function") {
+          try {
+            observer.disconnect();
+          } catch {
+            // Ignore cleanup errors
+          }
+        }
+        if (timer) clearTimeout(timer);
+        resolve(opts);
+      };
+
+      const check = () => {
+        const found = collectComboboxOptions(el, doc);
+        if (found.length > 0) {
+          finish(found);
+          return;
+        }
+        if (Date.now() - startedAt >= timeoutMs) {
+          finish([]);
+          return;
+        }
+        timer = setTimeout(check, pollIntervalMs);
+      };
+
+      const ObserverCtor = (doc && doc.defaultView && doc.defaultView.MutationObserver) ||
+        (typeof MutationObserver !== "undefined" ? MutationObserver : null);
+      if (ObserverCtor && doc && doc.body) {
+        try {
+          observer = new ObserverCtor(() => {
+            const found = collectComboboxOptions(el, doc);
+            if (found.length > 0) finish(found);
+          });
+          observer.observe(doc.body, { childList: true, subtree: true });
+        } catch {
+          observer = null;
+        }
+      }
+
+      timer = setTimeout(check, pollIntervalMs);
+    });
+  }
+
+  function applySimpleFieldValue(field, targetVal, hintTables) {
     if (field.kind === "radio_group") {
       const optionTexts = field.elements.map(
         (r) => String(r.getAttribute?.("aria-label") || r.value || "").trim()
@@ -832,62 +1122,6 @@
       return true;
     }
 
-    // Custom [role="combobox"] / aria-haspopup="listbox" controls
-    if (isCustomCombobox(field.el, activeDoc)) {
-      if (isSubmitControl(field.el)) return false;
-      if (typeof field.el.focus === "function") {
-        field.el.focus();
-      }
-      safeInteractControl(field.el);
-
-      // For searchable input comboboxes, seed text + key events so dynamic listboxes filter/render
-      if (field.tag === "input") {
-        setNativeValue(field.el, targetVal);
-        dispatchInputEvents(field.el, ["keydown", "input", "keyup"], { key: targetVal.slice(-1) || "Unidentified" });
-      }
-
-      const options = collectComboboxOptions(field.el, activeDoc);
-      if (options.length > 0) {
-        const optTexts = options.map(
-          (o) =>
-            readElementText(o) ||
-            String(o.getAttribute?.("aria-label") || o.getAttribute?.("data-value") || o.value || "").trim()
-        );
-        const optValues = options.map(
-          (o) => String(o.getAttribute?.("data-value") || o.value || readElementText(o) || "").trim()
-        );
-
-        let matchIdx = normalize.normalizedMatch(optTexts, targetVal, hintTables);
-        if (matchIdx < 0) {
-          matchIdx = normalize.normalizedMatch(optValues, targetVal, hintTables);
-        }
-        if (matchIdx < 0) {
-          const targetLower = targetVal.toLowerCase();
-          matchIdx = optTexts.findIndex((t) => t.toLowerCase() === targetLower);
-        }
-        if (matchIdx >= 0) {
-          const chosenOption = options[matchIdx];
-          const chosenText = optTexts[matchIdx] || targetVal;
-          safeInteractControl(chosenOption);
-          if (field.tag === "input" && String(field.el.value || "").trim() !== chosenText) {
-            setNativeValue(field.el, chosenText);
-          }
-          dispatchInputEvents(field.el, ["change", "blur"]);
-          markFieldHighlighted(field.el);
-          return true;
-        }
-      }
-
-      // Fallback if no [role="option"] rendered: set native value + Enter + change/blur
-      if (field.tag === "input" || field.isContentEditable) {
-        setNativeValue(field.el, targetVal);
-      }
-      dispatchInputEvents(field.el, ["keydown", "input", "keyup"], { key: "Enter" });
-      dispatchInputEvents(field.el, ["change", "blur"]);
-      markFieldHighlighted(field.el);
-      return true;
-    }
-
     // Standard text / email / tel / url / textarea / contenteditable
     setNativeValue(field.el, targetVal);
     dispatchInputEvents(field.el, ["keydown", "input", "keyup", "change", "blur"], {
@@ -895,6 +1129,111 @@
     });
     markFieldHighlighted(field.el);
     return true;
+  }
+
+  function applyArrayChipValues(field, items, docOverride, asyncMode) {
+    const cleanItems = items.map((s) => String(s || "").trim()).filter(Boolean);
+    if (cleanItems.length === 0) return asyncMode ? Promise.resolve(false) : false;
+
+    if (!asyncMode) {
+      if (field.tag === "input" && !isCustomCombobox(field.el, docOverride)) {
+        for (const item of cleanItems) {
+          setNativeValue(field.el, item);
+          dispatchInputEvents(field.el, ["keydown", "input", "keyup"], { key: "Enter" });
+        }
+        dispatchInputEvents(field.el, ["change", "blur"]);
+        markFieldHighlighted(field.el);
+        return true;
+      }
+      return applyValueToField(field, cleanItems.join(", "), docOverride);
+    }
+
+    return (async () => {
+      if (field.tag === "input") {
+        for (const item of cleanItems) {
+          if (isCustomCombobox(field.el, docOverride)) {
+            if (!prepareCustomComboboxInteraction(field, item)) continue;
+            const opts = await waitForComboboxOptions(field.el, docOverride, { timeoutMs: 120 });
+            if (!selectMatchedComboboxOption(field, item, opts, [])) {
+              dispatchInputEvents(field.el, ["keydown", "input", "keyup"], { key: "Enter" });
+            }
+          } else {
+            setNativeValue(field.el, item);
+            dispatchInputEvents(field.el, ["keydown", "input", "keyup"], { key: "Enter" });
+          }
+        }
+        dispatchInputEvents(field.el, ["change", "blur"]);
+        markFieldHighlighted(field.el);
+        return true;
+      }
+      return applyValueToFieldAsync(field, cleanItems.join(", "), docOverride);
+    })();
+  }
+
+  function applyValueToField(field, rawValue, docOverride) {
+    if (Array.isArray(rawValue)) {
+      return applyArrayChipValues(
+        field,
+        rawValue,
+        docOverride || field._doc || (typeof document !== "undefined" ? document : null),
+        false
+      );
+    }
+    const targetVal = String(rawValue ?? "").trim();
+    if (!targetVal) return false;
+    const activeDoc = docOverride || field._doc || (typeof document !== "undefined" ? document : null);
+
+    const hintTables = normalize.detectFieldCategory([
+      field.label,
+      field.groupLabel,
+      field.name,
+      field.id,
+      field.semantic,
+    ]);
+
+    if (isCustomCombobox(field.el, activeDoc)) {
+      if (!prepareCustomComboboxInteraction(field, targetVal)) return false;
+      const options = collectComboboxOptions(field.el, activeDoc);
+      if (selectMatchedComboboxOption(field, targetVal, options, hintTables)) {
+        return true;
+      }
+      return finalizeComboboxFallback(field, targetVal);
+    }
+
+    return applySimpleFieldValue(field, targetVal, hintTables);
+  }
+
+  async function applyValueToFieldAsync(field, rawValue, docOverride) {
+    if (Array.isArray(rawValue)) {
+      return applyArrayChipValues(
+        field,
+        rawValue,
+        docOverride || field._doc || (typeof document !== "undefined" ? document : null),
+        true
+      );
+    }
+    const targetVal = String(rawValue ?? "").trim();
+    if (!targetVal) return false;
+    const activeDoc = docOverride || field._doc || (typeof document !== "undefined" ? document : null);
+
+    const hintTables = normalize.detectFieldCategory([
+      field.label,
+      field.groupLabel,
+      field.name,
+      field.id,
+      field.semantic,
+    ]);
+
+    if (isCustomCombobox(field.el, activeDoc)) {
+      if (!prepareCustomComboboxInteraction(field, targetVal)) return false;
+      const options = await waitForComboboxOptions(field.el, activeDoc);
+      if (selectMatchedComboboxOption(field, targetVal, options, hintTables)) {
+        return true;
+      }
+      return finalizeComboboxFallback(field, targetVal);
+    }
+
+    return applySimpleFieldValue(field, targetVal, hintTables);
   }
 
   function restoreFieldSnapshot(snapshot) {
@@ -910,6 +1249,13 @@
       snapshot.field.el.checked = Boolean(snapshot.checked);
       clearFieldHighlight(snapshot.field.el);
       dispatchInputEvents(snapshot.field.el, ["input", "change", "blur"]);
+      return;
+    }
+    if (snapshot.kind === "button_text") {
+      snapshot.field.el.textContent = snapshot.value;
+      snapshot.field.el.innerText = snapshot.value;
+      clearFieldHighlight(snapshot.field.el);
+      dispatchInputEvents(snapshot.field.el, ["change", "blur"]);
       return;
     }
     setNativeValue(snapshot.field.el, snapshot.value);
@@ -1084,7 +1430,7 @@
   // ─── Form Scanning ────────────────────────────────────────────────────────
 
   const FIELD_SELECTORS =
-    'input, select, textarea, [contenteditable="true"], [role="combobox"], [role="textbox"]';
+    'input, select, textarea, [contenteditable="true"], [role="combobox"], [role="textbox"], [aria-haspopup="listbox"]';
 
   function scanFormFields(doc, url, options = {}) {
     const effectiveUrl = url || (doc && doc.location && doc.location.href) || "";
@@ -1109,7 +1455,14 @@
 
       const tag = String(el.tagName || "").toLowerCase();
       const type = String(el.type || (el.getAttribute && el.getAttribute("type")) || "").toLowerCase();
-      if (type === "hidden" || type === "submit" || type === "button" || type === "image" || type === "reset") {
+      const isListboxButton = tag === "button" && isCustomCombobox(el, doc);
+      if (
+        type === "hidden" ||
+        type === "submit" ||
+        type === "image" ||
+        type === "reset" ||
+        (type === "button" && !isListboxButton)
+      ) {
         continue;
       }
 
@@ -1175,7 +1528,7 @@
         placeholder: el.placeholder || "",
         autocomplete: el.autocomplete || (el.getAttribute && el.getAttribute("autocomplete")) || "",
         label: findFieldLabel(el, doc),
-        groupLabel: "",
+        groupLabel: findRowContextLabel(el),
         optionLabels:
           tag === "select"
             ? Array.from(el.options || []).map((o) => readElementText(o) || String(o.value || ""))
@@ -1208,14 +1561,33 @@
     const titleEl = doc && typeof doc.querySelector === "function"
       ? doc.querySelector("h1, [data-automation-id='jobPostingHeader'], .posting-headline h2")
       : null;
+    const locEl = doc && typeof doc.querySelector === "function"
+      ? doc.querySelector('[data-automation-id="locations"], [data-automation-id="jobPostingLocation"], .location, [class*="location"]')
+      : null;
     const descEl = doc && typeof doc.querySelector === "function"
       ? doc.querySelector('[data-automation-id="jobPostingDescription"], #content, .section-wrapper, main')
       : null;
+    const effectiveUrl = url || (doc && doc.location && doc.location.href) || "";
+    const jobTitle = readElementText(titleEl) || String((doc && doc.title) || "").trim();
+    const jobLocation = readElementText(locEl);
+    const jobDescription = readElementText(descEl).slice(0, 4000);
+    const postingCountry =
+      (normalize.extractMentionedCountry &&
+        (normalize.extractMentionedCountry(jobLocation) ||
+          normalize.extractMentionedCountry(jobTitle) ||
+          normalize.extractMentionedCountry(jobDescription.slice(0, 1000)))) ||
+      (/\/es-mx\b|\.mx\b/i.test(effectiveUrl)
+        ? "mexico"
+        : /\/en-us\b/i.test(effectiveUrl)
+          ? "united states"
+          : "");
     return {
-      url: url || (doc && doc.location && doc.location.href) || "",
-      jobTitle: readElementText(titleEl) || String((doc && doc.title) || "").trim(),
+      url: effectiveUrl,
+      jobTitle,
       company: "",
-      jobDescription: readElementText(descEl).slice(0, 4000),
+      jobLocation,
+      postingCountry,
+      jobDescription,
     };
   }
 
@@ -1360,11 +1732,72 @@
 
           const targetVal = resolveStandardValue(field, profilePayload, {
             hasPhoneCountryCodeField,
+            jobContext: scan.jobContext,
           });
-          if (!targetVal) continue;
+          if (!targetVal || (Array.isArray(targetVal) && targetVal.length === 0)) continue;
 
           const snapshot = captureFieldSnapshot(field);
           const applied = applyValueToField(field, targetVal, doc);
+          if (applied) {
+            batch.push(snapshot);
+            filledCount += 1;
+          }
+        }
+      } finally {
+        isApplyingProgrammatic = false;
+      }
+
+      if (batch.length > 0) {
+        lastUndoBatch = batch;
+      }
+
+      return {
+        ok: true,
+        adapterName: scan.adapterName,
+        filledCount,
+        skippedUserEditedCount,
+        skippedAlreadyFilledCount,
+        canUndo: lastUndoBatch.length > 0,
+        openEndedCount: scan.openEndedQuestions.length,
+        eeoFieldCount: scan.eeoFieldCount,
+        resumeStatus: scan.resumeStatus,
+      };
+    }
+
+    async function fillStandardFieldsAsync(profilePayload, options = {}) {
+      const { onlyEmpty = true, respectUserEdits = true } = options;
+      const scan = scanStep();
+      const standardFields = scan._fields.filter((f) => f.category === "standard");
+      const hasPhoneCountryCodeField = standardFields.some(
+        (f) => f.semantic === "phone_country_code"
+      );
+
+      const batch = [];
+      let filledCount = 0;
+      let skippedUserEditedCount = 0;
+      let skippedAlreadyFilledCount = 0;
+
+      isApplyingProgrammatic = true;
+      try {
+        for (const field of standardFields) {
+          if (respectUserEdits && isFieldUserEdited(field)) {
+            skippedUserEditedCount += 1;
+            continue;
+          }
+          const currentVal = readFieldCurrentValue(field);
+          if (onlyEmpty && currentVal) {
+            skippedAlreadyFilledCount += 1;
+            continue;
+          }
+
+          const targetVal = resolveStandardValue(field, profilePayload, {
+            hasPhoneCountryCodeField,
+            jobContext: scan.jobContext,
+          });
+          if (!targetVal || (Array.isArray(targetVal) && targetVal.length === 0)) continue;
+
+          const snapshot = captureFieldSnapshot(field);
+          const applied = await applyValueToFieldAsync(field, targetVal, doc);
           if (applied) {
             batch.push(snapshot);
             filledCount += 1;
@@ -1395,7 +1828,7 @@
      * Zero-cache in-flight EEO Response fill (ADR-0007).
      * Requires explicit eeoOptIn === true. Never retains eeoData on session state.
      */
-    function fillEeoFields(eeoData, { eeoOptIn = false } = {}) {
+    function fillEeoFields(eeoData, { eeoOptIn = false, appendToUndoBatch = false } = {}) {
       if (eeoOptIn !== true) {
         return {
           ok: false,
@@ -1427,7 +1860,52 @@
       }
 
       if (batch.length > 0) {
-        lastUndoBatch = batch;
+        lastUndoBatch = appendToUndoBatch ? [...lastUndoBatch, ...batch] : batch;
+      }
+
+      return {
+        ok: true,
+        filledCount,
+        canUndo: lastUndoBatch.length > 0,
+      };
+    }
+
+    async function fillEeoFieldsAsync(
+      eeoData,
+      { eeoOptIn = false, appendToUndoBatch = false } = {}
+    ) {
+      if (eeoOptIn !== true) {
+        return {
+          ok: false,
+          code: "EEO_OPT_OUT",
+          error: "EEO Response autofill is OFF. Enable opt-in in Privacy settings first.",
+          filledCount: 0,
+        };
+      }
+
+      const scan = scanStep();
+      const eeoFields = scan._fields.filter((f) => f.category === "eeo");
+      const batch = [];
+      let filledCount = 0;
+
+      isApplyingProgrammatic = true;
+      try {
+        for (const field of eeoFields) {
+          if (isFieldUserEdited(field)) continue;
+          const targetVal = resolveEeoValue(field, eeoData);
+          if (!targetVal) continue;
+          const snapshot = captureFieldSnapshot(field);
+          if (await applyValueToFieldAsync(field, targetVal, doc)) {
+            batch.push(snapshot);
+            filledCount += 1;
+          }
+        }
+      } finally {
+        isApplyingProgrammatic = false;
+      }
+
+      if (batch.length > 0) {
+        lastUndoBatch = appendToUndoBatch ? [...lastUndoBatch, ...batch] : batch;
       }
 
       return {
@@ -1440,7 +1918,7 @@
     /**
      * Explicit-click-only insertion for a reviewed open-ended answer.
      */
-    function insertOpenEndedAnswer(fieldId, answerText) {
+    function insertOpenEndedAnswer(fieldId, answerText, options = {}) {
       const text = String(answerText ?? "").trim();
       if (!text) {
         return { ok: false, error: "Answer text cannot be empty." };
@@ -1468,11 +1946,85 @@
         return { ok: false, error: "Could not insert answer into the target field." };
       }
 
-      lastUndoBatch = [snapshot];
+      markOpenEndedReviewHighlight(field.el);
+      lastUndoBatch = options.appendToUndoBatch ? [...lastUndoBatch, snapshot] : [snapshot];
       return {
         ok: true,
         fieldId,
-        canUndo: true,
+        canUndo: lastUndoBatch.length > 0,
+      };
+    }
+
+    /**
+     * Batch-fills drafted open-ended answers for human review (never clicks Submit).
+     */
+    function fillOpenEndedAnswers(answers = [], options = {}) {
+      const onlyEmpty = options.onlyEmpty !== false;
+      const respectUserEdits = options.respectUserEdits !== false;
+      const appendToUndoBatch = options.appendToUndoBatch === true;
+
+      if (!Array.isArray(answers) || answers.length === 0) {
+        return {
+          ok: true,
+          filledCount: 0,
+          skippedUserEditedCount: 0,
+          filledFieldIds: [],
+          canUndo: lastUndoBatch.length > 0,
+        };
+      }
+
+      if (lastFieldsById.size === 0) {
+        scanStep();
+      }
+
+      const batch = [];
+      const filledFieldIds = [];
+      let filledCount = 0;
+      let skippedUserEditedCount = 0;
+
+      for (const item of answers) {
+        const fieldId = item && typeof item.fieldId === "string" ? item.fieldId : "";
+        const text = item && typeof item.answer === "string" ? item.answer.trim() : "";
+        if (!fieldId || !text) continue;
+
+        let field = lastFieldsById.get(fieldId);
+        if (!field) {
+          scanStep();
+          field = lastFieldsById.get(fieldId);
+        }
+        if (!field || field.category !== "open_ended") continue;
+
+        if (respectUserEdits && isFieldUserEdited(field)) {
+          skippedUserEditedCount++;
+          continue;
+        }
+        if (onlyEmpty && readFieldCurrentValue(field)) {
+          continue;
+        }
+
+        const snapshot = captureFieldSnapshot(field);
+        isApplyingProgrammatic = true;
+        let applied = false;
+        try {
+          applied = applyValueToField(field, text, doc);
+        } finally {
+          isApplyingProgrammatic = false;
+        }
+        if (applied) {
+          markOpenEndedReviewHighlight(field.el);
+          batch.push(snapshot);
+          filledFieldIds.push(fieldId);
+          filledCount++;
+        }
+      }
+
+      lastUndoBatch = appendToUndoBatch ? [...lastUndoBatch, ...batch] : batch;
+      return {
+        ok: true,
+        filledCount,
+        skippedUserEditedCount,
+        filledFieldIds,
+        canUndo: lastUndoBatch.length > 0,
       };
     }
 
@@ -1514,13 +2066,22 @@
       if (el) userEditedElements.add(el);
     }
 
+    function getFieldElement(fieldId) {
+      const field = lastFieldsById.get(fieldId);
+      return field ? field.el || null : null;
+    }
+
     return {
       scanStep,
       fillStandardFields,
+      fillStandardFieldsAsync,
       fillEeoFields,
+      fillEeoFieldsAsync,
       insertOpenEndedAnswer,
+      fillOpenEndedAnswers,
       attachResumePdf,
       undoLastFill,
+      getFieldElement,
       markUserEdited: markUserEditedForTest,
     };
   }

@@ -1,12 +1,14 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import type { CloudResumeProfile, CvDiffEntry, StructuredResumeContent } from "@/lib/types";
 import {
+  normalizeStructuredResume,
   projectLanguagesForResume,
   resolveStructuredResumeContent,
   type LanguageProficiencyEntry,
 } from "@/lib/structured-resume";
+import { useByokStatus } from "@/lib/llm/byok-client";
 import {
   syncPaperToStructured,
   syncStructuredToPaper,
@@ -56,6 +58,11 @@ export function CvSplitEditor({
   onOpenTailor,
   tailorLabel,
 }: CvSplitEditorProps) {
+  const { status: byokStatus } = useByokStatus();
+  const hasAiConnection = byokStatus.configured;
+  const [reParsingAi, setReParsingAi] = useState(false);
+  const [aiReparseError, setAiReparseError] = useState<string | null>(null);
+
   const structuredContent = useMemo(
     () =>
       resolveStructuredResumeContent({
@@ -88,6 +95,40 @@ export function CvSplitEditor({
       structuredContent: nextStructured,
       content: nextMarkdown,
     });
+  };
+
+  const handleSmartReparseWithAi = async () => {
+    const rawText = profile.content?.trim();
+    if (!rawText || !hasAiConnection || reParsingAi) return;
+    setAiReparseError(null);
+    setReParsingAi(true);
+    try {
+      const res = await fetch("/api/cv/reparse-ai", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rawText }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data || typeof data !== "object" || typeof data.error === "string") {
+        setAiReparseError(
+          typeof data?.error === "string" && data.error.trim()
+            ? data.error
+            : `Smart Re-parse with AI failed (HTTP ${res.status}).`
+        );
+        return;
+      }
+      const nextStructured = normalizeStructuredResume(data.structuredContent);
+      if (nextStructured) {
+        onDocumentChange({
+          structuredContent: nextStructured,
+          content: syncStructuredToPaper(nextStructured),
+        });
+      }
+    } catch {
+      setAiReparseError("Network error during Smart Re-parse with AI.");
+    } finally {
+      setReParsingAi(false);
+    }
   };
 
   const handleDownloadPdfFromBar = (options: {
@@ -169,6 +210,20 @@ export function CvSplitEditor({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={!hasAiConnection || !profile.content?.trim() || isMutating || reParsingAi}
+            onClick={handleSmartReparseWithAi}
+            title={
+              hasAiConnection
+                ? "Re-extract structured sections using your AI Connection"
+                : "Configure an AI Connection in Settings to enable Smart Re-parse with AI"
+            }
+            className="rounded-full border border-line bg-white px-3.5 py-1.5 text-xs font-semibold text-ink transition-colors hover:border-sky-deep/40 hover:bg-sky-soft/40 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {reParsingAi ? "Re-parsing with AI…" : "Smart Re-parse with AI"}
+          </button>
+
           {onOpenTailor && (
             <button
               type="button"
@@ -191,6 +246,14 @@ export function CvSplitEditor({
       </div>
 
       {/* Split-Screen Editor & Live Paper Preview */}
+      {aiReparseError && (
+        <div
+          role="alert"
+          className="no-print rounded-2xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-medium text-rose-800"
+        >
+          {aiReparseError}
+        </div>
+      )}
       <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(0,0.88fr)_minmax(0,1.12fr)]">
         {/* Left Pane: Structured Section Cards */}
         <div className="no-print space-y-4">

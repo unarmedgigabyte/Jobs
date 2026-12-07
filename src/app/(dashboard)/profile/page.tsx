@@ -4,6 +4,7 @@ import {
   type CandidateProfileAndEeoView,
 } from "@/lib/profile-service";
 import { ProfileWorkspace } from "@/components/profile/ProfileWorkspace";
+import { DEFAULT_SCREENING_DEFAULTS } from "@/lib/screening-defaults";
 
 export default async function ProfilePage({
   searchParams,
@@ -39,6 +40,7 @@ export default async function ProfilePage({
     hideRestrictedCitizenshipJobs: false,
     employmentTypes: [],
     languageProficiencies: [],
+    screeningDefaults: DEFAULT_SCREENING_DEFAULTS,
     syncedResumeId: null,
     syncedCareer: null,
   };

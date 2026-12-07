@@ -15,15 +15,24 @@
           <p class="brand-sub">Job Clipper &amp; Application Autofill</p>
         </div>
       </div>
-      <button
-        id="btn-toggle-settings"
-        type="button"
-        class="icon-btn hidden"
-        title="Connection &amp; Privacy settings"
-        aria-expanded="false"
-      >
-        Settings
-      </button>
+      <div class="inline-actions">
+        <button
+          id="btn-open-settings"
+          type="button"
+          class="icon-btn hidden"
+          title="Open FlowFRU Settings"
+        >
+          Settings
+        </button>
+        <button
+          id="btn-disconnect-wipe"
+          type="button"
+          class="icon-btn icon-btn-danger hidden"
+          title="Disconnect and wipe RAM cache"
+        >
+          Disconnect
+        </button>
+      </div>
     </header>
 
     <main class="container">
@@ -138,7 +147,7 @@
         </form>
       </section>
 
-      <!-- View 3: Connected Workspace (Application Autofill + Job Clipper) -->
+      <!-- View 3: Connected Workspace (Application Autofill + External Job Scanner) -->
       <section id="view-main" class="stack hidden">
         <!-- Connection Status Summary -->
         <div class="status-bar">
@@ -149,30 +158,7 @@
               <div id="status-resume" class="status-secondary">Active Resume: —</div>
             </div>
           </div>
-          <span id="status-eeo-badge" class="pill pill-muted">EEO: OFF</span>
         </div>
-
-        <!-- Collapsible Settings & Disconnect Panel -->
-        <section id="settings-panel" class="card card-subtle hidden" aria-label="Privacy and Connection Settings">
-          <div class="settings-row">
-            <div>
-              <div class="settings-label">EEO Response Autofill</div>
-              <div class="settings-help">Zero-cache in-flight only; never stored locally or in session RAM.</div>
-            </div>
-            <label class="switch" for="settings-eeo-opt-in">
-              <input id="settings-eeo-opt-in" type="checkbox" />
-              <span class="switch-label">Enable</span>
-            </label>
-          </div>
-          <div id="settings-token-meta" class="settings-help"></div>
-          <button
-            id="btn-disconnect-wipe"
-            type="button"
-            class="btn btn-danger btn-full"
-          >
-            Disconnect &amp; Wipe RAM
-          </button>
-        </section>
 
         <!-- Mode Switcher -->
         <nav class="tab-bar" role="tablist" aria-label="Extension workspace">
@@ -194,7 +180,7 @@
             aria-selected="true"
             aria-controls="panel-clipper"
           >
-            Clip Job Posting
+            External Job Scanner
           </button>
         </nav>
 
@@ -202,14 +188,8 @@
         <section id="panel-autofill" class="stack hidden" role="tabpanel" aria-labelledby="tab-autofill">
           <section class="card" aria-labelledby="autofill-heading">
             <div class="card-header">
-              <div>
-                <h2 id="autofill-heading" class="section-title">Application Autofill</h2>
-                <p id="af-step-summary" class="status-secondary">Inspecting ATS form step…</p>
-              </div>
-              <div class="inline-actions">
-                <span id="af-adapter-badge" class="pill pill-sky">ATS</span>
-                <button id="btn-rescan-step" type="button" class="link-btn">Re-scan</button>
-              </div>
+              <h2 id="autofill-heading" class="section-title">Application Autofill</h2>
+              <button id="btn-rescan-step" type="button" class="link-btn">Re-scan</button>
             </div>
 
             <div id="af-step-banner" class="notice notice-info hidden" role="status"></div>
@@ -218,7 +198,7 @@
 
             <div class="action-row">
               <button id="btn-fill-step" type="button" class="btn btn-primary btn-grow">
-                Scan &amp; Fill This Step
+                AutoFill
               </button>
               <button id="btn-undo-autofill" type="button" class="btn btn-secondary" disabled>
                 Undo
@@ -226,55 +206,17 @@
             </div>
           </section>
 
-          <!-- Resume / CV Already-Uploaded Check & ATS Vector PDF Attachment -->
-          <section id="af-resume-card" class="card" aria-labelledby="af-resume-heading">
+          <!-- Open-Ended Questions Compact Card (hidden completely when 0 questions exist) -->
+          <section id="af-open-ended-card" class="card hidden" aria-labelledby="af-open-ended-heading">
             <div class="card-header">
-              <div>
-                <h3 id="af-resume-heading" class="subsection-title">Active ATS Vector PDF</h3>
-                <p id="af-resume-status" class="status-secondary">Checking resume upload input…</p>
-              </div>
-              <span id="af-resume-badge" class="pill pill-muted">Checking</span>
-            </div>
-
-            <div id="af-resume-feedback" class="notice notice-info hidden" role="status"></div>
-
-            <div class="stack-sm">
-              <button id="btn-attach-resume" type="button" class="btn btn-primary btn-full hidden">
-                Attach Active ATS Vector PDF
-              </button>
-              <button id="btn-replace-resume" type="button" class="btn btn-secondary btn-full hidden">
-                Replace with Active ATS Vector PDF
-              </button>
-              <button id="btn-download-resume" type="button" class="btn btn-secondary btn-full">
-                Download Active ATS Vector PDF
-              </button>
-            </div>
-          </section>
-
-          <!-- Voluntary EEO Response (Zero-Cache In-Flight Opt-In) -->
-          <section id="af-eeo-card" class="card card-subtle" aria-labelledby="af-eeo-heading">
-            <div class="card-header">
-              <div>
-                <h3 id="af-eeo-heading" class="subsection-title">Voluntary EEO Response</h3>
-                <p id="af-eeo-status" class="status-secondary">Zero-cache in-flight · OFF by default</p>
-              </div>
-              <button id="btn-fill-eeo" type="button" class="btn btn-secondary btn-sm" disabled>
-                Fill EEO Fields
-              </button>
-            </div>
-            <div id="af-eeo-feedback" class="notice notice-info hidden" role="status"></div>
-          </section>
-
-          <!-- Open-Ended Question Review & Interactive Prompt Box -->
-          <section id="af-open-ended-card" class="card" aria-labelledby="af-open-ended-heading">
-            <div class="card-header">
-              <div>
-                <h3 id="af-open-ended-heading" class="subsection-title">Open-Ended Questions</h3>
-                <p id="af-open-ended-sub" class="status-secondary">
-                  Always reviewed first — never auto-inserted without your click.
-                </p>
-              </div>
+              <h3 id="af-open-ended-heading" class="subsection-title">Open-Ended Questions</h3>
               <span id="af-open-ended-count" class="pill pill-muted">0</span>
+            </div>
+            <div id="af-burble-cta" class="notice notice-info hidden">
+              <span>No verified Career Memory yet.</span>
+              <button id="btn-start-burble" type="button" class="btn btn-primary btn-sm">
+                Start Burble Interview
+              </button>
             </div>
             <div id="open-ended-list" class="stack"></div>
           </section>

@@ -12,6 +12,7 @@ import {
 } from "@/lib/structured-resume";
 import { createClient, getRequestAuthUser } from "@/lib/supabase/server";
 import { runWithMissingUserRowFallback } from "@/lib/supabase/user-row-fallback";
+import { runWithResumeProfileSchemaCacheFallback } from "@/lib/supabase/schema-cache-fallback";
 import type { PdfStyleProfile } from "@/lib/pdf/style-dna";
 import type { CloudResumeProfile } from "@/lib/types";
 
@@ -463,27 +464,33 @@ export async function createResumeProfileRecord(
   const hasActive = (activeRows?.length ?? 0) > 0;
   const shouldActivate = hasActive ? Boolean(input.isActive) : true;
 
+  const insertPayload: TableInsert<"resume_profiles"> = {
+    user_id: user.id,
+    name,
+    target_role: targetRole,
+    content,
+    structured_content: structuredContent as unknown as Json,
+    parsed_skills: parsedSkills,
+    is_active: shouldActivate,
+    is_master: input.isMaster ?? !hasActive,
+    original_file_path: input.originalFilePath ?? null,
+    style_profile: (input.styleProfile ?? null) as unknown as Json | null,
+    has_user_edits: input.hasUserEdits ?? false,
+  };
+
   const {
     result: { data, error },
     userUpsertError,
   } = await runWithMissingUserRowFallback(supabase, user, () =>
-    supabase
-      .from("resume_profiles")
-      .insert({
-        user_id: user.id,
-        name,
-        target_role: targetRole,
-        content,
-        structured_content: structuredContent as unknown as Json,
-        parsed_skills: parsedSkills,
-        is_active: shouldActivate,
-        is_master: input.isMaster ?? !hasActive,
-        original_file_path: input.originalFilePath ?? null,
-        style_profile: (input.styleProfile ?? null) as unknown as Json | null,
-        has_user_edits: input.hasUserEdits ?? false,
-      })
-      .select("*")
-      .single()
+    runWithResumeProfileSchemaCacheFallback({
+      payload: insertPayload,
+      write: (payload) =>
+        supabase
+          .from("resume_profiles")
+          .insert(payload)
+          .select("*")
+          .single(),
+    })
   );
 
   if (userUpsertError) {
@@ -587,13 +594,24 @@ export async function overrideResumeProfileRecord(
     patch.has_user_edits = true;
   }
 
-  const { data, error } = await supabase
-    .from("resume_profiles")
-    .update(patch)
-    .eq("id", trimmedId)
-    .eq("user_id", user.id)
-    .select("*")
-    .maybeSingle();
+  const { data, error } = await runWithResumeProfileSchemaCacheFallback({
+    payload: patch,
+    write: (payload) =>
+      supabase
+        .from("resume_profiles")
+        .update(payload)
+        .eq("id", trimmedId)
+        .eq("user_id", user.id)
+        .select("*")
+        .maybeSingle(),
+    onAllColumnsStripped: () =>
+      supabase
+        .from("resume_profiles")
+        .select("*")
+        .eq("id", trimmedId)
+        .eq("user_id", user.id)
+        .maybeSingle(),
+  });
 
   if (error) {
     throw new ResumeProfilePersistenceError(
@@ -764,13 +782,24 @@ export async function updateResumeProfileRecord(
     );
   }
 
-  const { data, error } = await supabase
-    .from("resume_profiles")
-    .update(patch)
-    .eq("id", trimmedId)
-    .eq("user_id", user.id)
-    .select("*")
-    .maybeSingle();
+  const { data, error } = await runWithResumeProfileSchemaCacheFallback({
+    payload: patch,
+    write: (payload) =>
+      supabase
+        .from("resume_profiles")
+        .update(payload)
+        .eq("id", trimmedId)
+        .eq("user_id", user.id)
+        .select("*")
+        .maybeSingle(),
+    onAllColumnsStripped: () =>
+      supabase
+        .from("resume_profiles")
+        .select("*")
+        .eq("id", trimmedId)
+        .eq("user_id", user.id)
+        .maybeSingle(),
+  });
 
   if (error) {
     throw new ResumeProfilePersistenceError(
@@ -1053,17 +1082,28 @@ export async function uploadResumeOriginalRecord(
     );
   }
 
-  const { data, error: updateError } = await supabase
-    .from("resume_profiles")
-    .update({
+  const { data, error: updateError } = await runWithResumeProfileSchemaCacheFallback({
+    payload: {
       original_file_path: storagePath,
       style_profile: styleProfile as unknown as Json,
       has_user_edits: false,
-    })
-    .eq("id", trimmedId)
-    .eq("user_id", user.id)
-    .select("*")
-    .maybeSingle();
+    },
+    write: (payload) =>
+      supabase
+        .from("resume_profiles")
+        .update(payload)
+        .eq("id", trimmedId)
+        .eq("user_id", user.id)
+        .select("*")
+        .maybeSingle(),
+    onAllColumnsStripped: () =>
+      supabase
+        .from("resume_profiles")
+        .select("*")
+        .eq("id", trimmedId)
+        .eq("user_id", user.id)
+        .maybeSingle(),
+  });
 
   if (updateError) {
     throw new ResumeProfilePersistenceError(

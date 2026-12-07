@@ -170,23 +170,94 @@ export async function handleDeleteCareerInterviewSession(
   }
 }
 
+function wantsSseStream(request: Request, body: Record<string, unknown>): boolean {
+  if (body.stream === true) return true;
+  const accept = request.headers.get("accept") ?? "";
+  if (accept.includes("text/event-stream")) return true;
+  try {
+    const url = new URL(request.url);
+    return url.searchParams.get("stream") === "1";
+  } catch {
+    return false;
+  }
+}
+
+function formatSseEvent(event: string, data: unknown): string {
+  return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+}
+
 export async function handleCareerInterviewTurn(
   request: Request,
   id: string,
   deps: CareerInterviewDeps = {}
-): Promise<NextResponse> {
+): Promise<Response> {
   try {
     const body = await readJsonBody(request);
-    const result = await executeCareerInterviewTurn(
-      id,
-      {
-        message: body.message,
-        provider: body.provider,
-        model: body.model,
+    const streamMode = wantsSseStream(request, body);
+
+    if (!streamMode) {
+      const result = await executeCareerInterviewTurn(
+        id,
+        {
+          message: body.message,
+          provider: body.provider,
+          model: body.model,
+        },
+        deps
+      );
+      return NextResponse.json(result, { status: 200 });
+    }
+
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        const send = (event: string, data: unknown) => {
+          controller.enqueue(encoder.encode(formatSseEvent(event, data)));
+        };
+
+        try {
+          send("status", { stage: "thinking" });
+          const result = await executeCareerInterviewTurn(
+            id,
+            {
+              message: body.message,
+              provider: body.provider,
+              model: body.model,
+            },
+            deps,
+            {
+              onToken: (delta) => {
+                send("token", { text: delta });
+              },
+            }
+          );
+          send("done", result);
+        } catch (err) {
+          const errRes = mapCareerInterviewErrorToResponse(err);
+          const errBody = await errRes.json().catch(() => ({
+            error: "Unexpected error during Career Interview turn.",
+          }));
+          send("error", {
+            error:
+              typeof (errBody as { error?: unknown }).error === "string"
+                ? (errBody as { error: string }).error
+                : "Career Interview turn failed.",
+            status: errRes.status,
+          });
+        } finally {
+          controller.close();
+        }
       },
-      deps
-    );
-    return NextResponse.json(result, { status: 200 });
+    });
+
+    return new Response(stream, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive",
+      },
+    });
   } catch (error) {
     return mapCareerInterviewErrorToResponse(error);
   }

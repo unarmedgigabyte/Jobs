@@ -3,6 +3,7 @@ import {
   runPairWithMissingUserRowFallback,
   runWithMissingUserRowFallback,
 } from "@/lib/supabase/user-row-fallback";
+import { runWithResumeProfileSchemaCacheFallback } from "@/lib/supabase/schema-cache-fallback";
 import type { SupabaseLikeClient } from "@/lib/supabase/client-like";
 import type { Json } from "@/lib/db-types";
 import { decryptFieldOrEmpty, encryptField } from "@/lib/encryption";
@@ -664,7 +665,7 @@ export async function completeOnboarding(
   const parsedSkills =
     structuredContent.skills.length > 0 ? structuredContent.skills : draft.skills ?? [];
 
-  const resumeInsertQuery = supabase.from("resume_profiles").insert({
+  const resumeInsertPayload = {
     user_id: user.id,
     name: resumeName,
     target_role: targetRole,
@@ -676,19 +677,22 @@ export async function completeOnboarding(
     has_user_edits: false,
     is_active: true,
     is_master: true,
+  };
+
+  const resumeInsertResult = await runWithResumeProfileSchemaCacheFallback({
+    payload: resumeInsertPayload,
+    write: async (payload) => {
+      const query = supabase.from("resume_profiles").insert(payload);
+      if (typeof query.select === "function") {
+        return query.select("id").single();
+      }
+      return query;
+    },
   });
 
-  let createdResumeId: string | null = null;
-  let resumeError: { message: string } | null = null;
-
-  if (typeof resumeInsertQuery.select === "function") {
-    const res = await resumeInsertQuery.select("id").single();
-    resumeError = res.error;
-    createdResumeId = res.data?.id ?? null;
-  } else {
-    const res = await resumeInsertQuery;
-    resumeError = res.error;
-  }
+  const resumeError = resumeInsertResult.error;
+  const createdResumeId =
+    (resumeInsertResult as { data?: { id?: string } | null }).data?.id ?? null;
 
   if (resumeError) {
     throw new OnboardingPersistenceError(

@@ -33,3 +33,7 @@ BEGIN
   END IF;
 END
 $$;
+
+-- Reload PostgREST schema cache so new columns are immediately visible to API clients
+NOTIFY pgrst, 'reload schema';
+
