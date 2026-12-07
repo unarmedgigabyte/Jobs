@@ -189,6 +189,16 @@ function applyRowDefaults(table: CanonicalTableName, input: AnyRow): AnyRow {
         synced_resume_id: base.synced_resume_id ?? null,
         synced_career_json: base.synced_career_json ?? null,
         languages_json: base.languages_json ?? [],
+        screening_defaults_json: base.screening_defaults_json ?? {
+          age18Plus: true,
+          meetsBasicQualifications: true,
+          acceptPrivacyNotice: true,
+          workedHereBefore: false,
+          relativesAtCompany: false,
+          governmentOfficial: false,
+          previousEmployerRestriction: false,
+          activeInfonavitFonacotLoan: false,
+        },
         created_at: base.created_at ?? now,
         updated_at: base.updated_at ?? now,
       };
