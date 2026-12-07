@@ -440,6 +440,16 @@ test("Slice 3: GET /api/extension/profile returns autofill fields including 4-di
         experience: Array<{ company: string }>;
         education: Array<{ school: string }>;
       } | null;
+      screeningDefaults: {
+        age18Plus: boolean;
+        meetsBasicQualifications: boolean;
+        acceptPrivacyNotice: boolean;
+        workedHereBefore: boolean;
+        relativesAtCompany: boolean;
+        governmentOfficial: boolean;
+        previousEmployerRestriction: boolean;
+        activeInfonavitFonacotLoan: boolean;
+      };
     };
     activeResume: { id: string; name: string } | null;
   };
@@ -469,6 +479,16 @@ test("Slice 3: GET /api/extension/profile returns autofill fields including 4-di
   );
   assert.equal(profileBody.profile.syncedCareer?.experience[0]?.company, "Kavak");
   assert.equal(profileBody.profile.syncedCareer?.education[0]?.school, "ITESM");
+  assert.deepEqual(profileBody.profile.screeningDefaults, {
+    age18Plus: true,
+    meetsBasicQualifications: true,
+    acceptPrivacyNotice: true,
+    workedHereBefore: false,
+    relativesAtCompany: false,
+    governmentOfficial: false,
+    previousEmployerRestriction: false,
+    activeInfonavitFonacotLoan: false,
+  });
   assert.equal(profileBody.activeResume?.name, "Analytics Lead CV");
 
   // Isolated GET /api/extension/eeo returns decrypted EEO with strict no-store headers
@@ -494,6 +514,61 @@ test("Slice 3: GET /api/extension/profile returns autofill fields including 4-di
     raceEthnicity: "Hispanic or Latino",
     veteranStatus: "I am not a veteran",
     disabilityStatus: "No, I do not have a disability",
+  });
+});
+
+test("GET /api/extension/profile returns normalized screeningDefaults with fallback for legacy profiles and customized overrides", async () => {
+  const store = createInMemorySupabaseStore();
+  const user = seedAuthUser(store, {
+    email: "legacy.screening@example.com",
+    createPublicUser: true,
+  });
+  store.tables.profiles.push({
+    id: "prof-legacy-ext",
+    user_id: user.id,
+    full_name: "Legacy Candidate",
+    headline: null,
+    linkedin: null,
+    city: null,
+    region: null,
+    country: null,
+    primary_citizenship: "MX",
+    secondary_citizenship: null,
+    apply_scope: "specific",
+    apply_countries: ["MX"],
+    hide_restricted_citizenship_jobs: false,
+    employment_types: [],
+    phone_encrypted: null,
+    address_encrypted: null,
+    synced_resume_id: null,
+    synced_career_json: null,
+    languages_json: [],
+    screening_defaults_json: {
+      workedHereBefore: true,
+      activeInfonavitFonacotLoan: true,
+    },
+    created_at: "2026-01-01T00:00:00.000Z",
+    updated_at: "2026-01-01T00:00:00.000Z",
+  });
+
+  const { token } = await issueTokenForUser(store, user.id);
+  const res = await handleGetExtensionProfile(
+    makeExtRequest("http://localhost:3000/api/extension/profile", { token }),
+    { supabase: store.asServiceRole() as never }
+  );
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as {
+    profile: { screeningDefaults: Record<string, boolean> };
+  };
+  assert.deepEqual(body.profile.screeningDefaults, {
+    age18Plus: true,
+    meetsBasicQualifications: true,
+    acceptPrivacyNotice: true,
+    workedHereBefore: true,
+    relativesAtCompany: false,
+    governmentOfficial: false,
+    previousEmployerRestriction: false,
+    activeInfonavitFonacotLoan: true,
   });
 });
 

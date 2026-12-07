@@ -18,6 +18,12 @@ import {
   type LanguageProficiencyEntry,
 } from "@/lib/structured-resume";
 import {
+  normalizeScreeningDefaults,
+  SCREENING_DEFAULT_FIELDS,
+  type ScreeningDefaultKey,
+  type ScreeningDefaults,
+} from "@/lib/screening-defaults";
+import {
   PROFILE_EMPLOYMENT_TYPES,
   formatApplyScopeSummary,
   formatEmploymentTypesSummary,
@@ -76,6 +82,9 @@ export function ProfileWorkspace({
   const [languageProficiencies, setLanguageProficiencies] = useState<LanguageProficiencyEntry[]>(
     () => normalizeLanguageProficiencies(profile.languageProficiencies)
   );
+  const [screeningDefaults, setScreeningDefaults] = useState<ScreeningDefaults>(() =>
+    normalizeScreeningDefaults(profile.screeningDefaults)
+  );
   const [isEmploymentOpen, setIsEmploymentOpen] = useState(false);
   const employmentDropdownRef = useRef<HTMLDivElement>(null);
 
@@ -116,6 +125,13 @@ export function ProfileWorkspace({
     setEmploymentTypes((prev) =>
       prev.includes(type) ? prev.filter((item) => item !== type) : [...prev, type]
     );
+  };
+
+  const setScreeningDefaultValue = (key: ScreeningDefaultKey, value: boolean) => {
+    setScreeningDefaults((prev) => ({
+      ...prev,
+      [key]: value,
+    }));
   };
 
   const applySummary = formatApplyScopeSummary(applyScope, applyCountries);
@@ -569,7 +585,83 @@ export function ProfileWorkspace({
           />
         </section>
 
-        {/* Card 4: Isolated Encrypted EEO Responses */}
+        {/* Card 4: Screening Defaults */}
+        <section
+          id="screening-defaults"
+          className="rounded-3xl border border-line bg-white p-6 shadow-md shadow-ink/5 sm:p-7"
+        >
+          <input
+            type="hidden"
+            name="screeningDefaults"
+            value={JSON.stringify(screeningDefaults)}
+          />
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-2 border-b border-line pb-4">
+            <div>
+              <h2 className="text-base font-semibold text-ink">
+                Screening Defaults
+              </h2>
+              <p className="mt-0.5 text-xs text-slate">
+                Pre-configured answers to common ATS screening questions, synced automatically to the Browser Extension for Application Autofill.
+              </p>
+            </div>
+            <span className="inline-flex items-center rounded-full border border-sky-deep/20 bg-sky-soft/60 px-2.5 py-1 text-[11px] font-semibold text-sky-deep">
+              Extension Synced
+            </span>
+          </div>
+
+          <div className="divide-y divide-line rounded-2xl border border-line bg-surface-raised/20">
+            {SCREENING_DEFAULT_FIELDS.map((field) => {
+              const current = screeningDefaults[field.key];
+              return (
+                <div
+                  key={field.key}
+                  className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-ink">
+                      {field.label}
+                    </div>
+                    <p className="mt-0.5 text-xs text-slate">
+                      {field.description}
+                    </p>
+                  </div>
+                  <div
+                    role="group"
+                    aria-label={field.label}
+                    className="inline-flex shrink-0 self-start rounded-full border border-ink/15 bg-white p-0.5 shadow-tactile sm:self-center"
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={current === true}
+                      onClick={() => setScreeningDefaultValue(field.key, true)}
+                      className={`rounded-full px-3.5 py-1 text-xs font-semibold transition-colors ${
+                        current === true
+                          ? "bg-sky-deep text-white"
+                          : "text-slate hover:text-ink"
+                      }`}
+                    >
+                      Yes
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={current === false}
+                      onClick={() => setScreeningDefaultValue(field.key, false)}
+                      className={`rounded-full px-3.5 py-1 text-xs font-semibold transition-colors ${
+                        current === false
+                          ? "bg-ink text-white"
+                          : "text-slate hover:text-ink"
+                      }`}
+                    >
+                      No
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* Card 5: Isolated Encrypted EEO Responses */}
         <section className="rounded-3xl border border-line bg-white p-6 shadow-md shadow-ink/5 sm:p-7">
           <div className="mb-5 flex flex-wrap items-center justify-between gap-2 border-b border-line pb-4">
             <div>

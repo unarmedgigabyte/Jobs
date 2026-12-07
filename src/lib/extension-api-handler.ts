@@ -49,6 +49,7 @@ import {
   normalizeSyncedCareerSnapshot,
   resolveStructuredResumeContent,
 } from "@/lib/structured-resume";
+import { normalizeScreeningDefaults } from "@/lib/screening-defaults";
 
 const MAX_CLIP_REQUEST_BYTES = 1024 * 1024;
 const MAX_TITLE_LENGTH = 200;
@@ -503,6 +504,9 @@ export async function handleGetExtensionProfile(
           : ["MX"],
       employmentTypes: profileRow?.employment_types ?? [],
       languageProficiencies,
+      screeningDefaults: normalizeScreeningDefaults(
+        profileRow?.screening_defaults_json
+      ),
       syncedResumeId: profileRow?.synced_resume_id ?? activeResume?.id ?? null,
       syncedCareer,
     },
