@@ -2,8 +2,11 @@ import type { FreshnessVerdict } from "@/lib/db-types";
 
 export const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
-/** Maximum age (days from first_seen_at) for a non-restamped posting to remain Fresh. */
-export const FRESH_MAX_AGE_DAYS = 30;
+/** Maximum age (days from posted_at ?? first_seen_at) for a non-restamped posting to be Fresh. */
+export const FRESH_MAX_AGE_DAYS = 7;
+
+/** Age threshold (days from posted_at ?? first_seen_at) above which an active posting is Stale. */
+export const STALE_MIN_AGE_DAYS = 21;
 
 /** Days unseen before an active posting is flagged Stale. */
 export const UNSEEN_STALE_DAYS = 14;
@@ -39,7 +42,7 @@ function toTimestampMs(value?: string | Date | null): number | null {
 
 /**
  * Computes canonical Freshness Verdict ("fresh" | "stale" | "restamped" | "ghost")
- * from first_seen_at, last_seen_at, posted_at / repost drift, and age thresholds.
+ * for DB persistence from posted_at ?? first_seen_at, last_seen_at, repost drift, and age thresholds.
  */
 export function computeFreshnessVerdict(
   input: FreshnessVerdictInput
@@ -50,12 +53,17 @@ export function computeFreshnessVerdict(
   const previousPostedMs = toTimestampMs(input.previousPostedAt);
   const lastSeenMs = toTimestampMs(input.lastSeenAt);
 
-  const baselineMs = firstSeenMs ?? postedMs ?? nowMs;
+  const baselineMs = postedMs ?? firstSeenMs ?? nowMs;
   const ageDays = Math.max(0, (nowMs - baselineMs) / MS_PER_DAY);
+  const firstSeenAgeDays =
+    firstSeenMs !== null ? Math.max(0, (nowMs - firstSeenMs) / MS_PER_DAY) : 0;
   const unseenDays =
     lastSeenMs !== null ? Math.max(0, (nowMs - lastSeenMs) / MS_PER_DAY) : 0;
 
-  if (input.upstreamVerdict === "ghost" || ageDays >= GHOST_MIN_AGE_DAYS) {
+  if (
+    input.upstreamVerdict === "ghost" ||
+    Math.max(ageDays, firstSeenAgeDays) >= GHOST_MIN_AGE_DAYS
+  ) {
     return "ghost";
   }
 
@@ -80,13 +88,37 @@ export function computeFreshnessVerdict(
 
   if (
     input.upstreamVerdict === "stale" ||
-    ageDays > FRESH_MAX_AGE_DAYS ||
+    ageDays > STALE_MIN_AGE_DAYS ||
     unseenDays >= UNSEEN_STALE_DAYS
   ) {
     return "stale";
   }
 
   return "fresh";
+}
+
+/**
+ * Computes read-time Freshness Verdict dynamically from posted_at ?? first_seen_at:
+ * - <= 7 days: "fresh"
+ * - 8-21 days (and not ghost/restamped/unseen >= 14d): undefined (no badge)
+ * - > 21 days or unseen >= 14 days: "stale"
+ * - Re-stamped and Ghost preserved.
+ */
+export function computeReadTimeFreshnessVerdict(
+  input: FreshnessVerdictInput
+): FreshnessVerdict | undefined {
+  const verdict = computeFreshnessVerdict(input);
+  if (verdict === "ghost" || verdict === "restamped" || verdict === "stale") {
+    return verdict;
+  }
+
+  const nowMs = (input.now ?? new Date()).getTime();
+  const firstSeenMs = toTimestampMs(input.firstSeenAt);
+  const postedMs = toTimestampMs(input.postedAt);
+  const baselineMs = postedMs ?? firstSeenMs ?? nowMs;
+  const ageDays = Math.max(0, (nowMs - baselineMs) / MS_PER_DAY);
+
+  return ageDays <= FRESH_MAX_AGE_DAYS ? "fresh" : undefined;
 }
 
 /**

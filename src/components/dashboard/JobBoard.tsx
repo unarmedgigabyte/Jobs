@@ -936,7 +936,7 @@ export function JobBoard({
         data-testid="split-pane-container"
         className={
           isSplitPane
-            ? "grid min-h-0 flex-1 grid-cols-1 gap-4 lg:h-[calc(100dvh-20.5rem)] lg:min-h-[460px] lg:grid-cols-[minmax(340px,410px)_minmax(0,1fr)] lg:overflow-hidden"
+            ? "grid min-h-0 flex-1 grid-cols-1 gap-4 lg:h-[calc(100dvh-20.5rem)] lg:min-h-[460px] lg:grid-cols-[minmax(340px,410px)_minmax(0,1fr)] lg:items-start lg:overflow-hidden"
             : "flex min-h-0 flex-1 flex-col"
         }
       >
@@ -1065,7 +1065,7 @@ export function JobBoard({
         {selected && (
           <div
             data-testid="job-detail-scroll-pane"
-            className="min-h-0 min-w-0 lg:h-full lg:overflow-hidden"
+            className="min-h-0 min-w-0 lg:max-h-full lg:flex lg:flex-col lg:overflow-hidden"
           >
             <JobBoardDetail
               job={selected}
