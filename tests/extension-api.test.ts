@@ -869,3 +869,100 @@ test("Slice 5: POST /api/extension/learn-answer persists candidate-finalized ans
   assert.equal(store.tables.career_memories[0].provenance, "autofill_learned");
   assert.equal(store.tables.career_memories[0].status, "verified");
 });
+
+test("Ticket #85: GET /api/extension/health reports hasVerifiedCareerMemory accurately", async () => {
+  const store = createInMemorySupabaseStore();
+  const alice = seedAuthUser(store, {
+    email: "alice.memory@example.com",
+    createPublicUser: true,
+  });
+  const { token } = await issueTokenForUser(store, alice.id, "Side Panel");
+  const serviceRole = store.asServiceRole();
+
+  const resBefore = await handleGetExtensionHealth(
+    makeExtRequest("http://localhost:3000/api/extension/health", { token }),
+    { supabase: serviceRole as never }
+  );
+  assert.equal(resBefore.status, 200);
+  const bodyBefore = (await resBefore.json()) as { hasVerifiedCareerMemory: boolean };
+  assert.equal(bodyBefore.hasVerifiedCareerMemory, false);
+
+  const { error: memErr } = await store.asUser(alice.id).from("career_memories").insert({
+    user_id: alice.id,
+    kind: "reusable_answer",
+    provenance: "career_interview",
+    status: "verified",
+    question_prompt: "Tell me about a project",
+    answer: "Built a lakehouse reducing query latency by 45%.",
+    verified_metrics: [],
+    skills: ["SQL"],
+  });
+  assert.equal(memErr, null);
+
+  const resAfter = await handleGetExtensionHealth(
+    makeExtRequest("http://localhost:3000/api/extension/health", { token }),
+    { supabase: serviceRole as never }
+  );
+  assert.equal(resAfter.status, 200);
+  const bodyAfter = (await resAfter.json()) as { hasVerifiedCareerMemory: boolean };
+  assert.equal(bodyAfter.hasVerifiedCareerMemory, true);
+});
+
+test("Ticket #85: POST /api/extension/clip-job derives company from ATS/careers URL fallback when omitted", async () => {
+  const store = createInMemorySupabaseStore();
+  const alice = seedAuthUser(store, {
+    email: "alice.clip@example.com",
+    createPublicUser: true,
+  });
+  const { token } = await issueTokenForUser(store, alice.id, "Side Panel");
+  const serviceRole = store.asServiceRole();
+
+  const ghRes = await handlePostExtensionClipJob(
+    makeExtRequest("http://localhost:3000/api/extension/clip-job", {
+      method: "POST",
+      token,
+      body: {
+        title: "Senior Data Engineer",
+        company: "",
+        url: "https://boards.greenhouse.io/nubank/jobs/999",
+        description: "Build scalable data pipelines across Latin America.",
+      },
+    }),
+    { supabase: serviceRole as never }
+  );
+  assert.equal(ghRes.status, 201);
+  const ghJson = (await ghRes.json()) as { job: { company: string } };
+  assert.equal(ghJson.job.company, "Nubank");
+
+  const wdRes = await handlePostExtensionClipJob(
+    makeExtRequest("http://localhost:3000/api/extension/clip-job", {
+      method: "POST",
+      token,
+      body: {
+        title: "Analytics Engineer",
+        company: "",
+        url: "https://acme-corp.wd5.myworkdayjobs.com/en-US/Careers/job/Analytics-Engineer",
+        description: "Own dbt models and warehouse governance.",
+      },
+    }),
+    { supabase: serviceRole as never }
+  );
+  assert.equal(wdRes.status, 201);
+  const wdJson = (await wdRes.json()) as { job: { company: string } };
+  assert.equal(wdJson.job.company, "Acme Corp");
+
+  const badRes = await handlePostExtensionClipJob(
+    makeExtRequest("http://localhost:3000/api/extension/clip-job", {
+      method: "POST",
+      token,
+      body: {
+        title: "Data Engineer",
+        company: "",
+        url: "http://127.0.0.1:8080/jobs/1",
+        description: "Local test.",
+      },
+    }),
+    { supabase: serviceRole as never }
+  );
+  assert.equal(badRes.status, 400);
+});
