@@ -729,6 +729,7 @@ btnFillStep.addEventListener("click", async () => {
   let canUndo = false;
   let attachedPdf = false;
   let filledEeoCount = 0;
+  let autoDraftedOpenEndedCount = 0;
 
   if (liveScan.standardFieldCount > 0) {
     const profileRes = await sendBackgroundMessage("GET_PROFILE_CACHED");
@@ -811,6 +812,62 @@ btnFillStep.addEventListener("click", async () => {
     }
   }
 
+  // Auto-draft open-ended questions when verified Career Memory and an AI Connection exist
+  if (
+    currentStatus?.hasVerifiedCareerMemory === true &&
+    currentStatus?.hasByokKey === true &&
+    (liveScan.openEndedQuestions?.length || 0) > 0
+  ) {
+    const emptyQuestions = liveScan.openEndedQuestions.filter(
+      (q) => !String(q.currentValue || "").trim()
+    );
+    if (emptyQuestions.length > 0) {
+      btnFillStep.textContent = "Auto-drafting answers…";
+      const jobTitle = liveScan?.jobContext?.jobTitle || lastExtractedJob?.title || "";
+      const company = liveScan?.jobContext?.company || lastExtractedJob?.company || "";
+      const jobDescription =
+        liveScan?.jobContext?.jobDescription || lastExtractedJob?.description || "";
+
+      const draftResults = await Promise.all(
+        emptyQuestions.map(async (q) => {
+          const draftRes = await sendBackgroundMessage("DRAFT_OPEN_ENDED_ANSWER", {
+            question: q.label,
+            jobTitle,
+            company,
+            jobDescription,
+            previousDraft: "",
+            refinementInstruction: "",
+            maxLength: q.maxLength,
+          });
+          if (draftRes && draftRes.ok && typeof draftRes.draft === "string" && draftRes.draft.trim()) {
+            return { fieldId: q.fieldId, answer: draftRes.draft.trim() };
+          }
+          return null;
+        })
+      );
+
+      const draftedAnswers = draftResults.filter(Boolean);
+      if (draftedAnswers.length > 0) {
+        const oeFillRes = await sendTabMessage(
+          tab.id,
+          "FLOWFRU_AUTOFILL_FILL_OPEN_ENDED",
+          {
+            answers: draftedAnswers,
+            appendToUndoBatch: true,
+          },
+          activeAtsFrameId
+        );
+        if (oeFillRes && oeFillRes.ok) {
+          autoDraftedOpenEndedCount = oeFillRes.filledCount || 0;
+          canUndo = canUndo || Boolean(oeFillRes.canUndo);
+          if (oeFillRes.scan) {
+            renderAutofillScan(oeFillRes.scan);
+          }
+        }
+      }
+    }
+  }
+
   btnFillStep.disabled = false;
   btnFillStep.textContent = "AutoFill";
   btnUndoAutofill.disabled = !canUndo;
@@ -822,6 +879,13 @@ btnFillStep.addEventListener("click", async () => {
   if (attachedPdf) summaryParts.push("attached resume PDF");
   if (filledEeoCount > 0) {
     summaryParts.push(`filled ${filledEeoCount} EEO field${filledEeoCount === 1 ? "" : "s"}`);
+  }
+  if (autoDraftedOpenEndedCount > 0) {
+    summaryParts.push(
+      `auto-drafted ${autoDraftedOpenEndedCount} open-ended answer${
+        autoDraftedOpenEndedCount === 1 ? "" : "s"
+      } for review`
+    );
   }
   if (summaryParts.length === 0) {
     afNotice.textContent =
