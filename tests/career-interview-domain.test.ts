@@ -4,6 +4,7 @@ import {
   buildCareerInterviewSystemPrompt,
   buildOpeningInterviewMessage,
   detectUnquantifiedBullets,
+  extractStreamingAssistantMessageText,
   parseCareerInterviewTurnResponse,
 } from "../src/lib/career-interview-types";
 import type { StructuredResumeContent } from "../src/lib/structured-resume";
@@ -168,4 +169,84 @@ test("Slice 1: buildCareerInterviewSystemPrompt enforces Scope -> Technical Deci
   assert.match(prompt, /Snowflake/);
   assert.match(prompt, /Built ETL pipelines for risk reporting/);
   assert.match(prompt, /Payments Warehouse Migration/);
+});
+
+test("Ticket #90: Burble turn parser, opening message, autofill_learned prompt injection, and streaming JSON extractor", () => {
+  const opening = buildOpeningInterviewMessage({
+    mode: "standalone",
+    focusKind: "experience_story",
+    targetRoleOrProject: "Real-Time Fraud Alerts",
+    linkedRole: "Staff Data Engineer",
+    linkedCompany: "Kueski",
+  });
+  assert.equal(typeof opening.recommendedAnswer, "string");
+  assert.ok((opening.recommendedAnswer ?? "").length > 10);
+  assert.ok(Array.isArray(opening.options));
+  assert.ok(opening.options!.length >= 2 && opening.options!.length <= 4);
+
+  const parsed = parseCareerInterviewTurnResponse(
+    JSON.stringify({
+      phase: "technical_decisions",
+      assistantMessage: "What latency SLA forced you to move off batch SQL?",
+      recommendedAnswer:
+        "We needed fraud alerts under 500ms p99 instead of our 15-minute batch cron.",
+      options: [
+        "Strict <500ms p99 alerting SLA",
+        "Batch warehouse cost was spiking",
+        "Legacy rules missed burst attacks",
+        "Product launched instant credit",
+        "Extra fifth option should be trimmed",
+      ],
+      extractedMemories: [],
+      sessionCompleteSuggested: false,
+    }),
+    "scope"
+  );
+
+  assert.equal(
+    parsed.recommendedAnswer,
+    "We needed fraud alerts under 500ms p99 instead of our 15-minute batch cron."
+  );
+  assert.equal(parsed.options.length, 4);
+  assert.equal(parsed.options[0], "Strict <500ms p99 alerting SLA");
+
+  const prompt = buildCareerInterviewSystemPrompt({
+    mode: "standalone",
+    currentPhase: "scope",
+    autofillLearnedMemories: [
+      {
+        questionPrompt: "Describe a system you scaled under pressure.",
+        answer: "I scaled our Kafka consumers during Buen Fin.",
+        linkedCompany: "Kueski",
+        linkedRole: "Senior Data Engineer",
+      },
+    ],
+  });
+  assert.match(prompt, /Burble/);
+  assert.match(prompt, /recommendedAnswer/);
+  assert.match(prompt, /options/);
+  assert.match(prompt, /autofill_learned|AUTOFILL-LEARNED/i);
+  assert.match(prompt, /I scaled our Kafka consumers during Buen Fin/);
+
+  // Streaming incremental JSON assistantMessage extraction
+  assert.equal(
+    extractStreamingAssistantMessageText('{"phase":"scope","assistant'),
+    ""
+  );
+  assert.equal(
+    extractStreamingAssistantMessageText(
+      '{"phase":"scope","assistantMessage":"What was the p99 '
+    ),
+    "What was the p99 "
+  );
+  assert.equal(
+    extractStreamingAssistantMessageText(
+      '{"phase":"scope","assistantMessage":"What was the \\"exact\\" SLA?","recommendedAnswer":"Under 500ms"}'
+    ),
+    'What was the "exact" SLA?'
+  );
+  assert.equal(
+    extractStreamingAssistantMessageText("Plain text question without JSON?"),
+    "Plain text question without JSON?"
+  );
 });

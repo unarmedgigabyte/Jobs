@@ -608,6 +608,10 @@ export function CareerInterviewModal({
   const [loadingSession, setLoadingSession] = useState(false);
   const [starting, setStarting] = useState(false);
   const [sendingTurn, setSendingTurn] = useState(false);
+  const [optimisticUserMessage, setOptimisticUserMessage] = useState<string | null>(
+    null
+  );
+  const [streamingAssistantText, setStreamingAssistantText] = useState("");
   const [updatingStatus, setUpdatingStatus] = useState(false);
   const [batchVerifying, setBatchVerifying] = useState(false);
   const [busyMemoryIds, setBusyMemoryIds] = useState<Set<string>>(
@@ -693,7 +697,7 @@ export function CareerInterviewModal({
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [session?.messages.length]);
+  }, [session?.messages.length, optimisticUserMessage, streamingAssistantText]);
 
   const unverifiedDraftIds = useMemo(
     () => draftMemories.filter((m) => m.status === "draft").map((m) => m.id),
@@ -829,44 +833,28 @@ export function CareerInterviewModal({
     }
   };
 
-  const handleSendTurn = async () => {
+  const handleSendTurn = async (overrideMessage?: string) => {
     if (!session || sendingTurn) return;
-    const trimmed = answerDraft.trim();
+    const trimmed = (overrideMessage ?? answerDraft).trim();
     if (!trimmed) return;
 
+    const priorDraft = answerDraft;
+    if (overrideMessage === undefined) {
+      setAnswerDraft("");
+    }
     setSendingTurn(true);
+    setOptimisticUserMessage(trimmed);
+    setStreamingAssistantText("");
     setErrorBanner(null);
     setInfoBanner(null);
     setShowByokCta(false);
 
-    try {
-      const res = await fetch(
-        `/api/career-interview/sessions/${encodeURIComponent(session.id)}/turn`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ message: trimmed }),
-        }
-      );
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.session) {
-        if (res.status === 422) {
-          setShowByokCta(true);
-        }
-        setErrorBanner(
-          typeof data.error === "string"
-            ? data.error
-            : "Could not complete interview turn."
-        );
-        return;
-      }
-
+    const applyTurnResult = (data: Record<string, unknown>) => {
       const updatedSession = data.session as CareerInterviewSessionRecord;
       const updatedDrafts = (data.draftMemories ?? []) as CareerMemoryRecord[];
       const newlyExtracted = (data.newlyExtractedMemories ??
         []) as CareerMemoryRecord[];
 
-      setAnswerDraft("");
       setSession(updatedSession);
       setDraftMemories(updatedDrafts);
       onSessionChanged?.(updatedSession);
@@ -878,10 +866,113 @@ export function CareerInterviewModal({
           } for review.`
         );
       }
+    };
+
+    try {
+      const res = await fetch(
+        `/api/career-interview/sessions/${encodeURIComponent(session.id)}/turn?stream=1`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "text/event-stream",
+          },
+          body: JSON.stringify({ message: trimmed, stream: true }),
+        }
+      );
+
+      const contentType = res.headers.get("Content-Type") ?? "";
+      if (res.ok && contentType.includes("text/event-stream") && res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let receivedDone = false;
+
+        const processBlock = (block: string) => {
+          const trimmedBlock = block.trim();
+          if (!trimmedBlock) return;
+          let eventName = "message";
+          const dataLines: string[] = [];
+          for (const line of trimmedBlock.split(/\r?\n/)) {
+            if (line.startsWith("event:")) {
+              eventName = line.slice(6).trim();
+            } else if (line.startsWith("data:")) {
+              dataLines.push(line.slice(5).trim());
+            }
+          }
+          if (dataLines.length === 0) return;
+          let parsed: Record<string, unknown> = {};
+          try {
+            parsed = JSON.parse(dataLines.join("\n")) as Record<string, unknown>;
+          } catch {
+            return;
+          }
+
+          if (eventName === "token" && typeof parsed.text === "string") {
+            setStreamingAssistantText((prev) => prev + parsed.text);
+          } else if (eventName === "done" && parsed.session) {
+            receivedDone = true;
+            applyTurnResult(parsed);
+          } else if (eventName === "error") {
+            if (parsed.status === 422) {
+              setShowByokCta(true);
+            }
+            setErrorBanner(
+              typeof parsed.error === "string"
+                ? parsed.error
+                : "Could not complete interview turn."
+            );
+            if (overrideMessage === undefined) {
+              setAnswerDraft(priorDraft);
+            }
+          }
+        };
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const blocks = buffer.split(/\r?\n\r?\n/);
+          buffer = blocks.pop() ?? "";
+          for (const block of blocks) {
+            processBlock(block);
+          }
+        }
+        if (buffer.trim()) {
+          processBlock(buffer);
+        }
+        if (!receivedDone && !errorBanner) {
+          // Stream closed without done event; keep any error if already set
+        }
+        return;
+      }
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.session) {
+        if (res.status === 422) {
+          setShowByokCta(true);
+        }
+        setErrorBanner(
+          typeof data.error === "string"
+            ? data.error
+            : "Could not complete interview turn."
+        );
+        if (overrideMessage === undefined) {
+          setAnswerDraft(priorDraft);
+        }
+        return;
+      }
+
+      applyTurnResult(data as Record<string, unknown>);
     } catch {
       setErrorBanner("Network error while sending interview reply.");
+      if (overrideMessage === undefined) {
+        setAnswerDraft(priorDraft);
+      }
     } finally {
       setSendingTurn(false);
+      setOptimisticUserMessage(null);
+      setStreamingAssistantText("");
     }
   };
 
@@ -1069,7 +1160,7 @@ export function CareerInterviewModal({
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="rounded-full bg-sky-soft px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-sky-deep">
-                  Career Interview
+                  Career Interview · Burble
                 </span>
                 {session && (
                   <span className="rounded-full border border-line bg-surface-raised px-2 py-0.5 text-[10px] font-semibold text-slate">
@@ -1214,9 +1305,10 @@ export function CareerInterviewModal({
                         {jobContext.jobTitle} · {jobContext.jobCompany}
                       </h3>
                       <p className="mt-1 text-sm text-slate">
-                        One focused question per turn walking Scope → Technical
-                        Decisions → Measurable Outcomes to capture verified
-                        evidence for your tailored CV.
+                        Burble asks one focused question per turn with guided
+                        options walking Scope → Technical Decisions → Measurable
+                        Outcomes to capture verified evidence for your tailored
+                        CV.
                       </p>
                     </div>
 
@@ -1276,8 +1368,9 @@ export function CareerInterviewModal({
                       </h3>
                       <p className="mt-1 text-sm text-slate">
                         Pick a role from your Active Resume, a new project, or a
-                        common application prompt. FlowFRU asks one focused
-                        question at a time and saves drafts to review as you go.
+                        common application prompt. Burble asks one focused
+                        question at a time with guided options and saves drafts
+                        to review as you go.
                       </p>
                     </div>
 
@@ -1621,8 +1714,15 @@ export function CareerInterviewModal({
 
                 {/* Chat Transcript */}
                 <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto px-5 py-4">
-                  {session.messages.map((msg) => {
+                  {session.messages.map((msg, idx) => {
                     const isAssistant = msg.role === "assistant";
+                    const isLatestAssistant =
+                      isAssistant && idx === session.messages.length - 1;
+                    const showInteractiveChoices =
+                      isLatestAssistant &&
+                      !sendingTurn &&
+                      session.status !== "completed" &&
+                      isByokConfigured;
                     return (
                       <div
                         key={msg.id}
@@ -1637,9 +1737,17 @@ export function CareerInterviewModal({
                               : "bg-sky-deep text-white"
                           }`}
                         >
-                          {isAssistant && msg.phase && (
-                            <div className="mb-1 text-[10px] font-bold uppercase tracking-wider text-sky-deep">
-                              {CAREER_INTERVIEW_PHASE_LABELS[msg.phase]}
+                          {isAssistant && (
+                            <div className="mb-1 flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-sky-deep">
+                              <span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-sky-deep text-[9px] font-extrabold text-white">
+                                B
+                              </span>
+                              <span>
+                                Burble
+                                {msg.phase
+                                  ? ` · ${CAREER_INTERVIEW_PHASE_LABELS[msg.phase]}`
+                                  : ""}
+                              </span>
                             </div>
                           )}
                           <p className="whitespace-pre-line">{msg.content}</p>
@@ -1651,9 +1759,116 @@ export function CareerInterviewModal({
                               </div>
                             )}
                         </div>
+
+                        {showInteractiveChoices &&
+                          (msg.recommendedAnswer ||
+                            (msg.options && msg.options.length > 0)) && (
+                            <div className="mt-2.5 w-full max-w-[88%] space-y-2">
+                              {msg.recommendedAnswer && (
+                                <div className="rounded-2xl border border-sky-deep/25 bg-sky-soft/35 p-3">
+                                  <div className="mb-1 flex items-center justify-between gap-2">
+                                    <span className="text-[10px] font-bold uppercase tracking-wider text-sky-deep">
+                                      Recommended answer
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setAnswerDraft(
+                                          msg.recommendedAnswer ?? ""
+                                        )
+                                      }
+                                      className="text-[11px] font-semibold text-sky-deep underline-offset-2 hover:underline"
+                                    >
+                                      Customize
+                                    </button>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void handleSendTurn(
+                                        msg.recommendedAnswer ?? ""
+                                      )
+                                    }
+                                    className="w-full text-left text-xs leading-relaxed text-ink transition-colors hover:text-sky-deep"
+                                  >
+                                    {msg.recommendedAnswer}
+                                  </button>
+                                </div>
+                              )}
+
+                              {msg.options && msg.options.length > 0 && (
+                                <div className="flex flex-wrap gap-1.5">
+                                  {msg.options.slice(0, 4).map((opt) => (
+                                    <button
+                                      key={opt}
+                                      type="button"
+                                      onClick={() => void handleSendTurn(opt)}
+                                      className="rounded-full border border-line bg-white px-3 py-1.5 text-left text-xs font-medium text-ink shadow-2xs transition-colors hover:border-sky-deep hover:bg-sky-soft/40 hover:text-sky-deep"
+                                    >
+                                      {opt}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
                       </div>
                     );
                   })}
+
+                  {optimisticUserMessage && (
+                    <div className="flex flex-col items-end">
+                      <div className="max-w-[88%] rounded-2xl bg-sky-deep px-4 py-3 text-sm leading-relaxed text-white">
+                        <p className="whitespace-pre-line">
+                          {optimisticUserMessage}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {sendingTurn && (
+                    <div className="flex flex-col items-start">
+                      <div className="max-w-[88%] rounded-2xl border border-line bg-[#F8FBFE] px-4 py-3 text-sm leading-relaxed text-ink">
+                        <div className="mb-1 flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-sky-deep">
+                          <span
+                            aria-hidden="true"
+                            className={`inline-flex h-4 w-4 items-center justify-center rounded-full bg-sky-deep text-[9px] font-extrabold text-white ${
+                              streamingAssistantText ? "" : "animate-pulse"
+                            }`}
+                          >
+                            B
+                          </span>
+                          <span>Burble</span>
+                        </div>
+                        {streamingAssistantText ? (
+                          <p className="whitespace-pre-line">
+                            {streamingAssistantText}
+                            <span
+                              aria-hidden="true"
+                              className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse bg-sky-deep align-middle"
+                            />
+                          </p>
+                        ) : (
+                          <div
+                            role="status"
+                            aria-live="polite"
+                            className="flex items-center gap-2 text-xs font-medium text-slate"
+                          >
+                            <span
+                              aria-hidden="true"
+                              className="inline-flex items-center gap-1"
+                            >
+                              <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-sky-deep" />
+                              <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-sky-deep [animation-delay:150ms]" />
+                              <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-sky-deep [animation-delay:300ms]" />
+                            </span>
+                            <span>Burble is thinking…</span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
                   <div ref={chatEndRef} />
                 </div>
 

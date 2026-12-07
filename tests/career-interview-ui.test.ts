@@ -668,3 +668,246 @@ test("Ticket #74: TailoringSessionDrawer disables Generate Resume with a Connect
     dom.restore();
   }
 });
+
+test("Ticket #90: CareerInterviewModal brands Burble, renders recommended answer + options, shows optimistic bubble + thinking icon, and streams SSE", async () => {
+  const dom = installMinimalDom();
+  const prevFetch = globalThis.fetch;
+  resetByokStatusCacheForTests();
+
+  const initialSession: CareerInterviewSessionRecord = {
+    id: "sess-burble-1",
+    jobPostingId: null,
+    targetRoleOrProject: "Real-Time Fraud Alerts",
+    status: "active",
+    mode: "standalone",
+    currentPhase: "scope",
+    sessionContext: {
+      mode: "standalone",
+      focusKind: "experience_story",
+      currentPhase: "scope",
+    },
+    messages: [
+      {
+        id: "asst-1",
+        role: "assistant",
+        content: "What latency SLA forced you to build Real-Time Fraud Alerts?",
+        phase: "scope",
+        recommendedAnswer:
+          "We needed fraud alerts under 500ms p99 instead of our 15-minute batch job.",
+        options: [
+          "Strict <500ms p99 alerting SLA",
+          "Batch warehouse cost was spiking",
+          "Legacy rules missed burst attacks",
+        ],
+        createdAt: "2026-12-07T00:00:00.000Z",
+      },
+    ],
+    draftMemoryIds: [],
+    tokenUsage: {
+      promptTokens: 0,
+      completionTokens: 0,
+      totalTokens: 0,
+      turns: 0,
+    },
+    createdAt: "2026-12-07T00:00:00.000Z",
+    updatedAt: "2026-12-07T00:00:00.000Z",
+  };
+
+  let releaseStreamChunk!: () => void;
+  const streamChunkGate = new Promise<void>((resolve) => {
+    releaseStreamChunk = resolve;
+  });
+  let releaseStreamDone!: () => void;
+  const streamDoneGate = new Promise<void>((resolve) => {
+    releaseStreamDone = resolve;
+  });
+
+  const encoder = new TextEncoder();
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/api/byok")) {
+      const configured = createEmptyByokStatus();
+      configured.configured = true;
+      configured.activeProvider = "openrouter";
+      configured.activeModel = "openrouter/free";
+      return new Response(JSON.stringify(configured), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (url.includes("/turn")) {
+      const updatedSession: CareerInterviewSessionRecord = {
+        ...initialSession,
+        currentPhase: "technical_decisions",
+        messages: [
+          ...initialSession.messages,
+          {
+            id: "usr-2",
+            role: "user",
+            content: "Strict <500ms p99 alerting SLA",
+            phase: "scope",
+            createdAt: "2026-12-07T00:01:00.000Z",
+          },
+          {
+            id: "asst-2",
+            role: "assistant",
+            content: "Which streaming engine did you pick to hit <500ms?",
+            phase: "technical_decisions",
+            recommendedAnswer:
+              "I chose Flink over Spark Streaming for sub-second stateful windowing.",
+            options: [
+              "Apache Flink stateful windows",
+              "Kafka Streams microservice",
+            ],
+            createdAt: "2026-12-07T00:01:05.000Z",
+          },
+        ],
+      };
+
+      const body = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          controller.enqueue(
+            encoder.encode('event: status\ndata: {"stage":"thinking"}\n\n')
+          );
+          await streamChunkGate;
+          controller.enqueue(
+            encoder.encode(
+              'event: token\ndata: {"text":"Which streaming engine "}\n\n'
+            )
+          );
+          await streamDoneGate;
+          controller.enqueue(
+            encoder.encode(
+              `event: done\ndata: ${JSON.stringify({
+                session: updatedSession,
+                assistantMessage: updatedSession.messages[2],
+                newlyExtractedMemories: [],
+                draftMemories: [],
+                turnUsage: {
+                  promptTokens: 50,
+                  completionTokens: 20,
+                  totalTokens: 70,
+                  provider: "openrouter",
+                  model: "openrouter/free",
+                },
+              })}\n\n`
+            )
+          );
+          controller.close();
+        },
+      });
+      return new Response(body, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      });
+    }
+    return new Response("{}", { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    const container = dom.document.createElement("div");
+    dom.document.body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+
+    await act(async () => {
+      root.render(
+        React.createElement(CareerInterviewModal, {
+          open: true,
+          onClose: () => {},
+          initialSession,
+          initialDraftMemories: [],
+        })
+      );
+    });
+
+    const initialText = dom.document.body.textContent;
+    assert.match(initialText, /Burble/, "UI must brand interviewer as Burble");
+    assert.match(
+      initialText,
+      /Recommended answer/i,
+      "Must render Recommended answer card"
+    );
+    assert.match(
+      initialText,
+      /We needed fraud alerts under 500ms p99/,
+      "Must render recommended answer text"
+    );
+    assert.match(
+      initialText,
+      /Strict <500ms p99 alerting SLA/,
+      "Must render clickable multiple-choice options"
+    );
+
+    const optionBtn = dom.document.body
+      .querySelectorAll("button")
+      .find((b) => b.textContent.includes("Strict <500ms p99 alerting SLA"));
+    assert.ok(optionBtn, "Option button should exist");
+
+    let clickPromise!: Promise<void>;
+    await act(async () => {
+      const propsKey = Object.keys(optionBtn).find((k) =>
+        k.startsWith("__reactProps$")
+      );
+      const clickHandler = propsKey
+        ? (
+            optionBtn as unknown as Record<
+              string,
+              { onClick?: () => unknown }
+            >
+          )[propsKey]?.onClick
+        : undefined;
+      assert.ok(clickHandler, "Option button must have React onClick handler");
+      clickPromise = Promise.resolve(clickHandler()).then(() => undefined);
+    });
+
+    const duringThinkingText = dom.document.body.textContent;
+    assert.match(
+      duringThinkingText,
+      /Strict <500ms p99 alerting SLA/,
+      "Optimistic user message bubble must render immediately"
+    );
+    assert.match(
+      duringThinkingText,
+      /Burble is thinking/i,
+      "Animated Burble thinking indicator must render before first token"
+    );
+
+    await act(async () => {
+      releaseStreamChunk();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    const duringStreamText = dom.document.body.textContent;
+    assert.match(
+      duringStreamText,
+      /Which streaming engine/,
+      "Streamed token must appear in Burble bubble"
+    );
+
+    await act(async () => {
+      releaseStreamDone();
+      await clickPromise;
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    const finalText = dom.document.body.textContent;
+    assert.match(
+      finalText,
+      /Apache Flink stateful windows/,
+      "Final done state must render new multiple-choice options"
+    );
+    assert.match(
+      finalText,
+      /I chose Flink over Spark Streaming/,
+      "Final done state must render new recommended answer"
+    );
+
+    await act(async () => {
+      root.unmount();
+    });
+  } finally {
+    globalThis.fetch = prevFetch;
+    resetByokStatusCacheForTests();
+    dom.restore();
+  }
+});
