@@ -929,3 +929,221 @@ Idiomas: Italiano (B1)
     );
   }
 });
+
+test("parseCvTextWithHeuristics strips standalone 2026 dates before splitting role/company and normalizes to 2026–2026", () => {
+  const resumeText = `
+Mateo Rivera
+mateo@example.com | Monterrey, Mexico
+
+Work Experience
+Senior Data Engineer | 2026
+- Built lakehouse ingestion pipelines
+
+Data Analyst at Nubank (2026)
+- Automated weekly KPI reporting
+
+2026 | Analytics Consultant | Globant
+- Delivered executive dashboards
+
+Projects
+LLM Resume Scorer | 2026
+- Built deterministic scoring engine
+
+Churn Pipeline
+2026
+- Trained gradient boosted model
+  `;
+
+  const parsed = parseCvTextWithHeuristics(resumeText);
+
+  assert.equal(parsed.experienceEntries.length, 3);
+  assert.deepEqual(
+    parsed.experienceEntries.map((e) => ({
+      title: e.title,
+      company: e.company,
+      startDate: e.startDate,
+      endDate: e.endDate,
+      current: e.current,
+    })),
+    [
+      {
+        title: "Senior Data Engineer",
+        company: "",
+        startDate: "2026",
+        endDate: "2026",
+        current: false,
+      },
+      {
+        title: "Data Analyst",
+        company: "Nubank",
+        startDate: "2026",
+        endDate: "2026",
+        current: false,
+      },
+      {
+        title: "Analytics Consultant",
+        company: "Globant",
+        startDate: "2026",
+        endDate: "2026",
+        current: false,
+      },
+    ]
+  );
+
+  for (const exp of parsed.experienceEntries) {
+    assert.ok(!/\b2026\b/.test(exp.company), `Year leaked into company: ${exp.company}`);
+    assert.ok(!/\b2026\b/.test(exp.title), `Year leaked into title: ${exp.title}`);
+  }
+
+  assert.equal(parsed.projectEntries.length, 2);
+  assert.deepEqual(
+    parsed.projectEntries.map((p) => ({
+      name: p.name,
+      startDate: p.startDate,
+      endDate: p.endDate,
+    })),
+    [
+      { name: "LLM Resume Scorer", startDate: "2026", endDate: "2026" },
+      { name: "Churn Pipeline", startDate: "2026", endDate: "2026" },
+    ]
+  );
+});
+
+test("parseCvTextWithHeuristics classifies swapped Company | Role headers and never splits Spanish 'en' titles falsely", () => {
+  const resumeText = `
+Sofía Mendoza
+sofia@example.com | CDMX, Mexico
+
+Experiencia Laboral
+Mercado Libre | Senior Data Engineer (2024 - 2026)
+- Designed streaming pipelines
+
+Acme Technologies S.A. de C.V. - Analista de Datos (2022 - 2024)
+- Automated SQL reporting
+
+Especialista en Datos | 2026
+- Built forecasting models
+
+Especialista en Ciencia de Datos (2025)
+- Deployed credit risk models
+
+Ingeniero de Datos en BBVA (2021 - 2023)
+- Migrated ETL workflows to Spark
+
+Google — Staff Software Engineer | Remote (2020 - 2022)
+- Led distributed systems architecture
+  `;
+
+  const parsed = parseCvTextWithHeuristics(resumeText);
+
+  assert.deepEqual(
+    parsed.experienceEntries.map((e) => ({
+      title: e.title,
+      company: e.company,
+      location: e.location,
+    })),
+    [
+      { title: "Senior Data Engineer", company: "Mercado Libre", location: "" },
+      { title: "Analista de Datos", company: "Acme Technologies S.A. de C.V.", location: "" },
+      { title: "Especialista en Datos", company: "", location: "" },
+      { title: "Especialista en Ciencia de Datos", company: "", location: "" },
+      { title: "Ingeniero de Datos", company: "BBVA", location: "" },
+      { title: "Staff Software Engineer", company: "Google", location: "Remote" },
+    ]
+  );
+});
+
+test("parseCvTextWithHeuristics strips skill category labels, preserves nested parentheses, and rejects prose fragments", () => {
+  const resumeText = `
+Elena Vargas
+elena@example.com | Guadalajara, Mexico
+
+Skills
+Programming Languages & Data Frameworks: Python (Pandas, NumPy), SQL (PostgreSQL, BigQuery), dbt
+Experienced in building scalable data pipelines for enterprise clients.
+Strong knowledge of statistical modeling and executive reporting
+Conocimientos avanzados en automatización de procesos
+Proficient in cross-functional stakeholder alignment, Agile, Scrum
+  `;
+
+  const parsed = parseCvTextWithHeuristics(resumeText);
+
+  assert.ok(
+    parsed.skills.includes("Python (Pandas, NumPy)"),
+    `Expected "Python (Pandas, NumPy)" in skills: ${JSON.stringify(parsed.skills)}`
+  );
+  assert.ok(
+    parsed.skills.includes("SQL (PostgreSQL, BigQuery)"),
+    `Expected "SQL (PostgreSQL, BigQuery)" in skills: ${JSON.stringify(parsed.skills)}`
+  );
+  assert.ok(parsed.skills.includes("dbt"));
+  assert.ok(parsed.skills.includes("Agile"));
+  assert.ok(parsed.skills.includes("Scrum"));
+
+  for (const skill of parsed.skills) {
+    assert.ok(!skill.includes("(Pandas") || skill.includes(")"), `Broken paren fragment: ${skill}`);
+    assert.ok(!skill.endsWith(")") || skill.includes("("), `Dangling closing paren: ${skill}`);
+    assert.ok(!/Programming Languages/i.test(skill), `Category label leaked: ${skill}`);
+    assert.ok(!/Experienced in|Strong knowledge|Conocimientos avanzados|Proficient in/i.test(skill), `Prose fragment leaked: ${skill}`);
+  }
+});
+
+test("parseCvTextWithHeuristics separates certification name vs issuer across |, -, :, ,, and parentheticals regardless of order", () => {
+  const resumeText = `
+Diego Navarro
+diego@example.com | CDMX, Mexico
+
+Certifications
+Amazon Web Services | Solutions Architect – Associate (2025)
+Databricks - Certified Data Engineer Associate
+Google Cloud: Professional Data Engineer
+Professional Scrum Master I: Scrum.org
+Coursera, Google Data Analytics Professional Certificate
+Project Management Institute (Project Management Professional)
+AWS Certified Machine Learning – Specialty (AWS)
+  `;
+
+  const parsed = parseCvTextWithHeuristics(resumeText);
+  const actual = parsed.certificationEntries.map((c) => ({
+    name: c.name,
+    issuer: c.issuer,
+    ...(c.issueDate ? { issueDate: c.issueDate } : {}),
+  }));
+
+  assert.deepEqual(actual, [
+    { name: "Solutions Architect – Associate", issuer: "Amazon Web Services", issueDate: "2025" },
+    { name: "Certified Data Engineer Associate", issuer: "Databricks" },
+    { name: "Professional Data Engineer", issuer: "Google Cloud" },
+    { name: "Professional Scrum Master I", issuer: "Scrum.org" },
+    { name: "Google Data Analytics Professional Certificate", issuer: "Coursera" },
+    { name: "Project Management Professional", issuer: "Project Management Institute" },
+    { name: "AWS Certified Machine Learning – Specialty", issuer: "AWS" },
+  ]);
+});
+
+test("parseCvTextWithHeuristics enforces strict spoken-language allowlist and rejects soft skills like Communication: Advanced", () => {
+  const resumeText = `
+Lucía Torres
+lucia@example.com | Monterrey, Mexico
+
+Languages
+Communication: Advanced
+Written Communication (Professional)
+Teamwork - Fluent
+Leadership: Native
+English: C1
+Spanish: Native
+French (B2)
+  `;
+
+  const parsed = parseCvTextWithHeuristics(resumeText);
+
+  assert.deepEqual(
+    parsed.languageProficiencies.map((l) => ({ language: l.language, general: l.general })),
+    [
+      { language: "English", general: "C1" },
+      { language: "Spanish", general: "Native" },
+      { language: "French", general: "B2" },
+    ]
+  );
+});

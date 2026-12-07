@@ -1,5 +1,10 @@
 import type { Json } from "./db-types";
 import { ISO_COUNTRIES, POPULAR_LOCATIONS } from "./countries";
+import {
+  classifyCertificationPair,
+  hasCertificationTitleCues,
+  isKnownCertificationIssuer,
+} from "./certification-issuers";
 
 export interface StructuredResumeContact {
   fullName: string;
@@ -1142,6 +1147,82 @@ function extractSingleDateFromText(text: string): {
 
 const HEADER_COLUMN_SPLIT_RE = /\s*(?:\||•|·|—|–|\t)\s*|\s+-\s*|\s*-\s+|\s{2,}/;
 
+const BILINGUAL_ROLE_NOUN_RE =
+  /\b(?:engineer|developer|scientist|analyst|architect|manager|director|lead|leader|head|vp|vice\s+president|chief|officer|consultant|specialist|coordinator|administrator|admin|designer|researcher|intern|trainee|fellow|associate|assistant|technician|operator|supervisor|superintendent|planner|strategist|owner|scrum\s+master|product\s+owner|ingenier[oa]|desarrollador(?:a)?|cientific[oa]|analista|arquitect[oa]|gerente|director(?:a)?|jef[ea]|lider|especialista|consultor(?:a)?|coordinador(?:a)?|administrador(?:a)?|disenador(?:a)?|investigador(?:a)?|becari[oa]|practicante|pasante|tecnic[oa]|supervisor(?:a)?|programador(?:a)?)\b/i;
+
+const BILINGUAL_ROLE_MODIFIER_RE =
+  /\b(?:senior|sr\.?|junior|jr\.?|staff|principal|lead|chief|full\s*stack|fullstack|front\s*-?\s*end|back\s*-?\s*end|devops|mlops|data|datos|software|systems|sistemas|cloud|nube|business\s+intelligence|product|producto|project|proyecto|qa|quality|calidad|security|seguridad|machine\s+learning|analytics|analitica)\b/i;
+
+const COMPANY_SUFFIX_RE =
+  /\b(?:inc\.?|llc|ltd\.?|corp\.?|corporation|gmbh|plc|s\.?a\.?(?:\s+de\s+c\.?v\.?)?|s\.?\s*de\s+r\.?l\.?|s\.?a\.?p\.?i\.?|group|grupo|holdings|technologies|solutions|soluciones|services|servicios|consulting|consultoria|partners|labs|studios|ventures|banco|financial|capital|systems|networks)\b/i;
+
+const CURATED_EMPLOYER_RE =
+  /\b(?:google|microsoft|amazon|aws|meta|facebook|apple|netflix|uber|airbnb|stripe|shopify|snowflake|databricks|salesforce|oracle|ibm|accenture|deloitte|pwc|ey|kpmg|mckinsey|bcg|bain|globant|epam|wizeline|softtek|neoris|encora|bairesdev|mercado\s*libre|nubank|kavak|clip|bitso|konfio|clara|rappi|stori|plata|bbva|santander|banorte|citibanamex|banamex|hsbc|scotiabank|walmart|femsa|oxxo|bimbo|cemex|america\s+movil|telcel|televisa|tv\s+azteca|liverpool|elektra|safran|honeywell|bosch|continental|siemens|ford|general\s+motors|nissan|toyota|volkswagen|kia|tesla|spacex|intel|amd|nvidia|qualcomm|cisco|sap|adobe|atlassian|twilio|datadog|cloudflare|palantir|anduril|datamx)\b/i;
+
+const SPANISH_TITLE_EN_COMPLEMENT_RE =
+  /^(?:datos|ciencia\s+de\s+datos|inteligencia\s+artificial|analitica(?:\s+de\s+datos)?|sistemas|software|desarrollo(?:\s+web|\s+de\s+software)?|redes|seguridad(?:\s+informatica)?|ciberseguridad|calidad|operaciones|finanzas|marketing|ventas|recursos\s+humanos|nube|cloud|bases?\s+de\s+datos|ingenieria|tecnologia|negocios|proyectos|producto|bi|ia|ml|machine\s+learning|devops|arquitectura|infraestructura|soporte|automatizacion|procesos|riesgos|cumplimiento)$/i;
+
+function scoreRoleTitle(segment: string): number {
+  const folded = stripDiacritics(segment).trim();
+  if (!folded) return 0;
+  let score = 0;
+  if (BILINGUAL_ROLE_NOUN_RE.test(folded)) score += 3;
+  if (BILINGUAL_ROLE_MODIFIER_RE.test(folded)) score += 1;
+  return score;
+}
+
+function scoreCompanyName(segment: string): number {
+  const folded = stripDiacritics(segment).trim();
+  if (!folded) return 0;
+  let score = 0;
+  if (CURATED_EMPLOYER_RE.test(folded)) score += 4;
+  if (COMPANY_SUFFIX_RE.test(folded)) score += 3;
+  return score;
+}
+
+function classifyRoleAndCompanyPair(first: string, second: string): { title: string; company: string } {
+  const firstRole = scoreRoleTitle(first);
+  const secondRole = scoreRoleTitle(second);
+  const firstCompany = scoreCompanyName(first);
+  const secondCompany = scoreCompanyName(second);
+
+  const forwardScore = firstRole + secondCompany;
+  const swappedScore = secondRole + firstCompany;
+
+  if (
+    swappedScore > forwardScore &&
+    secondRole >= 3 &&
+    (firstCompany > 0 || firstRole === 0)
+  ) {
+    return { title: second, company: first };
+  }
+  return { title: first, company: second };
+}
+
+function splitAtOrEnClause(cleaned: string): { title: string; company: string } | null {
+  const match = cleaned.match(/^(.+?)\s+(at|@|en)\s+(.+)$/i);
+  if (!match) return null;
+  const left = match[1].trim();
+  const prep = match[2].toLowerCase();
+  const right = match[3].trim();
+  if (!left || !right) return null;
+
+  if (prep === "en") {
+    const rightFolded = stripDiacritics(right).toLowerCase();
+    if (SPANISH_TITLE_EN_COMPLEMENT_RE.test(rightFolded)) {
+      return null;
+    }
+    if (scoreRoleTitle(left) >= 3 && scoreCompanyName(right) === 0 && /^[a-záéíóúñ\s]+$/i.test(right)) {
+      const rightWords = right.split(/\s+/).filter(Boolean);
+      if (rightWords.length <= 2 && rightWords.every((w) => /^(?:de|la|el|los|las|y)$/i.test(w) || SPANISH_TITLE_EN_COMPLEMENT_RE.test(stripDiacritics(w).toLowerCase()))) {
+        return null;
+      }
+    }
+  }
+
+  return { title: left, company: right };
+}
+
 function splitTitleAndCompany(raw: string): { title: string; company: string; location: string } {
   const cleaned = stripMarkdownDecorators(raw)
     .replace(/\(\s*\)/g, "")
@@ -1152,30 +1233,42 @@ function splitTitleAndCompany(raw: string): { title: string; company: string; lo
   const parts = cleaned
     .split(HEADER_COLUMN_SPLIT_RE)
     .map((p) => p.trim())
-    .filter(Boolean);
+    .filter((p) => Boolean(p) && !/^(?:19|20)\d{2}$/.test(p));
   if (parts.length >= 3) {
-    return { title: parts[0], company: parts[1], location: parts.slice(2).join(", ") };
+    const last = parts[parts.length - 1];
+    const hasTrailingLocation = isLikelyLocationSegment(last);
+    if (hasTrailingLocation && parts.length === 3) {
+      const classified = classifyRoleAndCompanyPair(parts[0], parts[1]);
+      return { title: classified.title, company: classified.company, location: last };
+    }
+    const classified = classifyRoleAndCompanyPair(parts[0], parts[1]);
+    return { title: classified.title, company: classified.company, location: parts.slice(2).join(", ") };
   }
   if (parts.length === 2) {
-    return { title: parts[0], company: parts[1], location: "" };
+    const classified = classifyRoleAndCompanyPair(parts[0], parts[1]);
+    return { title: classified.title, company: classified.company, location: "" };
   }
 
-  // "Role at Company" or "Rol en Empresa" (Spanish)
-  const atMatch = cleaned.match(/^(.+?)\s+(?:at|@|en)\s+(.+)$/i);
-  if (atMatch) {
+  // "Role at Company" or "Rol en Empresa" (Spanish) — guarding against "Especialista en Datos"
+  const atClause = splitAtOrEnClause(cleaned);
+  if (atClause) {
     return {
-      title: atMatch[1].trim(),
-      company: atMatch[2].trim(),
+      title: atClause.title,
+      company: atClause.company,
       location: "",
     };
   }
 
   // Comma-separated: "Title, Company" or "Title, Company, City"
-  const commaParts = cleaned.split(/\s*,\s*/).filter(Boolean);
+  const commaParts = cleaned
+    .split(/\s*,\s*/)
+    .map((p) => p.trim())
+    .filter((p) => Boolean(p) && !/^(?:19|20)\d{2}$/.test(p));
   if (commaParts.length >= 2 && commaParts[0].length <= 60) {
+    const classified = classifyRoleAndCompanyPair(commaParts[0], commaParts[1]);
     return {
-      title: commaParts[0],
-      company: commaParts[1],
+      title: classified.title,
+      company: classified.company,
       location: commaParts.slice(2).join(", "),
     };
   }
@@ -1456,6 +1549,7 @@ function parseExperienceSection(rawLines: string[]): StructuredExperienceEntry[]
       (dateInfo.foundRange ||
         !current ||
         HEADER_COLUMN_SPLIT_RE.test(dateInfo.remainder) ||
+        hasCleanDatelessRoleCompanyHeader(dateInfo.remainder) ||
         dateInfo.remainder === "");
 
     const nextDateHeaderLooksValid =
@@ -1928,7 +2022,7 @@ function parseProjectsSection(rawLines: string[]): StructuredProjectEntry[] {
       continue;
     }
 
-    if (current && isItalicMeta && current.bullets.length === 0) {
+    if (current && (isItalicMeta || (hasValidDate && !dateInfo.remainder)) && current.bullets.length === 0) {
       if (dateInfo.startDate && !current.startDate) current.startDate = dateInfo.startDate;
       if (dateInfo.endDate && !current.endDate) current.endDate = dateInfo.endDate;
       if (url && !current.url) current.url = url;
@@ -1937,7 +2031,12 @@ function parseProjectsSection(rawLines: string[]): StructuredProjectEntry[] {
 
     const nextRaw = lines[i + 1]?.trim() ?? "";
     const nextCleaned = nextRaw ? stripMarkdownDecorators(nextRaw) : "";
-    const nextHasDate = nextCleaned ? extractDateRangeFromText(nextCleaned).foundRange : false;
+    const nextDateInfo = nextCleaned ? extractDateRangeOrSingleYear(nextCleaned) : null;
+    const nextHasDate = Boolean(
+      nextDateInfo &&
+        (nextDateInfo.foundRange ||
+          (nextDateInfo.foundSingle && !/[%$]/.test(nextCleaned)))
+    );
     const nextIsBullet = nextRaw ? BULLET_LINE_RE.test(nextRaw) : false;
     const startsLowercase = /^\p{Ll}/u.test(cleaned);
     const endsSentence = /[.!?]$/.test(cleaned);
@@ -2070,7 +2169,7 @@ function parseCertificationLine(rawLine: string): {
         .filter(Boolean);
       const lastDashPart = dashParts[dashParts.length - 1] ?? "";
       const isCertTierOnly =
-        /^(?:associate|professional|fundamentals|foundations|expert|specialty|specialist|practitioner|level\s+\d+|nivel\s+\d+)$/i.test(
+        /^(?:associate|professional|fundamentals|foundations|expert|specialty|specialist|practitioner|level\s+\d+|nivel\s+\d+)(?:\s*\([^)]+\))?$/i.test(
           lastDashPart
         );
       if (dashParts.length >= 2 && !isCertTierOnly) {
@@ -2079,8 +2178,13 @@ function parseCertificationLine(rawLine: string): {
     }
 
     if (parts.length >= 2) {
-      name = parts[0];
-      issuer = parts.slice(1).join(", ");
+      const classified = classifyCertificationPair(
+        parts[0],
+        parts.slice(1).join(", "),
+        "name-first"
+      );
+      name = classified.name;
+      issuer = classified.issuer;
     } else {
       const single = parts[0] ?? working;
 
@@ -2101,24 +2205,24 @@ function parseCertificationLine(rawLine: string): {
         name = deMatch[1].trim();
         issuer = deMatch[2].trim();
       } else if (single.includes(":")) {
-        // 2. Colon: "Issuer: Certification Name"
+        // 2. Colon: "Issuer: Certification Name" or "Certification Name: Issuer"
         const colonIdx = single.indexOf(":");
         const left = single.slice(0, colonIdx).trim();
         const right = single.slice(colonIdx + 1).trim();
-        const leftIsCertTitle =
-          /^(?:certifications?|certificaciones?|certificates?|licenses?|licencias?|diplomado)$/i.test(left) ||
-          /\b(?:certified|certification|certificacion|certificate|diploma|diplomado|specialization|associate|professional)\s*$/i.test(left);
+        const leftIsSectionLabel =
+          /^(?:certifications?|certificaciones?|certificates?|licenses?|licencias?|diplomado)$/i.test(left);
         const rightIsTierOnly =
           /^(?:associate|professional|fundamentals|foundations|expert|specialty|specialist)$/i.test(right);
-        if (left.length >= 2 && left.length <= 45 && right.length >= 3 && !leftIsCertTitle && !rightIsTierOnly) {
-          issuer = left;
-          name = right;
+        if (left.length >= 2 && right.length >= 3 && !leftIsSectionLabel && !rightIsTierOnly) {
+          const classified = classifyCertificationPair(left, right, "issuer-first");
+          name = classified.name;
+          issuer = classified.issuer;
         }
       }
 
-      // 3. Parentheses: "Certification Name (Issuer)" (skip acronyms of the cert name like "(PMP)")
+      // 3. Parentheses: "Certification Name (Issuer)" or "Issuer (Certification Name)"
       if (!name) {
-        const parenMatch = single.match(/^(.+?)\s*\(([^()]{2,60})\)\s*$/);
+        const parenMatch = single.match(/^(.+?)\s*\(([^()]{2,80})\)\s*$/);
         if (parenMatch) {
           const prefix = parenMatch[1].trim();
           const parenContent = parenMatch[2].trim();
@@ -2131,17 +2235,27 @@ function parseCertificationLine(rawLine: string): {
             parenContent.length <= 6 &&
             /^[A-Z0-9]+$/.test(parenContent) &&
             initials.includes(parenContent);
-          if (KNOWN_CERT_ISSUER_RE.test(parenContent) || !isAcronymOfPrefix) {
+          if (
+            isKnownCertificationIssuer(prefix) &&
+            (!isKnownCertificationIssuer(parenContent) || hasCertificationTitleCues(parenContent))
+          ) {
+            issuer = prefix;
+            name = parenContent;
+          } else if (isKnownCertificationIssuer(parenContent) || KNOWN_CERT_ISSUER_RE.test(parenContent) || !isAcronymOfPrefix) {
             name = prefix;
             issuer = parenContent;
           }
         }
       }
 
-      // 4. Comma-separated: "Certification Name, Issuer"
+      // 4. Comma-separated: "Certification Name, Issuer" or "Issuer, Certification Name"
       if (!name) {
         const commaParts = single.split(/\s*,\s*/).filter(Boolean);
-        if (commaParts.length >= 2) {
+        if (commaParts.length === 2 && !/^\d+$/.test(commaParts[1])) {
+          const classified = classifyCertificationPair(commaParts[0], commaParts[1], "name-first");
+          name = classified.name;
+          issuer = classified.issuer;
+        } else if (commaParts.length >= 3) {
           const last = commaParts[commaParts.length - 1];
           if (last.length >= 2 && last.length <= 55 && !/^\d+$/.test(last)) {
             issuer = last;
@@ -2299,6 +2413,8 @@ const KNOWN_SPOKEN_LANGUAGES = new Set([
   "italian",
   "italiano",
   "mandarin",
+  "mandarin chinese",
+  "cantonese",
   "chinese",
   "chino",
   "japanese",
@@ -2313,22 +2429,67 @@ const KNOWN_SPOKEN_LANGUAGES = new Set([
   "holandes",
   "neerlandes",
   "hindi",
+  "urdu",
+  "bengali",
+  "punjabi",
   "polish",
   "polaco",
   "swedish",
   "sueco",
+  "norwegian",
+  "noruego",
+  "danish",
+  "danes",
+  "finnish",
+  "finlandes",
+  "czech",
+  "checo",
+  "romanian",
+  "rumano",
+  "hungarian",
+  "hungaro",
+  "ukrainian",
+  "ucraniano",
   "catalan",
+  "basque",
+  "euskera",
+  "galician",
+  "gallego",
   "hebrew",
   "hebreo",
   "turkish",
   "turco",
+  "persian",
+  "farsi",
   "vietnamese",
+  "vietnamita",
   "thai",
+  "tailandes",
+  "indonesian",
+  "indonesio",
+  "malay",
+  "malayo",
+  "tagalog",
+  "filipino",
+  "swahili",
   "greek",
   "griego",
   "latin",
   "nahuatl",
+  "maya",
+  "quechua",
+  "guarani",
+  "asl",
+  "lsm",
+  "sign language",
+  "lengua de senas",
 ]);
+
+export function isKnownSpokenLanguage(language: string): boolean {
+  const folded = stripDiacritics(language).trim().toLowerCase();
+  if (!folded || PROGRAMMING_LANGUAGE_EXCLUSIONS.has(folded)) return false;
+  return KNOWN_SPOKEN_LANGUAGES.has(folded);
+}
 
 const INLINE_LANGUAGES_PREFIX_RE =
   /^(?:spoken\s+languages?|languages?|idiomas(?:\s+y\s+niveles)?|lenguas)\s*:\s*(.+)$/i;
@@ -2377,15 +2538,8 @@ function parseSingleLanguageToken(token: string): ResumeLanguageEntry | null {
   const foldedLang = stripDiacritics(language).toLowerCase();
   if (PROGRAMMING_LANGUAGE_EXCLUSIONS.has(foldedLang)) return null;
 
-  // Reject prose sentences or non-language labels unless they are a known spoken language or have a valid level marker
-  const hasRecognizedLevel =
-    rawLevel.length > 0 &&
-    (normalizeLanguageProficiencyLevel(rawLevel, "A1") !== "A1" ||
-      /\b(a1|beginner|basic|basico|basica|principiante|novice|inicial)\b/i.test(
-        stripDiacritics(rawLevel)
-      ));
-
-  if (!KNOWN_SPOKEN_LANGUAGES.has(foldedLang) && !hasRecognizedLevel) {
+  // Strict spoken/written language allowlist: never accept soft skills like "Communication: Advanced"
+  if (!KNOWN_SPOKEN_LANGUAGES.has(foldedLang)) {
     return null;
   }
 
@@ -2445,17 +2599,90 @@ function extractLanguagesAcrossResume(params: {
   return parseLanguagesSection(candidateLines);
 }
 
+const SKILL_PROSE_STARTER_RE =
+  /^(?:experience(?:d)?\s+(?:in|with)|proficient\s+(?:in|with)|strong\s+(?:knowledge|background|experience|skills)|knowledge\s+of|familiar\s+with|working\s+knowledge|ability\s+to|responsible\s+for|focused\s+on|specializing\s+in|hands-on|expertise\s+in|proven\s+track|excellent|good|basic|advanced|fluent|native|experiencia\s+(?:en|con)|conocimientos?(?:\s+avanzados?)?\s+(?:en|de)|dominio\s+de|manejo\s+de|capacidad\s+(?:de|para)|enfoque\s+en)\b/i;
+
+const SKILL_PROSE_CONNECTOR_RE =
+  /\b(?:that|which|where|when|while|because|although|however|therefore|in\s+order\s+to|such\s+as\s+the|used\s+for|resulting\s+in|for\s+enterprise|para\s+el|para\s+la|con\s+el\s+fin\s+de|mediante\s+el)\b/i;
+
+function splitSkillTokensRespectingParens(text: string): string[] {
+  const tokens: string[] = [];
+  let current = "";
+  let parenDepth = 0;
+  let bracketDepth = 0;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "(") {
+      parenDepth += 1;
+      current += ch;
+    } else if (ch === ")") {
+      parenDepth = Math.max(0, parenDepth - 1);
+      current += ch;
+    } else if (ch === "[") {
+      bracketDepth += 1;
+      current += ch;
+    } else if (ch === "]") {
+      bracketDepth = Math.max(0, bracketDepth - 1);
+      current += ch;
+    } else if (parenDepth === 0 && bracketDepth === 0 && /[,|•·;]/.test(ch)) {
+      const trimmed = current.trim();
+      if (trimmed) tokens.push(trimmed);
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+
+  const tail = current.trim();
+  if (tail) tokens.push(tail);
+  return tokens;
+}
+
+function isProseSkillFragment(token: string): boolean {
+  const trimmed = token.trim();
+  if (!trimmed || trimmed.length > 55) return true;
+
+  // Reject unbalanced parentheses
+  let depth = 0;
+  for (const ch of trimmed) {
+    if (ch === "(") depth += 1;
+    else if (ch === ")") depth -= 1;
+    if (depth < 0) return true;
+  }
+  if (depth !== 0) return true;
+
+  // Reject sentence-ending punctuation
+  if (/[!?]$/.test(trimmed)) return true;
+  if (/\.$/.test(trimmed) && !/\.(?:js|ts|net|io|py|sql)$/i.test(trimmed)) {
+    return true;
+  }
+
+  const folded = stripDiacritics(trimmed);
+  if (SKILL_PROSE_STARTER_RE.test(folded) || SKILL_PROSE_CONNECTOR_RE.test(folded)) {
+    return true;
+  }
+
+  // Check word count outside parentheses
+  const outerText = trimmed.replace(/\([^)]*\)/g, " ").replace(/\s+/g, " ").trim();
+  const outerWords = outerText ? outerText.split(" ").filter(Boolean) : [];
+  if (outerWords.length === 0 || outerWords.length > 4) {
+    return true;
+  }
+
+  return false;
+}
+
 function extractExplicitSkillsFromSection(skillLines: string[]): string[] {
   const extracted: string[] = [];
   for (const rawLine of skillLines) {
     const cleaned = stripBulletPrefix(stripMarkdownDecorators(rawLine));
     if (!cleaned || HORIZONTAL_RULE_RE.test(cleaned)) continue;
-    // Strip leading category label like "Core Stack: SQL, Python" or "Languages: C++, C#"
-    const withoutCategory = cleaned.replace(/^[^:,]{2,32}:\s+/, "");
-    const tokens = withoutCategory
-      .split(/[,|•·;]+/)
+    // Strip leading category label like "Programming Languages & Data Frameworks: Python (Pandas, NumPy), SQL"
+    const withoutCategory = cleaned.replace(/^[^:,;|•·]{2,52}:\s+/, "");
+    const tokens = splitSkillTokensRespectingParens(withoutCategory)
       .map((t) => t.trim())
-      .filter((t) => t.length > 0 && t.length <= 45 && !parseSingleLanguageToken(t));
+      .filter((t) => !isProseSkillFragment(t) && !parseSingleLanguageToken(t));
     extracted.push(...tokens);
   }
   return extracted;

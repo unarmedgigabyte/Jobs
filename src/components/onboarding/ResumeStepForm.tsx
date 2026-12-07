@@ -32,6 +32,7 @@ import {
 import { FIELD, LABEL } from "@/lib/field-styles";
 import { SubmitButton } from "@/components/ui/SubmitButton";
 import { CTA_FULL } from "@/lib/cta-styles";
+import { useByokStatus } from "@/lib/llm/byok-client";
 
 const MAX_RESUME_FILE_BYTES = 10 * 1024 * 1024;
 
@@ -91,8 +92,11 @@ export function ResumeStepForm({
     initialDraft.styleProfile ?? null
   );
   const [parsing, setParsing] = useState(false);
+  const [reParsingAi, setReParsingAi] = useState(false);
   const [parseSuccess, setParseSuccess] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
+  const { status: byokStatus } = useByokStatus();
+  const hasAiConnection = byokStatus.configured;
   const [languageProficiencies, setLanguageProficiencies] = useState<LanguageProficiencyEntry[]>(
     () => normalizeLanguageProficiencies(initialDraft.languageProficiencies)
   );
@@ -111,6 +115,99 @@ export function ResumeStepForm({
     country: initialDraft.country ?? "",
     rawText: initialDraft.rawText ?? "",
   });
+
+  function applyParsedCvPayload(data: Record<string, unknown>, preserveExistingStyle = false) {
+    const normalizedFromApi =
+      normalizeStructuredResume(data.structuredContent) ??
+      createEmptyStructuredResume({
+        contact: {
+          fullName: typeof data.fullName === "string" ? data.fullName : "",
+          email: typeof data.email === "string" ? data.email : "",
+          phone: typeof data.phone === "string" ? data.phone : "",
+          location: typeof data.location === "string" ? data.location : "",
+          ...(typeof data.linkedin === "string" && data.linkedin.trim()
+            ? { linkedin: data.linkedin.trim() }
+            : {}),
+          ...(typeof data.website === "string" && data.website.trim()
+            ? { website: data.website.trim() }
+            : {}),
+        },
+        summary: typeof data.summary === "string" ? data.summary : "",
+        skills: Array.isArray(data.skills) ? data.skills : [],
+        experience: Array.isArray(data.experienceEntries) ? data.experienceEntries : [],
+        education: Array.isArray(data.educationEntries) ? data.educationEntries : [],
+        projects: Array.isArray(data.projectEntries) ? data.projectEntries : [],
+      });
+
+    // Ensure contact fields fall back to existing draft values if the uploaded file omitted them
+    const mergedContact = {
+      ...normalizedFromApi.contact,
+      fullName: normalizedFromApi.contact.fullName || structured.contact.fullName,
+      email: normalizedFromApi.contact.email || structured.contact.email,
+      phone: normalizedFromApi.contact.phone || structured.contact.phone,
+      location:
+        (typeof data.location === "string" && data.location.trim()) ||
+        normalizedFromApi.contact.location ||
+        structured.contact.location,
+      ...(normalizedFromApi.contact.linkedin || structured.contact.linkedin
+        ? { linkedin: normalizedFromApi.contact.linkedin || structured.contact.linkedin }
+        : {}),
+      ...(normalizedFromApi.contact.website || structured.contact.website
+        ? { website: normalizedFromApi.contact.website || structured.contact.website }
+        : {}),
+    };
+
+    setStructured({
+      ...normalizedFromApi,
+      contact: mergedContact,
+    });
+    if (!preserveExistingStyle) {
+      setStyleProfile((data.styleProfile as PdfStyleProfile | undefined) ?? null);
+    }
+    if (Array.isArray(data.languageProficiencies) && data.languageProficiencies.length > 0) {
+      setLanguageProficiencies(normalizeLanguageProficiencies(data.languageProficiencies));
+    }
+    setGeoHints((prev) => ({
+      city: typeof data.city === "string" ? data.city : prev.city,
+      region: typeof data.region === "string" ? data.region : prev.region,
+      country: typeof data.country === "string" ? data.country : prev.country,
+      rawText: typeof data.rawText === "string" ? data.rawText : prev.rawText,
+    }));
+    setShowManualEditor(true);
+    setParseSuccess(true);
+  }
+
+  async function handleSmartReparseWithAi() {
+    const rawText = geoHints.rawText.trim();
+    if (!rawText || !hasAiConnection || parsing || reParsingAi) return;
+
+    setParseError(null);
+    setReParsingAi(true);
+    try {
+      const res = await fetch("/api/cv/reparse-ai", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rawText }),
+      });
+      const data = await res.json().catch(() => null);
+
+      if (!res.ok || !data || typeof data !== "object" || typeof data.error === "string") {
+        setParseError(
+          typeof data?.error === "string" && data.error.trim()
+            ? data.error
+            : `Smart Re-parse with AI failed (HTTP ${res.status}).`
+        );
+        return;
+      }
+
+      applyParsedCvPayload(data as Record<string, unknown>, true);
+    } catch (err) {
+      console.error("Smart Re-parse with AI failed:", err);
+      setParseError("Network error during Smart Re-parse with AI. Please try again.");
+    } finally {
+      setReParsingAi(false);
+    }
+  }
 
   async function handleFile(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -157,62 +254,7 @@ export function ResumeStepForm({
         return;
       }
 
-      const normalizedFromApi =
-        normalizeStructuredResume(data.structuredContent) ??
-        createEmptyStructuredResume({
-          contact: {
-            fullName: typeof data.fullName === "string" ? data.fullName : "",
-            email: typeof data.email === "string" ? data.email : "",
-            phone: typeof data.phone === "string" ? data.phone : "",
-            location: typeof data.location === "string" ? data.location : "",
-            ...(typeof data.linkedin === "string" && data.linkedin.trim()
-              ? { linkedin: data.linkedin.trim() }
-              : {}),
-            ...(typeof data.website === "string" && data.website.trim()
-              ? { website: data.website.trim() }
-              : {}),
-          },
-          summary: typeof data.summary === "string" ? data.summary : "",
-          skills: Array.isArray(data.skills) ? data.skills : [],
-          experience: Array.isArray(data.experienceEntries) ? data.experienceEntries : [],
-          education: Array.isArray(data.educationEntries) ? data.educationEntries : [],
-          projects: Array.isArray(data.projectEntries) ? data.projectEntries : [],
-        });
-
-      // Ensure contact fields fall back to existing draft values if the uploaded file omitted them
-      const mergedContact = {
-        ...normalizedFromApi.contact,
-        fullName: normalizedFromApi.contact.fullName || structured.contact.fullName,
-        email: normalizedFromApi.contact.email || structured.contact.email,
-        phone: normalizedFromApi.contact.phone || structured.contact.phone,
-        location:
-          (typeof data.location === "string" && data.location.trim()) ||
-          normalizedFromApi.contact.location ||
-          structured.contact.location,
-        ...(normalizedFromApi.contact.linkedin || structured.contact.linkedin
-          ? { linkedin: normalizedFromApi.contact.linkedin || structured.contact.linkedin }
-          : {}),
-        ...(normalizedFromApi.contact.website || structured.contact.website
-          ? { website: normalizedFromApi.contact.website || structured.contact.website }
-          : {}),
-      };
-
-      setStructured({
-        ...normalizedFromApi,
-        contact: mergedContact,
-      });
-      setStyleProfile((data.styleProfile as PdfStyleProfile | undefined) ?? null);
-      if (Array.isArray(data.languageProficiencies) && data.languageProficiencies.length > 0) {
-        setLanguageProficiencies(normalizeLanguageProficiencies(data.languageProficiencies));
-      }
-      setGeoHints({
-        city: typeof data.city === "string" ? data.city : "",
-        region: typeof data.region === "string" ? data.region : "",
-        country: typeof data.country === "string" ? data.country : "",
-        rawText: typeof data.rawText === "string" ? data.rawText : "",
-      });
-      setShowManualEditor(true);
-      setParseSuccess(true);
+      applyParsedCvPayload(data as Record<string, unknown>);
     } catch (err) {
       console.error("Resume parse failed:", err);
       setParseSuccess(false);
@@ -604,30 +646,47 @@ export function ResumeStepForm({
         )}
 
         {parseSuccess && !parseError && (
-          <div className="flex items-center gap-2.5 rounded-2xl border border-emerald-200 bg-emerald-50/90 px-4 py-3 text-xs text-emerald-800">
-            <svg
-              viewBox="0 0 16 16"
-              fill="none"
-              className="h-4 w-4 shrink-0 text-emerald-600"
-              aria-hidden="true"
-            >
-              <circle cx="8" cy="8" r="6.5" stroke="currentColor" strokeWidth="1.4" />
-              <path
-                d="m5.2 8.2 1.9 1.9 3.7-3.9"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-            <span>
-              Resume parsed into{" "}
-              <strong>{structured.experience.length}</strong> experience{" "}
-              {structured.experience.length === 1 ? "entry" : "entries"},{" "}
-              <strong>{structured.education.length}</strong> education{" "}
-              {structured.education.length === 1 ? "entry" : "entries"}, and{" "}
-              <strong>{structured.skills.length}</strong> skills. Review or edit anything below.
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-emerald-200 bg-emerald-50/90 px-4 py-3 text-xs text-emerald-800">
+            <div className="flex items-center gap-2.5">
+              <svg
+                viewBox="0 0 16 16"
+                fill="none"
+                className="h-4 w-4 shrink-0 text-emerald-600"
+                aria-hidden="true"
+              >
+                <circle cx="8" cy="8" r="6.5" stroke="currentColor" strokeWidth="1.4" />
+                <path
+                  d="m5.2 8.2 1.9 1.9 3.7-3.9"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+              <span>
+                Resume parsed into{" "}
+                <strong>{structured.experience.length}</strong> experience{" "}
+                {structured.experience.length === 1 ? "entry" : "entries"},{" "}
+                <strong>{structured.education.length}</strong> education{" "}
+                {structured.education.length === 1 ? "entry" : "entries"}, and{" "}
+                <strong>{structured.skills.length}</strong> skills. Review or edit anything below.
+              </span>
+            </div>
+            {geoHints.rawText.trim() && (
+              <button
+                type="button"
+                onClick={handleSmartReparseWithAi}
+                disabled={!hasAiConnection || parsing || reParsingAi}
+                title={
+                  hasAiConnection
+                    ? "Re-extract complex multi-column or stylized layouts using your AI Connection"
+                    : "Configure an AI Connection in Settings to enable Smart Re-parse with AI"
+                }
+                className="shrink-0 rounded-full border border-sky-deep/30 bg-white px-3 py-1 text-[11px] font-semibold text-sky-deep shadow-2xs transition-colors hover:bg-sky-soft/60 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {reParsingAi ? "Re-parsing with AI…" : "Smart Re-parse with AI"}
+              </button>
+            )}
           </div>
         )}
 
