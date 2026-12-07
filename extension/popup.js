@@ -745,7 +745,7 @@ btnFillStep.addEventListener("click", async () => {
       "FLOWFRU_AUTOFILL_FILL_STANDARD",
       {
         profileData: profileRes.data,
-        onlyEmpty: true,
+        onlyEmpty: false,
       },
       activeAtsFrameId
     );

@@ -212,6 +212,12 @@ test("Slice 7: Side Panel UI exposes stripped-down Application Autofill controls
     "AutoFill must remain clickable even when initial scan finds 0 standard fields"
   );
 
+  // Ticket #91: AutoFill runs with onlyEmpty: false to override garbled ATS-parsed text while preserving user edits
+  assert.ok(
+    /onlyEmpty:\s*false/.test(popupJs) && !/onlyEmpty:\s*true/.test(popupJs),
+    "AutoFill in popup.js must pass onlyEmpty: false"
+  );
+
   // Static audit across ALL extension JS files:
   // Zero .submit() invocations anywhere in extension/
   const jsFiles = listJsFiles(EXTENSION_DIR);
@@ -226,4 +232,126 @@ test("Slice 7: Side Panel UI exposes stripped-down Application Autofill controls
       `Forbidden .submit() call found in ${rel} (ADR-0007 never-auto-submit invariant)`
     );
   }
+});
+
+test("Ticket #91 Slice 2: overrides garbled ATS text while preserving manual edits, and drives async button[aria-haspopup='listbox'] & searchable pickers", async () => {
+  const doc = new MockDocument("https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Data-Engineer/apply");
+  const firstName = el("input", {
+    "data-automation-id": "legalNameSection_firstName",
+    type: "text",
+    value: "Garbled CV Parse",
+  });
+  const lastName = el("input", {
+    "data-automation-id": "legalNameSection_lastName",
+    type: "text",
+    value: "",
+  });
+
+  // Workday button[aria-haspopup="listbox"] that renders its portal asynchronously on click
+  const stateBtn = el("button", {
+    type: "button",
+    "data-automation-id": "addressSection_countryRegion",
+    "aria-haspopup": "listbox",
+    "aria-label": "State",
+    textContent: "Select One",
+  });
+  let portalEl: ReturnType<typeof el> | null = null;
+  stateBtn.addEventListener("click", () => {
+    if (portalEl) return;
+    setTimeout(() => {
+      portalEl = el("div", { role: "listbox" });
+      const optJal = el("div", { role: "option", textContent: "Jalisco" });
+      const optCdmx = el("div", { role: "option", textContent: "Ciudad de México" });
+      optJal.addEventListener("click", () => {
+        stateBtn.textContent = "Jalisco";
+        stateBtn.innerText = "Jalisco";
+        if (portalEl) portalEl.hidden = true;
+      });
+      optCdmx.addEventListener("click", () => {
+        stateBtn.textContent = "Ciudad de México";
+        stateBtn.innerText = "Ciudad de México";
+        if (portalEl) portalEl.hidden = true;
+      });
+      portalEl.appendChild(optJal);
+      portalEl.appendChild(optCdmx);
+      doc.body.appendChild(portalEl);
+    }, 20);
+  });
+
+  // Searchable/typeahead combobox input
+  const countryCombo = el("input", {
+    type: "text",
+    role: "combobox",
+    "aria-haspopup": "listbox",
+    "data-automation-id": "addressSection_country",
+    "aria-label": "Country",
+    value: "Garbled Country",
+  });
+  let countryPortal: ReturnType<typeof el> | null = null;
+  countryCombo.addEventListener("input", () => {
+    if (countryPortal) return;
+    setTimeout(() => {
+      countryPortal = el("div", { role: "listbox" });
+      const optMx = el("div", { role: "option", textContent: "Mexico" });
+      const optUs = el("div", { role: "option", textContent: "United States" });
+      optMx.addEventListener("click", () => {
+        countryCombo.value = "Mexico";
+      });
+      countryPortal.appendChild(optUs);
+      countryPortal.appendChild(optMx);
+      doc.body.appendChild(countryPortal);
+    }, 20);
+  });
+
+  const form = el("form", { "data-automation-id": "applyFlowPage" }, [
+    firstName,
+    lastName,
+    stateBtn,
+    countryCombo,
+  ]);
+  doc.body.appendChild(form);
+
+  const runtime = createAutofillRuntime({ doc, debounceMs: 0 });
+  const initialScan: Record<string, any> = await runtime.handleMessage({
+    type: "FLOWFRU_AUTOFILL_SCAN",
+  });
+  assert.equal(initialScan.standardFieldCount, 4);
+  // "Select One" on button[aria-haspopup="listbox"] must be treated as unfilled
+  assert.equal(initialScan.unfilledStandardFieldCount, 2);
+
+  // Candidate manually edits lastName
+  lastName.value = "Manual-User-Edit";
+  lastName.dispatchEvent({ type: "input", bubbles: true, cancelable: true });
+
+  const fillRes: Record<string, any> = await runtime.handleMessage({
+    type: "FLOWFRU_AUTOFILL_FILL_STANDARD",
+    payload: {
+      onlyEmpty: false,
+      profileData: {
+        profile: {
+          fullName: "Sofia Garza",
+          region: "CDMX",
+          country: "Mexico",
+        },
+      },
+    },
+  });
+  assert.equal(fillRes.ok, true);
+  assert.equal(fillRes.skippedUserEditedCount, 1);
+  assert.equal(firstName.value, "Sofia");
+  assert.equal(lastName.value, "Manual-User-Edit");
+  assert.equal(stateBtn.textContent, "Ciudad de México");
+  assert.equal(countryCombo.value, "Mexico");
+
+  // Undo restores garbled pre-fill values without touching manual edit
+  const undoRes: Record<string, any> = await runtime.handleMessage({
+    type: "FLOWFRU_AUTOFILL_UNDO",
+  });
+  assert.equal(undoRes.ok, true);
+  assert.equal(firstName.value, "Garbled CV Parse");
+  assert.equal(lastName.value, "Manual-User-Edit");
+  assert.equal(stateBtn.textContent, "Select One");
+  assert.equal(countryCombo.value, "Garbled Country");
+
+  runtime.destroy();
 });
