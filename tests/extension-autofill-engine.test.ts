@@ -87,7 +87,7 @@ test("Slice 3: populates standard fields across Workday (with Shadow DOM & React
     "data-automation-id": "legalNameSection_lastName",
     type: "text",
   });
-  const countrySelect = el("select", { "data-automation-id": "addressSection_countryRegion" }, [
+  const countrySelect = el("select", { "data-automation-id": "addressSection_country" }, [
     el("option", { value: "", textContent: "Select..." }),
     el("option", { value: "US", textContent: "United States" }),
     el("option", { value: "MX", textContent: "Mexico" }),
@@ -849,5 +849,254 @@ test("Slice 8: dispatches KeyboardEvent (keydown/keyup) on text inputs and selec
     "fallback combobox must dispatch Enter keydown"
   );
   assert.equal(submitBtn.clickCount, 0);
+});
+
+test("Ticket #91 Slice 3: handles international phone code fallback, phone_device_type, postal_code without duplicating Address Line 1 into Line 2, split-row 4-dimension languages, skills chips, and How did you hear about us", async () => {
+  const wdDoc = new MockDocument("https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Data-Engineer/apply");
+
+  const phoneCodeSelect = el("select", { "data-automation-id": "countryPhoneCode", "aria-label": "Country Phone Code" }, [
+    el("option", { value: "", textContent: "Select..." }),
+    el("option", { value: "+1", textContent: "United States (+1)" }),
+    el("option", { value: "+52", textContent: "Mexico (+52)" }),
+  ]);
+  const phoneDeviceType = el("select", { "data-automation-id": "phone-device-type", "aria-label": "Phone Device Type" }, [
+    el("option", { value: "", textContent: "Select..." }),
+    el("option", { value: "home", textContent: "Home" }),
+    el("option", { value: "mobile", textContent: "Mobile" }),
+  ]);
+  const addressLine1 = el("input", { "data-automation-id": "addressSection_addressLine1", "aria-label": "Address Line 1", type: "text" });
+  const addressLine2 = el("input", { "data-automation-id": "addressSection_addressLine2", "aria-label": "Address Line 2", type: "text" });
+  const postalCode = el("input", { "data-automation-id": "addressSection_postalCode", "aria-label": "Postal Code", type: "text" });
+
+  // Workday split-row 4-dimension Language Proficiency
+  const langRow = el("div", { role: "row", "data-automation-id": "languageRow" }, [
+    el("span", { textContent: "English" }),
+    el("select", { "aria-label": "Reading" }, [
+      el("option", { value: "", textContent: "Select..." }),
+      el("option", { value: "B2", textContent: "Upper Intermediate (B2)" }),
+      el("option", { value: "C1", textContent: "Advanced (C1)" }),
+      el("option", { value: "C2", textContent: "Proficient (C2)" }),
+    ]),
+    el("select", { "aria-label": "Speaking" }, [
+      el("option", { value: "", textContent: "Select..." }),
+      el("option", { value: "B2", textContent: "Upper Intermediate (B2)" }),
+      el("option", { value: "C1", textContent: "Advanced (C1)" }),
+    ]),
+    el("select", { "aria-label": "Writing" }, [
+      el("option", { value: "", textContent: "Select..." }),
+      el("option", { value: "B2", textContent: "Upper Intermediate (B2)" }),
+      el("option", { value: "C1", textContent: "Advanced (C1)" }),
+    ]),
+    el("select", { "aria-label": "Comprehension" }, [
+      el("option", { value: "", textContent: "Select..." }),
+      el("option", { value: "B2", textContent: "Upper Intermediate (B2)" }),
+      el("option", { value: "C1", textContent: "Advanced (C1)" }),
+    ]),
+  ]);
+
+  // Skills chip input capturing Enter-submitted chips
+  const addedSkills: string[] = [];
+  const skillsInput = el("input", {
+    type: "text",
+    "data-automation-id": "skills-input",
+    "aria-label": "Skills",
+  });
+  skillsInput.addEventListener("keydown", (evt) => {
+    if (evt.key === "Enter" && skillsInput.value.trim()) {
+      addedSkills.push(skillsInput.value.trim());
+    }
+  });
+
+  // How did you hear about us?
+  const hearSelect = el("select", { "data-automation-id": "source", "aria-label": "How did you hear about us?" }, [
+    el("option", { value: "", textContent: "Select One" }),
+    el("option", { value: "linkedin", textContent: "LinkedIn" }),
+    el("option", { value: "other", textContent: "Other" }),
+  ]);
+
+  const form = el("form", { "data-automation-id": "applyFlowPage" }, [
+    phoneCodeSelect,
+    phoneDeviceType,
+    addressLine1,
+    addressLine2,
+    postalCode,
+    langRow,
+    skillsInput,
+    hearSelect,
+  ]);
+  wdDoc.body.appendChild(form);
+
+  const profileNoPrefixPhone = {
+    profile: {
+      ...SAMPLE_PROFILE_PAYLOAD.profile,
+      phone: "55 1234 5678", // No +52 prefix — should fall back to profile.country / primaryCitizenship
+      postalCode: "06600",
+    },
+  };
+
+  const session = createAutofillSession({ doc: wdDoc, url: wdDoc.location.href });
+  const result = await session.fillStandardFieldsAsync(profileNoPrefixPhone, { onlyEmpty: false });
+  assert.equal(result.ok, true);
+
+  assert.equal(phoneCodeSelect.value, "+52");
+  assert.equal(phoneDeviceType.value, "mobile");
+  assert.equal(addressLine1.value, "Av. Reforma 222");
+  assert.equal(addressLine2.value, "");
+  assert.equal(postalCode.value, "06600");
+
+  const [readingSel, speakingSel, writingSel, compSel] = langRow.children.slice(1);
+  assert.equal(readingSel.value, "C2");
+  assert.equal(speakingSel.value, "C1");
+  assert.equal(writingSel.value, "B2");
+  assert.equal(compSel.value, "C1");
+
+  assert.deepEqual(addedSkills, ["SQL", "dbt", "BigQuery", "Python"]);
+  assert.equal(hearSelect.value, "linkedin");
+});
+
+test("Ticket #91 Slice 4: evaluates dynamic country-aware work auth/sponsorship and maps all 8 Screening Defaults", async () => {
+  // 1. Mexico posting without country in question text -> MX citizen is authorized, no sponsorship
+  const mxDoc = new MockDocument("https://acme.wd5.myworkdayjobs.com/es-MX/careers/job/Data-Engineer/apply");
+  const mxLoc = el("div", { "data-automation-id": "locations", textContent: "Ciudad de México, Mexico" });
+  const mxWorkAuth = el("select", { id: "work_auth", "aria-label": "Are you legally authorized to work?" }, [
+    el("option", { value: "", textContent: "Select..." }),
+    el("option", { value: "yes", textContent: "Yes" }),
+    el("option", { value: "no", textContent: "No" }),
+  ]);
+  const mxSponsor = el("select", { id: "sponsor", "aria-label": "Will you now or in the future require sponsorship?" }, [
+    el("option", { value: "", textContent: "Select..." }),
+    el("option", { value: "yes", textContent: "Yes" }),
+    el("option", { value: "no", textContent: "No" }),
+  ]);
+
+  // All 8 Screening Defaults fields
+  const age18 = el("select", { id: "age18", "aria-label": "Are you at least 18 years of age?" }, [
+    el("option", { value: "", textContent: "Select..." }),
+    el("option", { value: "yes", textContent: "Yes" }),
+    el("option", { value: "no", textContent: "No" }),
+  ]);
+  const basicQuals = el("select", { id: "basic_quals", "aria-label": "Do you meet all basic qualifications for this role?" }, [
+    el("option", { value: "", textContent: "Select..." }),
+    el("option", { value: "yes", textContent: "Yes" }),
+    el("option", { value: "no", textContent: "No" }),
+  ]);
+  const privacyNotice = el("input", {
+    id: "privacy",
+    type: "checkbox",
+    "aria-label": "I accept the Applicant Privacy Notice and sensitive personal info terms",
+  });
+  const workedBefore = el("select", { id: "worked_before", "aria-label": "Have you worked here before?" }, [
+    el("option", { value: "", textContent: "Select..." }),
+    el("option", { value: "yes", textContent: "Yes" }),
+    el("option", { value: "no", textContent: "No" }),
+  ]);
+  const relatives = el("select", { id: "relatives", "aria-label": "Do you have any relatives or intimate relationships at this company?" }, [
+    el("option", { value: "", textContent: "Select..." }),
+    el("option", { value: "yes", textContent: "Yes" }),
+    el("option", { value: "no", textContent: "No" }),
+  ]);
+  const govOfficial = el("select", { id: "gov", "aria-label": "Are you a current or former government official?" }, [
+    el("option", { value: "", textContent: "Select..." }),
+    el("option", { value: "yes", textContent: "Yes" }),
+    el("option", { value: "no", textContent: "No" }),
+  ]);
+  const nonCompete = el("select", { id: "non_compete", "aria-label": "Are you bound by a previous employer agreement or non-compete?" }, [
+    el("option", { value: "", textContent: "Select..." }),
+    el("option", { value: "yes", textContent: "Yes" }),
+    el("option", { value: "no", textContent: "No" }),
+  ]);
+  const infonavit = el("select", { id: "infonavit", "aria-label": "Do you have an active INFONAVIT or FONACOT loan?" }, [
+    el("option", { value: "", textContent: "Select..." }),
+    el("option", { value: "yes", textContent: "Yes" }),
+    el("option", { value: "no", textContent: "No" }),
+  ]);
+
+  mxDoc.body.appendChild(mxLoc);
+  mxDoc.body.appendChild(
+    el("form", { "data-automation-id": "applyFlowPage" }, [
+      mxWorkAuth,
+      mxSponsor,
+      age18,
+      basicQuals,
+      privacyNotice,
+      workedBefore,
+      relatives,
+      govOfficial,
+      nonCompete,
+      infonavit,
+    ])
+  );
+
+  const customScreeningPayload = {
+    profile: {
+      ...SAMPLE_PROFILE_PAYLOAD.profile,
+      screeningDefaults: {
+        age18Plus: true,
+        meetsBasicQualifications: true,
+        acceptPrivacyNotice: true,
+        workedHereBefore: true,
+        relativesAtCompany: false,
+        governmentOfficial: false,
+        previousEmployerRestriction: false,
+        activeInfonavitFonacotLoan: true,
+      },
+    },
+  };
+
+  const mxSession = createAutofillSession({ doc: mxDoc, url: mxDoc.location.href });
+  await mxSession.fillStandardFieldsAsync(customScreeningPayload, { onlyEmpty: false });
+
+  assert.equal(mxWorkAuth.value, "yes");
+  assert.equal(mxSponsor.value, "no");
+  assert.equal(age18.value, "yes");
+  assert.equal(basicQuals.value, "yes");
+  assert.equal(privacyNotice.checked, true);
+  assert.equal(workedBefore.value, "yes");
+  assert.equal(relatives.value, "no");
+  assert.equal(govOfficial.value, "no");
+  assert.equal(nonCompete.value, "no");
+  assert.equal(infonavit.value, "yes");
+
+  // 2. US posting -> MX/ES citizen is NOT authorized, requires sponsorship
+  const usDoc = new MockDocument("https://boards.greenhouse.io/acme/jobs/999");
+  const usLoc = el("div", { class: "location", textContent: "San Francisco, CA, United States" });
+  const usWorkAuth = el("select", { id: "us_auth", "aria-label": "Are you legally authorized to work?" }, [
+    el("option", { value: "", textContent: "Select..." }),
+    el("option", { value: "yes", textContent: "Yes" }),
+    el("option", { value: "no", textContent: "No" }),
+  ]);
+  const usSponsor = el("select", { id: "us_sponsor", "aria-label": "Will you now or in the future require sponsorship?" }, [
+    el("option", { value: "", textContent: "Select..." }),
+    el("option", { value: "yes", textContent: "Yes" }),
+    el("option", { value: "no", textContent: "No" }),
+  ]);
+  usDoc.body.appendChild(usLoc);
+  usDoc.body.appendChild(el("form", { id: "application_form" }, [usWorkAuth, usSponsor]));
+
+  const usSession = createAutofillSession({ doc: usDoc, url: usDoc.location.href });
+  await usSession.fillStandardFieldsAsync(customScreeningPayload, { onlyEmpty: false });
+  assert.equal(usWorkAuth.value, "no");
+  assert.equal(usSponsor.value, "yes");
+
+  // 3. Spain posting -> secondaryCitizenship "ES" is authorized, no sponsorship
+  const esDoc = new MockDocument("https://boards.greenhouse.io/acme/jobs/1000");
+  const esLoc = el("div", { class: "location", textContent: "Madrid, Spain" });
+  const esWorkAuth = el("select", { id: "es_auth", "aria-label": "Are you legally authorized to work?" }, [
+    el("option", { value: "", textContent: "Select..." }),
+    el("option", { value: "yes", textContent: "Yes" }),
+    el("option", { value: "no", textContent: "No" }),
+  ]);
+  const esSponsor = el("select", { id: "es_sponsor", "aria-label": "Will you now or in the future require sponsorship?" }, [
+    el("option", { value: "", textContent: "Select..." }),
+    el("option", { value: "yes", textContent: "Yes" }),
+    el("option", { value: "no", textContent: "No" }),
+  ]);
+  esDoc.body.appendChild(esLoc);
+  esDoc.body.appendChild(el("form", { id: "application_form" }, [esWorkAuth, esSponsor]));
+
+  const esSession = createAutofillSession({ doc: esDoc, url: esDoc.location.href });
+  await esSession.fillStandardFieldsAsync(customScreeningPayload, { onlyEmpty: false });
+  assert.equal(esWorkAuth.value, "yes");
+  assert.equal(esSponsor.value, "no");
 });
 
