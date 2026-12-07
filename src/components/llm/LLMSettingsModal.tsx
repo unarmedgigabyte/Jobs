@@ -28,8 +28,8 @@ const PROVIDER_META: Record<
     subtitle: string;
     keyLabel: string;
     placeholder: string;
-    docsUrl: string;
-    docsLabel: string;
+    docsUrl?: string;
+    docsLabel?: string;
   }
 > = {
   openrouter: {
@@ -47,6 +47,12 @@ const PROVIDER_META: Record<
     placeholder: "AIzaSy...",
     docsUrl: "https://aistudio.google.com/app/apikey",
     docsLabel: "Get Free Gemini Key ↗",
+  },
+  custom_openai: {
+    label: "Custom OpenAI-Compatible",
+    subtitle: "OmniRoute / Gateway",
+    keyLabel: "Gateway API Key (optional for local gateways)",
+    placeholder: "Optional (leave blank for keyless local gateways)",
   },
   anthropic: {
     label: "Claude (Direct)",
@@ -87,9 +93,11 @@ export function AiConnectionPanel({
   const [selectedModels, setSelectedModels] = useState<Record<LLMProvider, string>>({
     openrouter: getDefaultModelForProvider("openrouter"),
     gemini: getDefaultModelForProvider("gemini"),
+    custom_openai: getDefaultModelForProvider("custom_openai"),
     anthropic: getDefaultModelForProvider("anthropic"),
     openai: getDefaultModelForProvider("openai"),
   });
+  const [baseUrlDraft, setBaseUrlDraft] = useState("");
   const [apiKeyDraft, setApiKeyDraft] = useState("");
   const [showKey, setShowKey] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -139,9 +147,11 @@ export function AiConnectionPanel({
     setSelectedModels({
       openrouter: status.providers.openrouter.model,
       gemini: status.providers.gemini.model,
+      custom_openai: status.providers.custom_openai.model,
       anthropic: status.providers.anthropic.model,
       openai: status.providers.openai.model,
     });
+    setBaseUrlDraft(status.providers.custom_openai.baseUrl ?? "");
   }, [isActive, isLoaded, status]);
 
   // Automatically load OpenRouter's public live model catalog when OpenRouter is active/selected
@@ -179,11 +189,17 @@ export function AiConnectionPanel({
     discoveryState?.models ?? SUPPORTED_MODELS[selectedProvider];
   const currentModelId = selectedModels[selectedProvider];
   const currentModelInfo = currentModels.find((m) => m.id === currentModelId);
-  const hasKeyAvailable = Boolean(apiKeyDraft.trim() || providerStatus.configured);
+  const effectiveBaseUrl =
+    baseUrlDraft.trim() || status.providers.custom_openai.baseUrl || "";
+  const canTestOrSave =
+    selectedProvider === "custom_openai"
+      ? Boolean(effectiveBaseUrl)
+      : Boolean(apiKeyDraft.trim() || providerStatus.configured);
   const canDiscoverLive =
     selectedProvider === "openrouter" ||
-    providerStatus.configured ||
-    Boolean(apiKeyDraft.trim());
+    (selectedProvider === "custom_openai"
+      ? Boolean(effectiveBaseUrl)
+      : providerStatus.configured || Boolean(apiKeyDraft.trim()));
 
   const handleRefreshLiveModels = async () => {
     setIsRefreshingModels(true);
@@ -191,6 +207,9 @@ export function AiConnectionPanel({
       const res = await fetchByokModels(selectedProvider, {
         refresh: true,
         ...(apiKeyDraft.trim() ? { apiKey: apiKeyDraft.trim() } : {}),
+        ...(selectedProvider === "custom_openai" && effectiveBaseUrl
+          ? { baseUrl: effectiveBaseUrl }
+          : {}),
       });
       setDiscoveredModels((prev) => ({
         ...prev,
@@ -200,6 +219,15 @@ export function AiConnectionPanel({
           cached: res.cached,
         },
       }));
+      if (
+        res.models.length > 0 &&
+        !res.models.some((m) => m.id === selectedModels[selectedProvider])
+      ) {
+        setSelectedModels((prev) => ({
+          ...prev,
+          [selectedProvider]: res.models[0].id,
+        }));
+      }
     } finally {
       setIsRefreshingModels(false);
     }
@@ -224,6 +252,9 @@ export function AiConnectionPanel({
         provider: selectedProvider,
         model: currentModelId,
         ...(apiKeyDraft.trim() ? { apiKey: apiKeyDraft.trim() } : {}),
+        ...(selectedProvider === "custom_openai" && effectiveBaseUrl
+          ? { baseUrl: effectiveBaseUrl }
+          : {}),
       });
 
       setTestStatus({
@@ -255,6 +286,9 @@ export function AiConnectionPanel({
         provider: selectedProvider,
         model: currentModelId,
         ...(trimmedDraft ? { apiKey: trimmedDraft } : {}),
+        ...(selectedProvider === "custom_openai" && effectiveBaseUrl
+          ? { baseUrl: effectiveBaseUrl }
+          : {}),
       });
 
       if (!verification.ok) {
@@ -277,6 +311,9 @@ export function AiConnectionPanel({
         provider: selectedProvider,
         model: currentModelId,
         ...(trimmedDraft ? { apiKey: trimmedDraft } : {}),
+        ...(selectedProvider === "custom_openai" && effectiveBaseUrl
+          ? { baseUrl: effectiveBaseUrl }
+          : {}),
       });
 
       setApiKeyDraft("");
@@ -397,8 +434,8 @@ export function AiConnectionPanel({
           </button>
         </div>
 
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          {(["openrouter", "gemini"] as const).map((provider) => {
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          {(["openrouter", "gemini", "custom_openai"] as const).map((provider) => {
             const meta = PROVIDER_META[provider];
             const pStatus = status.providers[provider];
             const isSelected = selectedProvider === provider;
@@ -485,20 +522,52 @@ export function AiConnectionPanel({
           </div>
         )}
 
+        {selectedProvider === "custom_openai" && (
+          <div className="space-y-3">
+            <div className="rounded-xl border border-sky-deep/20 bg-sky-soft/30 px-3.5 py-2.5 text-xs text-ink">
+              <strong className="font-semibold">OmniRoute / Gateway:</strong>{" "}
+              Connect a local gateway like{" "}
+              <code className="font-mono text-[11px]">http://localhost:20128/v1</code>{" "}
+              (OmniRoute), Ollama, or LM Studio in local dev, or any self-hosted{" "}
+              <code className="font-mono text-[11px]">https://</code> OpenAI-compatible
+              endpoint in production.
+            </div>
+            <div>
+              <label
+                htmlFor="ai-connection-base-url-input"
+                className="mb-1.5 block text-xs font-semibold text-ink"
+              >
+                Gateway Base URL
+              </label>
+              <input
+                id="ai-connection-base-url-input"
+                type="url"
+                value={baseUrlDraft}
+                onChange={(e) => setBaseUrlDraft(e.target.value)}
+                placeholder="http://localhost:20128/v1"
+                autoComplete="off"
+                className="w-full rounded-xl border border-line bg-white px-3.5 py-2.5 font-mono text-sm text-ink outline-none focus:border-sky-deep"
+              />
+            </div>
+          </div>
+        )}
+
         {/* API Key Input */}
         <div>
           <div className="mb-1.5 flex items-center justify-between">
             <label htmlFor="ai-connection-key-input" className="text-xs font-semibold text-ink">
               {providerMeta.keyLabel}
             </label>
-            <a
-              href={providerMeta.docsUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-[11px] text-sky-deep hover:underline"
-            >
-              {providerMeta.docsLabel}
-            </a>
+            {providerMeta.docsUrl && providerMeta.docsLabel && (
+              <a
+                href={providerMeta.docsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[11px] text-sky-deep hover:underline"
+              >
+                {providerMeta.docsLabel}
+              </a>
+            )}
           </div>
 
           {providerStatus.configured && providerStatus.maskedKey && (
@@ -621,7 +690,7 @@ export function AiConnectionPanel({
           <button
             type="button"
             onClick={() => void handleTestConnection()}
-            disabled={testStatus.loading || isSaving || !hasKeyAvailable}
+            disabled={testStatus.loading || isSaving || !canTestOrSave}
             className="inline-flex items-center gap-2 rounded-full border border-sky-deep/30 bg-white px-4 py-1.5 text-xs font-medium text-sky-deep transition-colors hover:bg-sky-soft disabled:opacity-50"
           >
             {testStatus.loading && !isSaving ? (
@@ -689,7 +758,7 @@ export function AiConnectionPanel({
           )}
           <button
             type="button"
-            disabled={isSaving || !hasKeyAvailable}
+            disabled={isSaving || !canTestOrSave}
             onClick={() => void handleVerifyAndSave()}
             className="inline-flex items-center gap-2 rounded-full bg-sky-deep px-6 py-2 text-sm font-medium text-white shadow-sm transition-all hover:opacity-95 disabled:opacity-50"
           >

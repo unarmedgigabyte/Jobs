@@ -571,3 +571,42 @@ export function upsertJobPostingInFeed(
   const remaining = currentJobs.filter((job) => job.id !== savedJob.id);
   return [savedJob, ...remaining];
 }
+
+/**
+ * Appends newly fetched paginated Job Postings to the existing feed without
+ * duplicating IDs or mutating input arrays.
+ */
+export function mergePaginatedJobPostings(
+  currentJobs: JobPosting[],
+  incomingJobs: JobPosting[]
+): JobPosting[] {
+  if (incomingJobs.length === 0) return currentJobs;
+  const seen = new Set(currentJobs.map((job) => job.id));
+  const merged = [...currentJobs];
+  for (const job of incomingJobs) {
+    if (!seen.has(job.id)) {
+      seen.add(job.id);
+      merged.push(job);
+    }
+  }
+  return merged;
+}
+
+/**
+ * Merges an on-demand full Job Posting detail payload onto a feed summary card
+ * while preserving client-side saved/applied state and computed scores.
+ */
+export function mergeJobPostingDetail(
+  summaryJob: JobPosting,
+  detailJob: JobPosting
+): JobPosting {
+  return {
+    ...summaryJob,
+    ...detailJob,
+    isSummary: false,
+    isLiked: summaryJob.isLiked ?? detailJob.isLiked,
+    likedAt: summaryJob.likedAt ?? detailJob.likedAt,
+    isApplied: summaryJob.isApplied ?? detailJob.isApplied,
+    appliedAt: summaryJob.appliedAt ?? detailJob.appliedAt,
+  };
+}

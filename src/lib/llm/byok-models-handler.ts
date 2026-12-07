@@ -17,6 +17,7 @@ import {
   resolveByokSupabase,
   type ByokServiceDeps,
 } from "./byok-service";
+import { validateCustomOpenAiBaseUrl } from "./custom-openai-url";
 
 export const BYOK_MODELS_TIMEOUT_MS = 10_000;
 export const BYOK_MODELS_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -46,8 +47,12 @@ export function resetByokModelsCacheForTests(): void {
   liveModelsCache.clear();
 }
 
-function buildCacheKey(userId: string, provider: LLMProvider): string {
-  return `${userId}:${provider}`;
+function buildCacheKey(
+  userId: string,
+  provider: LLMProvider,
+  baseUrl?: string
+): string {
+  return baseUrl ? `${userId}:${provider}:${baseUrl}` : `${userId}:${provider}`;
 }
 
 function formatContextLength(contextLength: unknown): string {
@@ -81,12 +86,27 @@ function mergeDiscoveredWithCurated(
   const curatedMap = new Map(curated.map((m) => [m.id, m]));
   const seen = new Set<string>();
   const merged: LLMModelInfo[] = [];
-  const maxModels = provider === "openrouter" ? 60 : 25;
+  const maxModels =
+    provider === "openrouter" ? 60 : provider === "custom_openai" ? 100 : 25;
 
   const allowlistedDiscovered = discovered.filter((d) =>
     isAllowedModel(provider, d.id)
   );
   const discoveredMap = new Map(allowlistedDiscovered.map((d) => [d.id, d]));
+
+  // For custom_openai, prefer the live gateway's exact discovered catalog over placeholder default
+  if (provider === "custom_openai" && allowlistedDiscovered.length > 0) {
+    return allowlistedDiscovered.slice(0, maxModels).map((item) => ({
+      id: item.id,
+      name: item.name?.trim() || item.id,
+      provider,
+      description:
+        item.description?.trim() ||
+        "Available live from your Custom OpenAI-Compatible gateway.",
+      contextWindow: item.contextWindow ?? "Gateway model",
+      liveDiscovered: true,
+    }));
+  }
 
   // Keep curated models that appear in live response first (preserving curated ordering & descriptions)
   for (const model of curated) {
@@ -143,10 +163,11 @@ function mergeDiscoveredWithCurated(
 async function fetchLiveProviderModels(params: {
   provider: LLMProvider;
   apiKey?: string;
+  baseUrl?: string;
   fetchImpl: typeof fetch;
   signal: AbortSignal;
 }): Promise<LLMModelInfo[]> {
-  const { provider, apiKey, fetchImpl, signal } = params;
+  const { provider, apiKey, baseUrl, fetchImpl, signal } = params;
 
   if (provider === "openrouter") {
     const headers: Record<string, string> = {};
@@ -242,6 +263,44 @@ async function fetchLiveProviderModels(params: {
     return mergeDiscoveredWithCurated("openai", discovered);
   }
 
+  if (provider === "custom_openai") {
+    const cleanBase = baseUrl?.trim().replace(/\/+$/, "");
+    if (!cleanBase) {
+      throw new Error("Custom OpenAI-Compatible Base URL is required.");
+    }
+    const headers: Record<string, string> = {};
+    if (trimmedKey) {
+      headers.Authorization = `Bearer ${trimmedKey}`;
+    }
+    const res = await fetchImpl(`${cleanBase}/models`, {
+      method: "GET",
+      headers,
+      signal,
+    });
+    if (!res.ok) {
+      throw new Error(`Custom Gateway models API error (${res.status})`);
+    }
+    const json = (await res.json()) as {
+      data?: Array<{ id?: unknown; name?: unknown; context_length?: unknown }>;
+      models?: Array<{ id?: unknown; name?: unknown; context_length?: unknown }>;
+    };
+    const raw = Array.isArray(json.data)
+      ? json.data
+      : Array.isArray(json.models)
+        ? json.models
+        : [];
+    const discovered: DiscoveredModelItem[] = raw
+      .filter((item) => isAllowedModel("custom_openai", item?.id))
+      .map((item) => ({
+        id: String(item.id),
+        name: typeof item.name === "string" ? item.name : undefined,
+        ...(typeof item.context_length === "number"
+          ? { contextWindow: formatContextLength(item.context_length) }
+          : {}),
+      }));
+    return mergeDiscoveredWithCurated("custom_openai", discovered);
+  }
+
   // Gemini: strictly pass key in x-goog-api-key header (NEVER ?key= query string)
   const res = await fetchImpl(
     "https://generativelanguage.googleapis.com/v1beta/models",
@@ -289,10 +348,17 @@ async function fetchLiveProviderModels(params: {
 async function discoverModelsResponse(params: {
   providerRaw: unknown;
   candidateApiKey?: string;
+  candidateBaseUrl?: string;
   forceRefresh: boolean;
   deps: GetByokModelsDeps;
 }): Promise<NextResponse> {
-  const { providerRaw, candidateApiKey, forceRefresh, deps } = params;
+  const {
+    providerRaw,
+    candidateApiKey,
+    candidateBaseUrl,
+    forceRefresh,
+    deps,
+  } = params;
   const supabase = await resolveByokSupabase(deps);
   const user = await requireByokUser(supabase);
 
@@ -327,11 +393,36 @@ async function discoverModelsResponse(params: {
   const curatedFallback = SUPPORTED_MODELS[provider].map((m) => ({ ...m }));
 
   const trimmedCandidate = candidateApiKey?.trim() || "";
+  const trimmedCandidateBaseUrl = candidateBaseUrl?.trim() || "";
   const savedKey = stored?.providers[provider]?.apiKey || "";
+  const savedBaseUrl = stored?.providers[provider]?.baseUrl || "";
   const effectiveKey = trimmedCandidate || savedKey;
 
-  // OpenRouter's /api/v1/models catalog is public; other providers require an API key.
-  if (!effectiveKey && provider !== "openrouter") {
+  let validatedBaseUrl: string | undefined;
+  if (provider === "custom_openai") {
+    const effectiveBaseUrl = trimmedCandidateBaseUrl || savedBaseUrl;
+    if (!effectiveBaseUrl) {
+      const payload: ByokModelsResponse = {
+        provider,
+        source: "fallback",
+        cached: false,
+        models: curatedFallback,
+        fallbackReason: "Enter a Base URL to discover models from your gateway.",
+      };
+      return NextResponse.json(payload, { status: 200 });
+    }
+    const urlCheck = await validateCustomOpenAiBaseUrl(effectiveBaseUrl, {
+      isProduction: deps.isProduction,
+      dnsLookup: deps.dnsLookup,
+    });
+    if (!urlCheck.ok) {
+      return NextResponse.json({ error: urlCheck.error }, { status: 400 });
+    }
+    validatedBaseUrl = urlCheck.baseUrl;
+  }
+
+  // OpenRouter's /api/v1/models catalog is public; custom_openai can be keyless; other providers require an API key.
+  if (!effectiveKey && provider !== "openrouter" && provider !== "custom_openai") {
     const payload: ByokModelsResponse = {
       provider,
       source: "fallback",
@@ -343,8 +434,9 @@ async function discoverModelsResponse(params: {
   }
 
   const now = deps.now ?? Date.now;
-  const cacheKey = buildCacheKey(user.id, provider);
-  const shouldUseCache = !trimmedCandidate && !forceRefresh;
+  const cacheKey = buildCacheKey(user.id, provider, validatedBaseUrl);
+  const shouldUseCache =
+    !trimmedCandidate && !trimmedCandidateBaseUrl && !forceRefresh;
   const cached = liveModelsCache.get(cacheKey);
   if (shouldUseCache && cached && cached.expiresAt > now()) {
     const payload: ByokModelsResponse = {
@@ -364,11 +456,12 @@ async function discoverModelsResponse(params: {
     const liveModels = await fetchLiveProviderModels({
       provider,
       apiKey: effectiveKey || undefined,
+      baseUrl: validatedBaseUrl,
       fetchImpl,
       signal,
     });
 
-    if (!trimmedCandidate) {
+    if (!trimmedCandidate && !trimmedCandidateBaseUrl) {
       liveModelsCache.set(cacheKey, {
         models: liveModels,
         expiresAt: now() + BYOK_MODELS_CACHE_TTL_MS,
@@ -405,11 +498,13 @@ export async function handleGetByokModels(
 ): Promise<NextResponse> {
   try {
     const providerParam = request.nextUrl?.searchParams?.get("provider");
+    const baseUrlParam = request.nextUrl?.searchParams?.get("baseUrl");
     const refreshParam = request.nextUrl?.searchParams?.get("refresh");
     const forceRefresh = refreshParam === "1" || refreshParam === "true";
 
     return await discoverModelsResponse({
       providerRaw: providerParam,
+      candidateBaseUrl: baseUrlParam ?? undefined,
       forceRefresh,
       deps,
     });
@@ -453,6 +548,7 @@ export async function handlePostByokModels(
     return await discoverModelsResponse({
       providerRaw: body.provider,
       candidateApiKey: typeof body.apiKey === "string" ? body.apiKey : undefined,
+      candidateBaseUrl: typeof body.baseUrl === "string" ? body.baseUrl : undefined,
       forceRefresh: Boolean(body.refresh),
       deps,
     });

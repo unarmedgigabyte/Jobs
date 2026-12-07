@@ -845,7 +845,7 @@ export async function executeCareerInterviewTurn(
     input.model
   );
 
-  const { provider, model, apiKey } = resolvedByok;
+  const { provider, model, apiKey, baseUrl } = resolvedByok;
 
   // Load grounding context (Active Resume + existing Career Memory titles)
   const [activeResume, existingMemoriesRes] = await Promise.all([
@@ -903,6 +903,7 @@ export async function executeCareerInterviewTurn(
       provider,
       apiKey,
       model,
+      baseUrl,
       messages: transcriptForLlm,
       systemPrompt,
       temperature: 0.3,

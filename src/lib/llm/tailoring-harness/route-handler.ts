@@ -181,7 +181,7 @@ export async function handleRunTailoringHarness(
     );
   }
 
-  const { provider, model, apiKey } = resolvedByok;
+  const { provider, model, apiKey, baseUrl } = resolvedByok;
 
   // Strictly load verified Career Memories server-side (RLS-scoped to user.id)
   const verifiedMemories = await loadVerifiedCareerMemoriesSafe(supabase);
@@ -211,6 +211,7 @@ export async function handleRunTailoringHarness(
       provider,
       apiKey,
       model,
+      baseUrl,
       messages: llmReq.messages,
       systemPrompt: llmReq.systemPrompt,
       temperature: llmReq.temperature ?? 0.35,
