@@ -14,6 +14,7 @@ test("Slice 1: OpenRouter is primary provider with real current model catalogs a
   assert.deepEqual(ALLOWED_LLM_PROVIDERS, [
     "openrouter",
     "gemini",
+    "custom_openai",
     "anthropic",
     "openai",
   ]);

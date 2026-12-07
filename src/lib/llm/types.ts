@@ -1,6 +1,7 @@
 export const ALLOWED_LLM_PROVIDERS = [
   "openrouter",
   "gemini",
+  "custom_openai",
   "anthropic",
   "openai",
 ] as const;
@@ -23,6 +24,7 @@ export interface LLMModelInfo {
 export interface StoredProviderCredentials {
   apiKey: string;
   model: string;
+  baseUrl?: string;
 }
 
 export interface StoredByokCredentials {
@@ -34,6 +36,7 @@ export interface ByokProviderStatus {
   configured: boolean;
   model: string;
   maskedKey: string | null;
+  baseUrl?: string | null;
 }
 
 export interface ByokStatusResponse {
@@ -268,11 +271,23 @@ export const SUPPORTED_MODELS: Record<LLMProvider, LLMModelInfo[]> = {
       isFree: false,
     },
   ],
+  custom_openai: [
+    {
+      id: "gpt-4o",
+      name: "Gateway Default (gpt-4o)",
+      provider: "custom_openai",
+      description:
+        "Default model ID for OmniRoute, LiteLLM, or self-hosted OpenAI-compatible gateways. Refresh live models to load your gateway's exact catalog.",
+      contextWindow: "Gateway default",
+      recommended: true,
+    },
+  ],
 };
 
 export const ALLOWED_LLM_MODELS: Record<LLMProvider, readonly string[]> = {
   openrouter: SUPPORTED_MODELS.openrouter.map((m) => m.id),
   gemini: SUPPORTED_MODELS.gemini.map((m) => m.id),
+  custom_openai: SUPPORTED_MODELS.custom_openai.map((m) => m.id),
   anthropic: SUPPORTED_MODELS.anthropic.map((m) => m.id),
   openai: SUPPORTED_MODELS.openai.map((m) => m.id),
 };
@@ -286,6 +301,7 @@ export const LEGACY_MODEL_MIGRATIONS: Record<
   Readonly<Record<string, string>>
 > = {
   openrouter: {},
+  custom_openai: {},
   anthropic: {
     "claude-sonnet-5-5": "claude-sonnet-4-5-20250929",
     "claude-haiku-5-5": "claude-3-5-haiku-20241022",
@@ -310,6 +326,7 @@ export const LEGACY_MODEL_MIGRATIONS: Record<
 
 const LIVE_CHAT_MODEL_PATTERNS: Record<LLMProvider, RegExp> = {
   openrouter: /^[a-z0-9][a-z0-9._-]{0,63}\/[a-z0-9][a-z0-9._:-]{0,127}$/i,
+  custom_openai: /^[a-z0-9][a-z0-9._:/@-]{0,159}$/i,
   anthropic: /^claude-[a-z0-9][a-z0-9._-]{1,79}$/i,
   openai: /^(?:gpt-|o[1-9]|chatgpt-)[a-z0-9._-]{1,79}$/i,
   gemini: /^gemini-[a-z0-9][a-z0-9._-]{1,79}$/i,
@@ -402,6 +419,12 @@ export function createEmptyByokStatus(): ByokStatusResponse {
         configured: false,
         model: getDefaultModelForProvider("gemini"),
         maskedKey: null,
+      },
+      custom_openai: {
+        configured: false,
+        model: getDefaultModelForProvider("custom_openai"),
+        maskedKey: null,
+        baseUrl: null,
       },
       anthropic: {
         configured: false,

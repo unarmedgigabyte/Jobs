@@ -977,7 +977,7 @@ export async function handlePostExtensionDraftAnswer(
     );
   }
 
-  const { provider, model, apiKey } = resolvedByok;
+  const { provider, model, apiKey, baseUrl } = resolvedByok;
 
   // Load ONLY verified Career Memories and read-only Active Resume summary
   const [memoriesRes, activeResume] = await Promise.all([
@@ -1109,6 +1109,7 @@ export async function handlePostExtensionDraftAnswer(
       provider,
       apiKey,
       model,
+      baseUrl,
       messages: [{ role: "user", content: userSections.join("\n\n") }],
       systemPrompt,
       temperature: 0.3,

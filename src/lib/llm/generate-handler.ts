@@ -52,6 +52,7 @@ export async function invokeProviderCompletion(params: {
   provider: LLMProvider;
   apiKey: string;
   model: string;
+  baseUrl?: string;
   messages: LLMMessage[];
   systemPrompt?: string;
   temperature: number;
@@ -69,6 +70,8 @@ export async function invokeProviderCompletion(params: {
       return callOpenAIRaw(params);
     case "gemini":
       return callGeminiRaw(params);
+    case "custom_openai":
+      return callCustomOpenAIRaw(params);
   }
 }
 
@@ -151,7 +154,7 @@ export async function handleGenerateLlm(
     );
   }
 
-  const { provider, model, apiKey } = resolvedByok;
+  const { provider, model, apiKey, baseUrl } = resolvedByok;
 
   const rawMessages = Array.isArray(body.messages) ? body.messages : [];
   const messages: LLMMessage[] = rawMessages
@@ -195,6 +198,7 @@ export async function handleGenerateLlm(
       provider,
       apiKey,
       model,
+      baseUrl,
       messages: payloadMessages,
       systemPrompt,
       temperature,
@@ -254,6 +258,7 @@ function anthropicSupportsTemperature(model: string): boolean {
 interface ProviderCallParams {
   apiKey: string;
   model: string;
+  baseUrl?: string;
   messages: LLMMessage[];
   systemPrompt?: string;
   temperature: number;
@@ -362,7 +367,7 @@ async function callAnthropicRaw(params: ProviderCallParams): Promise<ProviderCal
 
 async function callOpenAICompatibleRaw(
   params: ProviderCallParams & {
-    provider: "openai" | "openrouter";
+    provider: "openai" | "openrouter" | "custom_openai";
     endpoint: string;
     extraHeaders?: Record<string, string>;
     errorLabel: string;
@@ -410,13 +415,16 @@ async function callOpenAICompatibleRaw(
     requestBody.temperature = temperature;
   }
 
+  const trimmedKey = apiKey.trim();
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...(trimmedKey ? { Authorization: `Bearer ${trimmedKey}` } : {}),
+    ...(extraHeaders ?? {}),
+  };
+
   const res = await fetchImpl(endpoint, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey.trim()}`,
-      ...(extraHeaders ?? {}),
-    },
+    headers,
     body: JSON.stringify(requestBody),
     signal,
   });
@@ -456,6 +464,23 @@ async function callOpenAIRaw(params: ProviderCallParams): Promise<ProviderCallRe
     provider: "openai",
     endpoint: "https://api.openai.com/v1/chat/completions",
     errorLabel: "OpenAI",
+  });
+}
+
+async function callCustomOpenAIRaw(params: ProviderCallParams): Promise<ProviderCallResult> {
+  const baseUrl = params.baseUrl?.trim().replace(/\/+$/, "");
+  if (!baseUrl) {
+    return {
+      ok: false,
+      status: 400,
+      error: "Custom OpenAI-Compatible gateway Base URL is required.",
+    };
+  }
+  return callOpenAICompatibleRaw({
+    ...params,
+    provider: "custom_openai",
+    endpoint: `${baseUrl}/chat/completions`,
+    errorLabel: "Custom Gateway",
   });
 }
 
