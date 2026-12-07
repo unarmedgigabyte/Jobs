@@ -245,6 +245,8 @@ function mapJobPostingBase(
     keySkillsMissing: requiredSkills,
     requiredSkills,
     url: row.source_url,
+    applyMethod: row.apply_method === "email" ? "email" : "ats",
+    recruiterEmail: row.recruiter_email ?? null,
     hub: canonicalHub,
     cluster: canonicalHub,
     sector: normalizedSector,

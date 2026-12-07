@@ -509,6 +509,11 @@ export function normalizeToDbJobPosting(
       ? ["US"]
       : [];
 
+  const applyMethod =
+    job.applyMethod === "email" && job.recruiterEmail?.trim() ? "email" : "ats";
+  const recruiterEmail =
+    applyMethod === "email" ? job.recruiterEmail?.trim() ?? null : null;
+
   const row: TableInsert<"job_postings"> = {
     id:
       options.existingId?.trim() ||
@@ -534,6 +539,8 @@ export function normalizeToDbJobPosting(
     first_seen_at: firstSeenAt,
     last_seen_at: nowIso,
     freshness_verdict: freshnessVerdict,
+    apply_method: applyMethod,
+    recruiter_email: recruiterEmail,
   };
 
   return row;
@@ -567,6 +574,11 @@ export function normalizeToJobPosting(job: RawJob, source: string): JobPosting {
   const experienceYears = extractYearsOfExperience(fullText) ?? undefined;
   const canonicalUrl = canonicalizeSourceUrl(job.url) || job.url;
 
+  const applyMethod =
+    job.applyMethod === "email" && job.recruiterEmail?.trim() ? "email" : "ats";
+  const recruiterEmail =
+    applyMethod === "email" ? job.recruiterEmail?.trim() : undefined;
+
   return {
     id: job.externalKey ?? `${source}_${job.id}`,
     title: job.title,
@@ -584,6 +596,8 @@ export function normalizeToJobPosting(job: RawJob, source: string): JobPosting {
     requiredSkills,
     description: cleanedDescription || undefined,
     url: canonicalUrl,
+    applyMethod,
+    ...(recruiterEmail ? { recruiterEmail } : {}),
     hub,
     cluster: hub,
     sector: canonicalSector,
