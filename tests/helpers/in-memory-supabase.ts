@@ -82,6 +82,7 @@ const CANONICAL_TABLES = new Set<string>([
   "resume_profiles",
   "onboarding_drafts",
   "job_postings",
+  "company_watchlist",
   "career_memories",
   "career_interview_sessions",
   "extension_tokens",
@@ -261,7 +262,27 @@ function applyRowDefaults(table: CanonicalTableName, input: AnyRow): AnyRow {
         first_seen_at: base.first_seen_at ?? now,
         last_seen_at: base.last_seen_at ?? now,
         freshness_verdict: base.freshness_verdict ?? "fresh",
+        apply_method: base.apply_method ?? "ats",
+        recruiter_email: base.recruiter_email ?? null,
         submitted_by_user_id: base.submitted_by_user_id ?? null,
+        created_at: base.created_at ?? now,
+        updated_at: base.updated_at ?? now,
+      };
+    case "company_watchlist":
+      return {
+        id: base.id ?? randomUUID(),
+        company: base.company,
+        adapter: base.adapter,
+        slug: base.slug,
+        params: base.params ?? {},
+        domain: base.domain ?? null,
+        sector: base.sector ?? "tech",
+        country: base.country ?? "Global",
+        discovery_source: base.discovery_source ?? "manual",
+        verified: base.verified ?? false,
+        active: base.active ?? true,
+        last_polled_at: base.last_polled_at ?? null,
+        last_status: base.last_status ?? null,
         created_at: base.created_at ?? now,
         updated_at: base.updated_at ?? now,
       };
@@ -460,6 +481,8 @@ function getUniqueKeys(table: CanonicalTableName): string[] {
     case "extension_tokens":
       return ["id", "token_hash"];
     case "job_postings":
+      return ["id"];
+    case "company_watchlist":
       return ["id"];
     case "user_job_states":
       return ["id"];
@@ -1425,6 +1448,7 @@ export class InMemorySupabaseStore {
     resume_profiles: [],
     onboarding_drafts: [],
     job_postings: [],
+    company_watchlist: [],
     career_memories: [],
     career_interview_sessions: [],
     extension_tokens: [],

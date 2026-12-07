@@ -9,6 +9,8 @@ import { runDiscoveryFilter } from "./filters";
 import { canonicalizeSourceUrl } from "./url";
 import { MS_PER_DAY, STALE_CLOSE_AFTER_DAYS } from "./freshness";
 import { ATS_MAX_CONCURRENCY, mapWithConcurrency } from "./adapters/ats-http";
+import { createSearchApiDiscoveryAdapter } from "./adapters/search-api-discovery";
+import { runZeroCostBoardDiscovery, type WatchlistSupabaseClient } from "./board-discovery";
 import { mapJobPostingRow } from "@/lib/public-jobs";
 import { createServiceRoleClient } from "@/lib/supabase/service-role";
 import type { TableInsert, TableRow, TableUpdate } from "@/lib/db-types";
@@ -105,6 +107,10 @@ export interface SyncOptions {
   staleAfterDays?: number;
   enabledSectorsOnly?: boolean;
   requireEntryLevel?: boolean;
+  /** Run scheduled $0 ATS board discovery + dynamic watchlist polling. */
+  discoverBoards?: boolean;
+  /** Run optional Search-API ATS & LinkedIn hiring email discovery. */
+  searchDiscovery?: boolean;
 }
 
 export interface SyncResult {
@@ -506,6 +512,54 @@ export async function runJobSync(options: SyncOptions = {}): Promise<SyncResult>
       }
       removedUrls.push(...remUrls);
       removedIds.push(...remIds);
+    }
+  }
+
+  const runZeroCostDiscovery =
+    options.discoverBoards === true ||
+    (options.registry === undefined &&
+      options.cadence === "direct" &&
+      !options.adapterId &&
+      options.discoverBoards !== false);
+
+  if (runZeroCostDiscovery) {
+    adaptersRun.push("zero-cost-board-discovery");
+    const discoveryRes = await runZeroCostBoardDiscovery({
+      fetchImpl: options.fetchImpl,
+      supabase: options.supabase as WatchlistSupabaseClient | undefined,
+      filter: filterParam,
+    });
+    totalRawCount += discoveryRes.jobs.length;
+    for (const raw of discoveryRes.jobs) {
+      fetchedItems.push({ raw, adapterId: "zero-cost-board-discovery" });
+    }
+    errors.push(...discoveryRes.errors);
+  }
+
+  const runSearchDiscovery =
+    options.searchDiscovery === true ||
+    (options.registry === undefined &&
+      options.cadence === "quota" &&
+      !options.adapterId &&
+      options.searchDiscovery !== false);
+
+  if (runSearchDiscovery) {
+    const searchAdapter = createSearchApiDiscoveryAdapter({
+      supabase: options.supabase as WatchlistSupabaseClient | undefined,
+      fetchImpl: options.fetchImpl,
+      maxQueriesPerRun: options.maxQueries,
+    });
+    if (searchAdapter.enabled) {
+      adaptersRun.push(searchAdapter.id);
+      const searchRes = await searchAdapter.fetchJobs(filterParam);
+      if (searchRes.status === "ok") {
+        totalRawCount += searchRes.jobs.length;
+        for (const raw of searchRes.jobs) {
+          fetchedItems.push({ raw, adapterId: searchAdapter.id });
+        }
+      } else if (searchRes.status === "error") {
+        errors.push({ adapterId: searchAdapter.id, message: searchRes.message });
+      }
     }
   }
 

@@ -51,6 +51,10 @@ export type RawJob = {
   requiredSkills?: string[];
   /** Optional explicit ISO-2 citizenship codes required by the posting. */
   requiresCitizenship?: string[];
+  /** Application method ("ats" by default, or "email" for public recruiter email leads). */
+  applyMethod?: "ats" | "email";
+  /** Public recruiter email address when applyMethod is "email". */
+  recruiterEmail?: string | null;
 };
 
 export type FetchResult =

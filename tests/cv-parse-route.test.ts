@@ -4,6 +4,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { MAX_RESUME_FILE_BYTES } from "../src/lib/cv-parser";
 import { parseResumeUploadRequest } from "../src/lib/cv-parse-handler";
+import { reparseCvWithAiRequest } from "../src/lib/cv-ai-reparse-handler";
+import { NextRequest } from "next/server";
+import { handleSaveByok } from "../src/lib/llm/byok-handler";
 import {
   createInMemorySupabaseStore,
   seedAuthUser,
@@ -198,4 +201,203 @@ test("POST /api/cv/parse parses real PDF and DOCX fixtures and discards raw uplo
 
   // No raw storage bucket calls (InMemorySupabaseClient has no storage property) and no stray DB writes
   assert.equal(store.tables.resume_profiles.length, 0);
+});
+
+async function withTestEncryptionKey<T>(fn: () => Promise<T>): Promise<T> {
+  const previous = process.env.ENCRYPTION_MASTER_KEY;
+  process.env.ENCRYPTION_MASTER_KEY = Buffer.alloc(32, 7).toString("base64");
+  try {
+    return await fn();
+  } finally {
+    if (previous === undefined) {
+      delete process.env.ENCRYPTION_MASTER_KEY;
+    } else {
+      process.env.ENCRYPTION_MASTER_KEY = previous;
+    }
+  }
+}
+
+test("POST /api/cv/reparse-ai returns 401 when unauthenticated and 400 when rawText is missing", async () => {
+  const store = createInMemorySupabaseStore();
+  const anonRes = await reparseCvWithAiRequest(
+    new Request("http://localhost:3000/api/cv/reparse-ai", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ rawText: "Sample resume" }),
+    }),
+    { supabase: store.asAnon() }
+  );
+  assert.equal(anonRes.status, 401);
+
+  const user = seedAuthUser(store, { email: "maria@example.com", createPublicUser: true });
+  const badRes = await reparseCvWithAiRequest(
+    new Request("http://localhost:3000/api/cv/reparse-ai", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ rawText: "   " }),
+    }),
+    { supabase: store.asUser(user.id) }
+  );
+  assert.equal(badRes.status, 400);
+});
+
+test("POST /api/cv/reparse-ai returns 422 when no AI Connection is configured", async () => {
+  const store = createInMemorySupabaseStore();
+  const user = seedAuthUser(store, { email: "maria@example.com", createPublicUser: true });
+
+  const res = await withTestEncryptionKey(() =>
+    reparseCvWithAiRequest(
+      new Request("http://localhost:3000/api/cv/reparse-ai", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rawText: "María José Núñez\nSenior Data Engineer" }),
+      }),
+      { supabase: store.asUser(user.id) }
+    )
+  );
+  assert.equal(res.status, 422);
+  const body = (await res.json()) as { error?: string };
+  assert.match(body.error ?? "", /AI Connection|BYOK|key/i);
+});
+
+test("POST /api/cv/reparse-ai returns schema-validated ParsedCvResult with normalized 2026 dates and strict spoken languages", async () => {
+  await withTestEncryptionKey(async () => {
+    const store = createInMemorySupabaseStore();
+    const user = seedAuthUser(store, { email: "maria@example.com", createPublicUser: true });
+    const userSupabase = store.asUser(user.id);
+
+    const saveRes = await handleSaveByok(
+      new NextRequest("http://localhost:3000/api/byok", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider: "openai",
+          apiKey: "sk-test-1234567890abcdef",
+          model: "gpt-4o-mini",
+        }),
+      }),
+      { supabase: userSupabase as never }
+    );
+    assert.equal(saveRes.status, 200);
+
+    const stubbedAiJson = {
+      contact: {
+        fullName: "María José Núñez",
+        email: "maria@example.com",
+        phone: "+52 55 1234 5678",
+        location: "Monterrey, Nuevo León, Mexico",
+      },
+      summary: "Senior Data Engineer specializing in lakehouse architectures.",
+      skills: ["Python (Pandas, NumPy)", "SQL", "dbt"],
+      experience: [
+        {
+          id: "exp-1",
+          title: "Especialista en Datos",
+          company: "Mercado Libre",
+          location: "Mexico City",
+          startDate: "2026",
+          endDate: "",
+          current: false,
+          bullets: ["Built real-time feature pipelines"],
+        },
+        {
+          id: "exp-2",
+          title: "Data Analyst",
+          company: "2026",
+          location: "",
+          startDate: "",
+          endDate: "",
+          current: false,
+          bullets: ["Delivered BI dashboards"],
+        },
+      ],
+      education: [
+        {
+          id: "edu-1",
+          school: "Tecnológico de Monterrey",
+          degree: "B.S.",
+          field: "Computer Science",
+          startDate: "2016",
+          endDate: "2020",
+        },
+      ],
+      projects: [
+        {
+          id: "proj-1",
+          name: "Fraud Scoring Engine",
+          startDate: "2026",
+          endDate: "",
+          bullets: ["Reduced false positives by 18%"],
+        },
+      ],
+      certifications: [
+        {
+          id: "cert-1",
+          name: "Solutions Architect – Associate",
+          issuer: "Amazon Web Services",
+          issueDate: "2025",
+        },
+      ],
+      languages: [
+        { language: "Communication", general: "C1" },
+        { language: "English", general: "C1" },
+        { language: "Spanish", general: "Native" },
+      ],
+    };
+
+    const fetchStub: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: "```json\n" + JSON.stringify(stubbedAiJson) + "\n```",
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+
+    const res = await reparseCvWithAiRequest(
+      new Request("http://localhost:3000/api/cv/reparse-ai", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          rawText: "María José Núñez\nMercado Libre | Especialista en Datos | 2026",
+        }),
+      }),
+      { supabase: userSupabase, fetchImpl: fetchStub }
+    );
+
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as {
+      aiReparsed?: boolean;
+      fullName: string;
+      experienceEntries: Array<{ title: string; company: string; startDate: string; endDate: string; current: boolean }>;
+      projectEntries: Array<{ name: string; startDate?: string; endDate?: string }>;
+      certificationEntries: Array<{ name: string; issuer: string }>;
+      languageProficiencies: Array<{ language: string; general: string }>;
+      structuredContent: { experience: unknown[] };
+    };
+
+    assert.equal(body.aiReparsed, true);
+    assert.equal(body.fullName, "María José Núñez");
+    assert.equal(body.experienceEntries[0].startDate, "2026");
+    assert.equal(body.experienceEntries[0].endDate, "2026");
+    assert.equal(body.experienceEntries[0].current, false);
+    assert.equal(body.experienceEntries[1].company, "");
+    assert.equal(body.experienceEntries[1].startDate, "2026");
+    assert.equal(body.experienceEntries[1].endDate, "2026");
+    assert.equal(body.projectEntries[0].startDate, "2026");
+    assert.equal(body.projectEntries[0].endDate, "2026");
+    assert.deepEqual(
+      body.languageProficiencies.map((l) => ({ language: l.language, general: l.general })),
+      [
+        { language: "English", general: "C1" },
+        { language: "Spanish", general: "Native" },
+      ]
+    );
+    assert.equal(body.structuredContent.experience.length, 2);
+  });
 });
