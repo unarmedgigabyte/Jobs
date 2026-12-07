@@ -32,12 +32,13 @@ test("Slice 5: manifest.json is valid MV3 with minimal permissions, scoped origi
   assert.equal(manifest.manifest_version, 3);
   assert.equal(manifest.background?.service_worker, "background.js");
   assert.equal(manifest.background?.type, "module");
-  assert.equal(manifest.action?.default_popup, "popup.html");
+  assert.equal(manifest.action?.default_popup, undefined);
+  assert.equal(manifest.side_panel?.default_path, "popup.html");
 
-  // Minimal permissions only
+  // Minimal permissions only (including sidePanel for persistent Chrome/Edge Side Panel)
   assert.deepEqual(
     [...(manifest.permissions ?? [])].sort(),
-    ["activeTab", "scripting", "storage"]
+    ["activeTab", "scripting", "sidePanel", "storage"]
   );
 
   // Host permissions scoped strictly to FlowFRU origins (never <all_urls> or job boards)
@@ -100,6 +101,11 @@ test("Slice 5: manifest.json is valid MV3 with minimal permissions, scoped origi
   assert.ok(existsSync(path.join(EXTENSION_DIR, "popup.js")));
   assert.ok(existsSync(path.join(EXTENSION_DIR, "popup.css")));
   assert.ok(existsSync(path.join(EXTENSION_DIR, "README.md")));
+
+  // Background service worker configures persistent native Side Panel on action click
+  const bgSrc = readFileSync(path.join(EXTENSION_DIR, "background.js"), "utf8");
+  assert.ok(bgSrc.includes("sidePanel"));
+  assert.ok(bgSrc.includes("openPanelOnActionClick: true"));
 });
 
 test("Slice 5: popup UI honors first-open consent (EEO OFF by default), Job Clipper preview, Open & Tailor handoff, and strict web-only tailoring boundary", () => {
@@ -120,8 +126,12 @@ test("Slice 5: popup UI honors first-open consent (EEO OFF by default), Job Clip
     "EEO Response opt-in checkbox must be OFF (unchecked) by default"
   );
 
-  // Required controls & labels (Ticket #78 single-button External Job scanner)
-  assert.ok(popupHtml.includes("Disconnect &amp; Wipe RAM") || popupHtml.includes("Disconnect & Wipe RAM"));
+  // Required controls & labels (Ticket #78 + Ticket #85 Side Panel UI)
+  assert.ok(popupHtml.includes('id="btn-open-settings"'));
+  assert.ok(popupHtml.includes('id="btn-disconnect-wipe"'));
+  assert.ok(popupHtml.includes(">Disconnect<") || popupHtml.includes("Disconnect"));
+  assert.ok(popupHtml.includes("External Job Scanner"));
+  assert.ok(!popupHtml.includes("Clip Job Posting"));
   assert.ok(popupHtml.includes("Create External Job Post for Flow"));
   assert.ok(
     popupHtml.includes("Open &amp; Tailor in FlowFRU") ||
@@ -131,6 +141,14 @@ test("Slice 5: popup UI honors first-open consent (EEO OFF by default), Job Clip
   assert.ok(!popupHtml.includes('id="form-clip-job"'));
   assert.ok(!popupHtml.includes('id="clip-title"'));
   assert.ok(!popupHtml.includes('id="clip-description"'));
+
+  // Stripped-down Side Panel UI removes EEO badge, unfilled/standard subtext, ATS badge, separate PDF & EEO cards, and verbose settings panel
+  assert.ok(!popupHtml.includes('id="status-eeo-badge"'));
+  assert.ok(!popupHtml.includes('id="af-adapter-badge"'));
+  assert.ok(!popupHtml.includes('id="af-step-summary"'));
+  assert.ok(!popupHtml.includes('id="af-resume-card"'));
+  assert.ok(!popupHtml.includes('id="af-eeo-card"'));
+  assert.ok(!popupHtml.includes('id="settings-panel"'));
 
   // On-demand executeScript clipping
   assert.ok(popupJs.includes("chrome.scripting.executeScript"));

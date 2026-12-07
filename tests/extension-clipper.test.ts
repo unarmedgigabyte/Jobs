@@ -5,6 +5,7 @@ import path from "node:path";
 import {
   buildClipJobPayload,
   extractJobPostingFromPage,
+  mergeExtractedJobFrames,
 } from "../extension/lib/clipper.js";
 
 interface MockElementSpec {
@@ -497,4 +498,145 @@ test("Slice 3 (Ticket #78): extracts job fields from open Shadow DOM panels", ()
   assert.equal(res.title, "Staff Data Engineer");
   assert.ok(res.description.includes("Kafka and Flink ingestion pipelines"));
   assert.ok(res.descriptionHtml.includes("<strong>Kafka</strong>"));
+});
+
+test("Ticket #85: extracts company from <title>/og:title even when <h1> already sets job title", () => {
+  const doc1 = createMockDocument({
+    url: "https://example.com/jobs/123",
+    title: "Senior Data Engineer at Stripe | Stripe Careers",
+    elements: [
+      { selector: "h1", textContent: "Senior Data Engineer" },
+      { selector: ".job-description", textContent: "Build payment data pipelines." },
+    ],
+  });
+  const res1 = extractJobPostingFromPage(doc1, doc1.location.href);
+  assert.equal(res1.title, "Senior Data Engineer");
+  assert.equal(res1.company, "Stripe");
+
+  const doc2 = createMockDocument({
+    url: "https://example.com/jobs/456",
+    meta: { "og:title": "Data Scientist - Mercado Libre" },
+    elements: [
+      { selector: "h1", textContent: "Data Scientist" },
+      { selector: "main", textContent: "Train ranking models." },
+    ],
+  });
+  const res2 = extractJobPostingFromPage(doc2, doc2.location.href);
+  assert.equal(res2.title, "Data Scientist");
+  assert.equal(res2.company, "Mercado Libre");
+});
+
+test("Ticket #85: extracts company from Organization JSON-LD, application-name meta, and logo img[alt]", () => {
+  const orgJsonLdDoc = createMockDocument({
+    url: "https://example.com/role/1",
+    title: "Platform Engineer",
+    jsonLdScripts: [
+      JSON.stringify({ "@type": "Organization", name: "Kavak" }),
+    ],
+    elements: [
+      { selector: "h1", textContent: "Platform Engineer" },
+      { selector: "main", textContent: "Scale platform infrastructure." },
+    ],
+  });
+  assert.equal(extractJobPostingFromPage(orgJsonLdDoc, orgJsonLdDoc.location.href).company, "Kavak");
+
+  const appNameDoc = createMockDocument({
+    url: "https://example.com/role/2",
+    title: "ML Engineer",
+    meta: { "application-name": "Anthropic" },
+    elements: [
+      { selector: "h1", textContent: "ML Engineer" },
+      { selector: "main", textContent: "Train safe models." },
+    ],
+  });
+  assert.equal(extractJobPostingFromPage(appNameDoc, appNameDoc.location.href).company, "Anthropic");
+
+  const logoAltDoc = createMockDocument({
+    url: "https://example.com/role/3",
+    title: "Backend Engineer",
+    elements: [
+      { selector: "h1", textContent: "Backend Engineer" },
+      { selector: 'header img[alt]', attrs: { alt: "Clip Mexico logo" } },
+      { selector: "main", textContent: "Build APIs." },
+    ],
+  });
+  assert.equal(extractJobPostingFromPage(logoAltDoc, logoAltDoc.location.href).company, "Clip Mexico");
+});
+
+test("Ticket #85: extracts company from Workday, Greenhouse, Ashby, Lever, Workable, SmartRecruiters, and careers.<company> URLs", () => {
+  const cases: Array<[string, string]> = [
+    ["https://nubank.wd5.myworkdayjobs.com/en-US/Nubank_Careers/job/Data-Engineer", "Nubank"],
+    ["https://boards.greenhouse.io/airbnb/jobs/123", "Airbnb"],
+    ["https://job-boards.greenhouse.io/stripe/jobs/456", "Stripe"],
+    ["https://jobs.ashbyhq.com/linear/123", "Linear"],
+    ["https://jobs.lever.co/netflix/123", "Netflix"],
+    ["https://apply.workable.com/kavak/j/123", "Kavak"],
+    ["https://rappi.workable.com/j/123", "Rappi"],
+    ["https://jobs.smartrecruiters.com/Visa/123", "Visa"],
+    ["https://careers.spotify.com/jobs/123", "Spotify"],
+  ];
+
+  for (const [url, expectedCompany] of cases) {
+    const doc = createMockDocument({
+      url,
+      title: "Data Engineer",
+      elements: [
+        { selector: "h1", textContent: "Data Engineer" },
+        { selector: "main", textContent: "Build reliable systems." },
+      ],
+    });
+    const res = extractJobPostingFromPage(doc, url);
+    assert.equal(res.company, expectedCompany, `Expected ${expectedCompany} for ${url}`);
+  }
+});
+
+test("Ticket #85: merges multi-frame extraction results (allFrames: true) and popup.js scans allFrames", () => {
+  const merged = mergeExtractedJobFrames(
+    [
+      {
+        frameId: 0,
+        result: {
+          title: "Senior Data Engineer",
+          company: "",
+          location: "",
+          postedAt: "",
+          url: "https://careers.acme.com/jobs/42",
+          description: "",
+          descriptionHtml: "",
+          source: "web",
+          method: "site-dom",
+          remote: false,
+        },
+      },
+      {
+        frameId: 12,
+        result: {
+          title: "Senior Data Engineer",
+          company: "Acme Corp",
+          location: "Mexico City",
+          postedAt: "2026-12-01",
+          url: "https://boards.greenhouse.io/acmecorp/jobs/42",
+          description: "Design lakehouse tables and streaming pipelines.",
+          descriptionHtml: "<p>Design lakehouse tables and streaming pipelines.</p>",
+          source: "greenhouse",
+          method: "site-dom",
+          remote: false,
+        },
+      },
+    ],
+    "https://careers.acme.com/jobs/42"
+  );
+
+  assert.equal(merged?.title, "Senior Data Engineer");
+  assert.equal(merged?.company, "Acme Corp");
+  assert.equal(merged?.location, "Mexico City");
+  assert.ok(merged?.description.includes("Design lakehouse tables"));
+  assert.equal(merged?.url, "https://careers.acme.com/jobs/42");
+
+  const popupSrc = readFileSync(path.join(process.cwd(), "extension", "popup.js"), "utf8");
+  const scanSection = popupSrc.slice(
+    popupSrc.indexOf("async function scanActiveTabJobPosting"),
+    popupSrc.indexOf("async function renderByStatus")
+  );
+  assert.ok(scanSection.includes("allFrames: true"));
 });

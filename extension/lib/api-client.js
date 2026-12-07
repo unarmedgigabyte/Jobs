@@ -168,6 +168,7 @@ export async function verifyExtensionHealth(
       tokenPrefix:
         typeof res.data.tokenPrefix === "string" ? res.data.tokenPrefix : null,
       hasByokKey: res.data.hasByokKey === true,
+      hasVerifiedCareerMemory: res.data.hasVerifiedCareerMemory === true,
     },
   };
 }
@@ -196,6 +197,7 @@ export async function connectWithToken(deps, { appBaseUrl, token }) {
     maskedEmail: verified.health.maskedEmail,
     activeResumeTitle: verified.health.activeResumeTitle,
     hasByokKey: verified.health.hasByokKey,
+    hasVerifiedCareerMemory: verified.health.hasVerifiedCareerMemory,
   });
 
   return {
