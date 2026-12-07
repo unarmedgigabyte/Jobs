@@ -21,6 +21,8 @@ export default async function DashboardPage({
   });
   const {
     jobs,
+    totalPublicJobs,
+    hasMorePublicJobs,
     fullName,
     profiles,
     activeProfileId,
@@ -33,6 +35,8 @@ export default async function DashboardPage({
   return (
     <DashboardWorkspace
       jobs={jobs}
+      totalPublicJobs={totalPublicJobs}
+      hasMorePublicJobs={hasMorePublicJobs}
       fullName={fullName}
       initialProfiles={profiles}
       initialActiveProfileId={activeProfileId}

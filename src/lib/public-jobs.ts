@@ -18,6 +18,7 @@ import type { JobPosting } from "@/lib/types";
 
 export const DEFAULT_PUBLIC_JOBS_LIMIT = 50;
 export const MAX_PUBLIC_JOBS_LIMIT = 200;
+export const SUMMARY_DESCRIPTION_MAX_CHARS = 360;
 export const PUBLIC_JOBS_CACHE_TAG = "public-job-postings";
 
 const LEGACY_GLOBAL_MIDDLEMAN_IN_LIST = `(${GLOBAL_MIDDLEMAN_BOARD_IDS.join(",")})`;
@@ -78,6 +79,8 @@ export interface PublicJobsQuery {
   location?: string | null;
   level?: string | null;
   includeUnlistedExperience?: boolean;
+  summary?: boolean;
+  regionalOnly?: boolean;
   limit?: string | number | null;
   offset?: string | number | null;
 }
@@ -87,6 +90,7 @@ export interface PublicJobsResult {
   total: number;
   limit: number;
   offset: number;
+  hasMore: boolean;
 }
 
 /**
@@ -192,7 +196,23 @@ function sanitizeFilterToken(raw: string): string {
   return raw.trim().replace(/[,()%_*\\]/g, " ").replace(/\s+/g, " ").trim();
 }
 
-export function mapJobPostingRow(row: TableRow<"job_postings">): JobPosting {
+function buildSummaryDescription(rawText: string | null | undefined): string {
+  const sanitized = sanitizeJobDescription(rawText).replace(/\s+/g, " ").trim();
+  if (!sanitized || sanitized.length <= SUMMARY_DESCRIPTION_MAX_CHARS) {
+    return sanitized;
+  }
+  const clipped = sanitized.slice(0, SUMMARY_DESCRIPTION_MAX_CHARS - 1);
+  const lastSpace = clipped.lastIndexOf(" ");
+  const boundary =
+    lastSpace > Math.floor(SUMMARY_DESCRIPTION_MAX_CHARS * 0.6)
+      ? clipped.slice(0, lastSpace)
+      : clipped;
+  return `${boundary.trimEnd()}…`;
+}
+
+function mapJobPostingBase(
+  row: TableRow<"job_postings">
+): Omit<JobPosting, "description" | "descriptionHtml" | "isSummary"> {
   const requiredSkills = Array.isArray(row.required_skills) ? row.required_skills : [];
   const canonicalHub =
     normalizeHubId(row.hub) ?? classifyJobHub(row.location, row.workplace_type);
@@ -214,8 +234,6 @@ export function mapJobPostingRow(row: TableRow<"job_postings">): JobPosting {
     keySkillsMatched: [],
     keySkillsMissing: requiredSkills,
     requiredSkills,
-    description: sanitizeJobDescription(row.raw_text),
-    descriptionHtml: sanitizeJobDescriptionHtml(row.raw_text) || undefined,
     url: row.source_url,
     hub: canonicalHub,
     cluster: canonicalHub,
@@ -235,6 +253,28 @@ export function mapJobPostingRow(row: TableRow<"job_postings">): JobPosting {
   };
 }
 
+/**
+ * Lightweight Job Posting projection for paginated feeds and Next.js Data Cache.
+ * Excludes full plain-text and HTML descriptions so cached payloads stay well below 2 MB.
+ */
+export function mapJobPostingSummaryRow(row: TableRow<"job_postings">): JobPosting {
+  return {
+    ...mapJobPostingBase(row),
+    description: buildSummaryDescription(row.raw_text),
+    descriptionHtml: undefined,
+    isSummary: true,
+  };
+}
+
+export function mapJobPostingRow(row: TableRow<"job_postings">): JobPosting {
+  return {
+    ...mapJobPostingBase(row),
+    description: sanitizeJobDescription(row.raw_text),
+    descriptionHtml: sanitizeJobDescriptionHtml(row.raw_text) || undefined,
+    isSummary: false,
+  };
+}
+
 export async function queryPublicJobs(
   filters: PublicJobsQuery = {},
   supabaseClient?: PublicJobsSupabaseClient
@@ -249,6 +289,8 @@ export async function queryPublicJobs(
   const isWorldwide = locationRaw.toLowerCase() === "worldwide";
   const level = normalizeExperienceTier(filters.level) || null;
   const includeUnlistedExperience = filters.includeUnlistedExperience ?? true;
+  const mapRow = filters.summary ? mapJobPostingSummaryRow : mapJobPostingRow;
+  const regionalOnly = filters.regionalOnly ?? false;
 
   let query = supabase
     .from("job_postings")
@@ -278,24 +320,29 @@ export async function queryPublicJobs(
       }
       query = query.or(clauses.join(","));
     }
+  } else if (regionalOnly && !isWorldwide && typeof query.or === "function") {
+    query = applyMexicoRegionalCountryFilter(query);
   }
 
   query = query
     .order("posted_at", { ascending: false, nullsFirst: false })
     .order("first_seen_at", { ascending: false });
 
-  if (!level && isWorldwide) {
+  if (!level && (isWorldwide || typeof query.not === "function")) {
     query = query.range(offset, offset + limit - 1);
     const { data, error, count } = await query;
     if (error) {
       throw new Error(`Failed to query public job postings: ${error.message}`);
     }
     const rows = data ?? [];
+    const total = count ?? rows.length;
+    const jobs = rows.map(mapRow);
     return {
-      jobs: rows.map(mapJobPostingRow),
-      total: count ?? rows.length,
+      jobs,
+      total,
       limit,
       offset,
+      hasMore: offset + jobs.length < total,
     };
   }
 
@@ -334,12 +381,13 @@ export async function queryPublicJobs(
 
   return {
     jobs: pagedEntries.map(({ row, unlisted }) => ({
-      ...mapJobPostingRow(row),
+      ...mapRow(row),
       ...(level ? { experienceUnlisted: unlisted } : {}),
     })),
     total: orderedEntries.length,
     limit,
     offset,
+    hasMore: offset + pagedEntries.length < orderedEntries.length,
   };
 }
 
@@ -366,6 +414,31 @@ export async function getPublicJobById(
   return data ? mapJobPostingRow(data) : null;
 }
 
+export async function handleGetPublicJobById(
+  _request: NextRequest,
+  jobId: string,
+  supabase?: PublicJobsSupabaseClient
+): Promise<NextResponse> {
+  try {
+    const trimmedId = jobId.trim();
+    if (!trimmedId) {
+      return NextResponse.json({ error: "Missing job ID" }, { status: 400 });
+    }
+    const job = await getPublicJobById(trimmedId, supabase);
+    if (!job) {
+      return NextResponse.json({ error: "Job posting not found" }, { status: 404 });
+    }
+    return NextResponse.json({ job }, { status: 200 });
+  } catch (error) {
+    return NextResponse.json(
+      {
+        error: error instanceof Error ? error.message : "Failed to load job posting",
+      },
+      { status: 500 }
+    );
+  }
+}
+
 export async function handleGetPublicJobs(
   request: NextRequest,
   supabase?: PublicJobsSupabaseClient
@@ -373,6 +446,8 @@ export async function handleGetPublicJobs(
   try {
     const { searchParams } = request.nextUrl;
     const rawIncludeUnlisted = searchParams.get("includeUnlistedExperience");
+    const rawSummary = searchParams.get("summary");
+    const rawRegionalOnly = searchParams.get("regionalOnly");
     const result = await queryPublicJobs(
       {
         role: searchParams.get("role"),
@@ -383,6 +458,8 @@ export async function handleGetPublicJobs(
           rawIncludeUnlisted === null
             ? undefined
             : rawIncludeUnlisted.toLowerCase() !== "false",
+        summary: rawSummary === "true" || rawSummary === "1",
+        regionalOnly: rawRegionalOnly === "true" || rawRegionalOnly === "1",
         limit: searchParams.get("limit"),
         offset: searchParams.get("offset"),
       },

@@ -39,6 +39,7 @@ import {
 export interface JobBoardDetailProps {
   job: JobPosting;
   allJobs?: JobPosting[];
+  isLoadingDescription?: boolean;
   onBack: () => void;
   onSelectJob?: (jobId: string) => void;
   /**
@@ -71,6 +72,7 @@ function getHostnameLabel(rawUrl?: string): string | null {
 export function JobBoardDetail({
   job,
   allJobs = [],
+  isLoadingDescription = false,
   onBack,
   onSelectJob,
   onCustomizeResume,
@@ -617,7 +619,20 @@ export function JobBoardDetail({
                   Role Overview
                 </h3>
 
-                {structuredSummary.hasStructuredBullets ? (
+                {isLoadingDescription ? (
+                  <div
+                    data-testid="job-description-loading"
+                    className="space-y-2.5 py-2"
+                    aria-busy="true"
+                  >
+                    <div className="h-3.5 w-3/4 animate-pulse rounded bg-surface-raised" />
+                    <div className="h-3.5 w-full animate-pulse rounded bg-surface-raised" />
+                    <div className="h-3.5 w-5/6 animate-pulse rounded bg-surface-raised" />
+                    <p className="pt-1 text-xs text-slate">
+                      Loading full Job Posting description...
+                    </p>
+                  </div>
+                ) : structuredSummary.hasStructuredBullets ? (
                   <div className="space-y-4">
                     {structuredSummary.sections.map((section) => (
                       <div

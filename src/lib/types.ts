@@ -58,6 +58,8 @@ export type JobPosting = {
   description?: string;
   /** Safe semantic HTML job description preserved for structured block parsing. */
   descriptionHtml?: string;
+  /** True when this posting is a lightweight feed summary awaiting on-demand full description fetch. */
+  isSummary?: boolean;
   /** The real listing on the company's own site/board. */
   url?: string;
   /** ISO-2 country code from canonical job_postings schema (defaults to "MX"). */
