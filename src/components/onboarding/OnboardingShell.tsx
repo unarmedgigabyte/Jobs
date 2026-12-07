@@ -59,9 +59,9 @@ export function OnboardingShell({
 
   return (
     <div className="min-h-screen bg-gradient-to-b from-[#EDF6FF] via-[#F7FBFF] to-white px-4 py-8 sm:px-6 sm:py-12">
-      <div className={`mx-auto ${wide ? "max-w-3xl" : "max-w-2xl"}`}>
+      <div className="mx-auto max-w-3xl" data-wide={wide ? "true" : "false"}>
         {/* Top Brand + Step Progress Header */}
-        <div className="mb-8 flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
+        <div className="mb-8 flex flex-col gap-4">
           <Link
             href="/"
             className="inline-flex items-center gap-2 self-start text-lg font-extrabold tracking-tight text-ink transition-opacity hover:opacity-80"
@@ -77,15 +77,15 @@ export function OnboardingShell({
             <span className="font-display text-xl tracking-tight text-ink">FlowFRU</span>
           </Link>
 
-          <nav aria-label="Onboarding progress" className="w-full sm:w-auto">
-            <ol className="flex items-center gap-1.5 sm:gap-2">
-              {ONBOARDING_STEPS.map((item, idx) => {
+          <nav aria-label="Onboarding progress" className="w-full">
+            <ol className="grid grid-cols-4 items-stretch gap-2">
+              {ONBOARDING_STEPS.map((item) => {
                 const isCompleted = item.number < step;
                 const isCurrent = item.number === step;
 
                 const pillContent = (
                   <span
-                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
+                    className={`flex h-full min-h-10 w-full items-center justify-center gap-1.5 rounded-full border px-2.5 py-1.5 text-center text-xs font-medium leading-tight transition-colors ${
                       isCurrent
                         ? "border-sky-deep/30 bg-sky-soft/90 text-sky-deep shadow-2xs"
                         : isCompleted
@@ -94,7 +94,7 @@ export function OnboardingShell({
                     }`}
                   >
                     <span
-                      className={`flex h-4 w-4 items-center justify-center rounded-full text-[10px] font-bold ${
+                      className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-bold ${
                         isCurrent
                           ? "bg-sky text-white"
                           : isCompleted
@@ -121,14 +121,16 @@ export function OnboardingShell({
                         item.number
                       )}
                     </span>
-                    <span className="hidden md:inline">{item.label}</span>
+                    <span className="hidden md:inline md:whitespace-nowrap">{item.label}</span>
                   </span>
                 );
 
                 return (
-                  <li key={item.number} className="flex items-center gap-1.5 sm:gap-2">
+                  <li key={item.number} className="flex min-w-0">
                     {isCurrent ? (
-                      <span aria-current="step">{pillContent}</span>
+                      <span aria-current="step" className="flex w-full">
+                        {pillContent}
+                      </span>
                     ) : (
                       <button
                         type="button"
@@ -145,18 +147,10 @@ export function OnboardingShell({
                             ? `Go back to step ${item.number}: ${item.label}`
                             : `Go to step ${item.number}: ${item.label}`
                         }
-                        className="cursor-pointer disabled:cursor-wait disabled:opacity-70"
+                        className="flex w-full cursor-pointer disabled:cursor-wait disabled:opacity-70"
                       >
                         {pillContent}
                       </button>
-                    )}
-                    {idx < ONBOARDING_STEPS.length - 1 && (
-                      <span
-                        aria-hidden="true"
-                        className={`h-0.5 w-3 rounded-full sm:w-4 ${
-                          item.number < step ? "bg-emerald-400" : "bg-line"
-                        }`}
-                      />
                     )}
                   </li>
                 );

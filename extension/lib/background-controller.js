@@ -25,6 +25,7 @@ import {
   getConsentState,
   getPendingConnectHandoffSession,
   normalizeAppBaseUrl,
+  saveConnectionConfig,
   saveConsentState,
   savePendingConnectHandoffSession,
   setEeoAutofillOptIn,
@@ -103,6 +104,7 @@ export function createBackgroundController(options = {}) {
       tokenPrefix: config.tokenPrefix,
       tokenLabel: config.tokenLabel,
       hasByokKey: config.hasByokKey,
+      hasVerifiedCareerMemory: config.hasVerifiedCareerMemory,
       hasPendingHandoff: Boolean(pendingHandoff?.token),
       pendingHandoffBaseUrl: pendingHandoff?.appBaseUrl ?? null,
     };
@@ -130,6 +132,13 @@ export function createBackgroundController(options = {}) {
             });
             if (!health.ok && health.code === "UNAUTHORIZED") {
               await disconnectAndWipe(chromeApi);
+            } else if (health.ok && health.health) {
+              await saveConnectionConfig(chromeApi, {
+                hasByokKey: health.health.hasByokKey,
+                hasVerifiedCareerMemory: health.health.hasVerifiedCareerMemory,
+                activeResumeTitle: health.health.activeResumeTitle,
+                maskedEmail: health.health.maskedEmail,
+              });
             }
           } else if (!suppressAutoConnect && !pendingHandoff?.token) {
             const detectedOrigin =

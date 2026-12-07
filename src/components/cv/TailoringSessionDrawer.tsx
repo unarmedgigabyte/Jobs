@@ -22,6 +22,10 @@ import type {
 } from "@/lib/types";
 import type { CandidateDashboardContext } from "@/lib/dashboard-jobs";
 import { findCareerMemoryCoveredKeywords } from "@/lib/tailoring-potential";
+import {
+  areAllMissingKeywordsSelected,
+  toggleAllMissingKeywords,
+} from "@/lib/llm/tailoring-engine";
 import { computeHarnessDiagnosticsSnapshot } from "@/lib/llm/tailoring-harness/ats-diagnostics";
 import type {
   BulletVerificationWarning,
@@ -882,6 +886,7 @@ export function TailoringSessionDrawer({
       selectedKeywords,
       chatMessages,
       scoringOptions,
+      onePageTarget,
       flushImmediateScoreUpdate,
       handleLlmError,
     ]
@@ -1355,7 +1360,7 @@ export function TailoringSessionDrawer({
                         >
                           <span
                             className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
-                              onePageTarget ? "translate-x-4.5" : "translate-x-1"
+                              onePageTarget ? "translate-x-[18px]" : "translate-x-1"
                             }`}
                           />
                         </button>
@@ -1409,23 +1414,46 @@ export function TailoringSessionDrawer({
                             Missing Keywords to Add ({beforeSnapshot.checklist.missingKeywords.length}) —{" "}
                             <span className="text-sky-deep">{selectedKeywords.length} ticked</span>
                           </p>
-                          {careerMemoryCoveredSet.size > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const memoryBacked =
-                                  beforeSnapshot.checklist.missingKeywords.filter((kw) =>
-                                    careerMemoryCoveredSet.has(kw.toLowerCase())
+                          <div className="flex flex-wrap items-center gap-3">
+                            {beforeSnapshot.checklist.missingKeywords.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setSelectedKeywords((prev) =>
+                                    toggleAllMissingKeywords(
+                                      beforeSnapshot.checklist.missingKeywords,
+                                      prev
+                                    )
+                                  )
+                                }
+                                className="text-[11px] font-semibold text-sky-deep hover:underline"
+                              >
+                                {areAllMissingKeywordsSelected(
+                                  beforeSnapshot.checklist.missingKeywords,
+                                  selectedKeywords
+                                )
+                                  ? "Clear All"
+                                  : "Select All"}
+                              </button>
+                            )}
+                            {careerMemoryCoveredSet.size > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const memoryBacked =
+                                    beforeSnapshot.checklist.missingKeywords.filter((kw) =>
+                                      careerMemoryCoveredSet.has(kw.toLowerCase())
+                                    );
+                                  setSelectedKeywords((prev) =>
+                                    Array.from(new Set([...prev, ...memoryBacked]))
                                   );
-                                setSelectedKeywords((prev) =>
-                                  Array.from(new Set([...prev, ...memoryBacked]))
-                                );
-                              }}
-                              className="text-[11px] font-semibold text-sky-deep hover:underline"
-                            >
-                              Select {careerMemoryCoveredSet.size} from Career Memory
-                            </button>
-                          )}
+                                }}
+                                className="text-[11px] font-semibold text-sky-deep hover:underline"
+                              >
+                                Select {careerMemoryCoveredSet.size} from Career Memory
+                              </button>
+                            )}
+                          </div>
                         </div>
                         {beforeSnapshot.checklist.missingKeywords.length > 0 ? (
                           <div className="mt-2 flex flex-wrap gap-2">

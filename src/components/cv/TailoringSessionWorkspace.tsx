@@ -9,9 +9,11 @@ import type {
 } from "@/lib/types";
 import {
   applyDiffsToResumeContent,
+  areAllMissingKeywordsSelected,
   buildKeywordChecklist,
   mergeAndSaveProfile,
   runTailoringSession,
+  toggleAllMissingKeywords,
   type TailoredBulletDiff,
   type TailoringAnalysisResult,
 } from "@/lib/llm/tailoring-engine";
@@ -585,22 +587,42 @@ export function TailoringSessionWorkspace({
 
             {/* Missing keywords — Candidate Opt-In Checkboxes */}
             <div>
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-amber-800">
                   Keyword Checklist ({checklist.missingKeywords.length}) —{" "}
                   <span className="text-sky-deep">
                     {selectedKeywords.length} ticked
                   </span>
                 </span>
-                {selectedKeywords.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setSelectedKeywords([])}
-                    className="text-xs text-slate hover:text-ink underline"
-                  >
-                    Clear selection
-                  </button>
-                )}
+                <div className="flex items-center gap-3">
+                  {checklist.missingKeywords.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedKeywords((prev) =>
+                          toggleAllMissingKeywords(checklist.missingKeywords, prev)
+                        )
+                      }
+                      className="text-xs font-semibold text-sky-deep hover:underline"
+                    >
+                      {areAllMissingKeywordsSelected(
+                        checklist.missingKeywords,
+                        selectedKeywords
+                      )
+                        ? "Clear All"
+                        : "Select All"}
+                    </button>
+                  )}
+                  {selectedKeywords.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedKeywords([])}
+                      className="text-xs text-slate hover:text-ink underline"
+                    >
+                      Clear selection
+                    </button>
+                  )}
+                </div>
               </div>
 
               {checklist.missingKeywords.length > 0 ? (
@@ -657,7 +679,7 @@ export function TailoringSessionWorkspace({
             >
               <span
                 className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
-                  onePageTarget ? "translate-x-4.5" : "translate-x-1"
+                  onePageTarget ? "translate-x-[18px]" : "translate-x-1"
                 }`}
               />
             </button>

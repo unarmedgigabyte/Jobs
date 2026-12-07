@@ -310,3 +310,98 @@ test("loadCandidateProfileAndEeo returns synced autofill career preview and upda
     assert.equal(loadedAfter.profile.syncedCareer?.experience.length, 1);
   });
 });
+
+test("loadCandidateProfileAndEeo and updateCandidateProfile normalize, persist, and preserve screeningDefaults", async () => {
+  const key = randomBytes(32).toString("base64");
+  await withMasterKey(key, async () => {
+    const store = createInMemorySupabaseStore();
+    const user = seedAuthUser(store, { email: "screening@example.com" });
+    const supabase = store.asUser(user.id);
+
+    // Simulate legacy profile row without screening_defaults_json
+    store.tables.profiles.push({
+      id: "prof-legacy-1",
+      user_id: user.id,
+      full_name: "Carlos Ruiz",
+      headline: null,
+      linkedin: null,
+      city: null,
+      region: null,
+      country: null,
+      primary_citizenship: "MX",
+      secondary_citizenship: null,
+      apply_scope: "specific",
+      apply_countries: ["MX"],
+      hide_restricted_citizenship_jobs: false,
+      employment_types: [],
+      phone_encrypted: null,
+      address_encrypted: null,
+      synced_resume_id: null,
+      synced_career_json: null,
+      languages_json: [],
+      screening_defaults_json: null as unknown as Record<string, boolean>,
+      created_at: "2026-01-01T00:00:00.000Z",
+      updated_at: "2026-01-01T00:00:00.000Z",
+    });
+
+    const loadedDefault = await loadCandidateProfileAndEeo({ supabase });
+    assert.ok(loadedDefault);
+    assert.deepEqual(loadedDefault.profile.screeningDefaults, {
+      age18Plus: true,
+      meetsBasicQualifications: true,
+      acceptPrivacyNotice: true,
+      workedHereBefore: false,
+      relativesAtCompany: false,
+      governmentOfficial: false,
+      previousEmployerRestriction: false,
+      activeInfonavitFonacotLoan: false,
+    });
+
+    await updateCandidateProfile(
+      makeFormData({
+        fullName: "Carlos Ruiz",
+        primaryCitizenship: "MX",
+        applyCountries: "MX",
+        screeningDefaults: JSON.stringify({
+          age18Plus: true,
+          meetsBasicQualifications: true,
+          acceptPrivacyNotice: true,
+          workedHereBefore: true,
+          relativesAtCompany: false,
+          governmentOfficial: false,
+          previousEmployerRestriction: true,
+          activeInfonavitFonacotLoan: true,
+        }),
+      }),
+      { supabase }
+    );
+
+    const loadedUpdated = await loadCandidateProfileAndEeo({ supabase });
+    assert.ok(loadedUpdated);
+    assert.deepEqual(loadedUpdated.profile.screeningDefaults, {
+      age18Plus: true,
+      meetsBasicQualifications: true,
+      acceptPrivacyNotice: true,
+      workedHereBefore: true,
+      relativesAtCompany: false,
+      governmentOfficial: false,
+      previousEmployerRestriction: true,
+      activeInfonavitFonacotLoan: true,
+    });
+
+    // Omitting screeningDefaults from a subsequent FormData submission preserves stored values
+    await updateCandidateProfile(
+      makeFormData({
+        fullName: "Carlos Ruiz",
+        primaryCitizenship: "MX",
+        applyCountries: "MX",
+      }),
+      { supabase }
+    );
+
+    const loadedPreserved = await loadCandidateProfileAndEeo({ supabase });
+    assert.ok(loadedPreserved);
+    assert.equal(loadedPreserved.profile.screeningDefaults.workedHereBefore, true);
+    assert.equal(loadedPreserved.profile.screeningDefaults.activeInfonavitFonacotLoan, true);
+  });
+});

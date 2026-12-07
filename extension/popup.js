@@ -21,6 +21,7 @@
 import {
   buildClipJobPayload,
   extractJobPostingFromPage,
+  mergeExtractedJobFrames,
 } from "./lib/clipper.js";
 import { normalizeAppBaseUrl } from "./lib/storage.js";
 
@@ -31,10 +32,7 @@ const viewConsent = $("view-consent");
 const viewConnect = $("view-connect");
 const viewMain = $("view-main");
 
-const btnToggleSettings = $("btn-toggle-settings");
-const settingsPanel = $("settings-panel");
-const settingsEeoOptIn = $("settings-eeo-opt-in");
-const settingsTokenMeta = $("settings-token-meta");
+const btnOpenSettings = $("btn-open-settings");
 const btnDisconnectWipe = $("btn-disconnect-wipe");
 
 const consentEeoOptIn = $("consent-eeo-opt-in");
@@ -52,7 +50,6 @@ const btnConnectToken = $("btn-connect-token");
 
 const statusEmail = $("status-email");
 const statusResume = $("status-resume");
-const statusEeoBadge = $("status-eeo-badge");
 
 // Workspace mode tabs
 const tabAutofill = $("tab-autofill");
@@ -61,8 +58,6 @@ const panelAutofill = $("panel-autofill");
 const panelClipper = $("panel-clipper");
 
 // Application Autofill controls
-const afAdapterBadge = $("af-adapter-badge");
-const afStepSummary = $("af-step-summary");
 const btnRescanStep = $("btn-rescan-step");
 const afStepBanner = $("af-step-banner");
 const afNotice = $("af-notice");
@@ -70,18 +65,10 @@ const afError = $("af-error");
 const btnFillStep = $("btn-fill-step");
 const btnUndoAutofill = $("btn-undo-autofill");
 
-const afResumeStatus = $("af-resume-status");
-const afResumeBadge = $("af-resume-badge");
-const afResumeFeedback = $("af-resume-feedback");
-const btnAttachResume = $("btn-attach-resume");
-const btnReplaceResume = $("btn-replace-resume");
-const btnDownloadResume = $("btn-download-resume");
-
-const afEeoStatus = $("af-eeo-status");
-const afEeoFeedback = $("af-eeo-feedback");
-const btnFillEeo = $("btn-fill-eeo");
-
+const afOpenEndedCard = $("af-open-ended-card");
 const afOpenEndedCount = $("af-open-ended-count");
+const afBurbleCta = $("af-burble-cta");
+const btnStartBurble = $("btn-start-burble");
 const openEndedList = $("open-ended-list");
 
 // Job Clipper controls
@@ -112,7 +99,6 @@ let activeTabId = null;
 let activeTabFrameIds = [];
 let activeAtsFrameId = null;
 let lastAutofillScan = null;
-let lastPdfDownloadCache = null; // In-memory only for current popup session
 
 function show(el) {
   if (el) el.classList.remove("hidden");
@@ -126,10 +112,11 @@ function showView(activeView) {
   [viewLoading, viewConsent, viewConnect, viewMain].forEach(hide);
   show(activeView);
   if (activeView === viewMain) {
-    show(btnToggleSettings);
+    show(btnOpenSettings);
+    show(btnDisconnectWipe);
   } else {
-    hide(btnToggleSettings);
-    hide(settingsPanel);
+    hide(btnOpenSettings);
+    hide(btnDisconnectWipe);
   }
 }
 
@@ -279,76 +266,14 @@ async function ensureAutofillRuntimeInjected(tabId) {
   }
 }
 
-function updateEeoUi(enabled) {
-  settingsEeoOptIn.checked = Boolean(enabled);
-  statusEeoBadge.textContent = enabled ? "EEO: OPT-IN" : "EEO: OFF";
-  statusEeoBadge.className = enabled ? "pill pill-sky" : "pill pill-muted";
-  renderEeoSection(lastAutofillScan);
-}
-
 function renderConnectedStatus(status) {
   statusEmail.textContent = status.maskedEmail || "Connected to FlowFRU";
   statusResume.textContent = status.activeResumeTitle
     ? `Active Resume: ${status.activeResumeTitle}`
     : "Active Resume: Not set yet";
-  settingsTokenMeta.textContent = status.tokenPrefix
-    ? `Token: ${status.tokenPrefix}… (${status.tokenLabel || "Browser Extension"}) · ${status.appBaseUrl}`
-    : `Connected to ${status.appBaseUrl}`;
-  updateEeoUi(status.consent?.eeoAutofillOptIn === true);
 }
 
 // ─── Application Autofill Rendering & Handlers ───────────────────────────────
-
-function renderResumeSection(scan) {
-  hide(afResumeFeedback);
-  const resume = scan && scan.resumeStatus ? scan.resumeStatus : null;
-
-  if (!resume || !resume.hasFileInput) {
-    afResumeStatus.textContent = "No resume upload input detected on this step.";
-    afResumeBadge.textContent = "No input";
-    afResumeBadge.className = "pill pill-muted";
-    hide(btnAttachResume);
-    hide(btnReplaceResume);
-    return;
-  }
-
-  if (resume.alreadyUploaded) {
-    afResumeStatus.textContent = `CV already attached (${resume.existingFilename || "existing file"}). Auto-upload skipped.`;
-    afResumeBadge.textContent = "CV Attached";
-    afResumeBadge.className = "pill pill-amber";
-    hide(btnAttachResume);
-    show(btnReplaceResume);
-  } else {
-    afResumeStatus.textContent =
-      "Resume input is empty — ready to attach your Active ATS Vector PDF.";
-    afResumeBadge.textContent = "Ready";
-    afResumeBadge.className = "pill pill-emerald";
-    show(btnAttachResume);
-    hide(btnReplaceResume);
-  }
-}
-
-function renderEeoSection(scan) {
-  hide(afEeoFeedback);
-  const eeoOptIn = currentStatus?.consent?.eeoAutofillOptIn === true;
-  const eeoCount = scan ? scan.eeoFieldCount || 0 : 0;
-
-  if (!eeoOptIn) {
-    afEeoStatus.textContent =
-      "OFF by default. Enable opt-in inside Privacy Settings to fill voluntary EEO fields.";
-    btnFillEeo.disabled = true;
-    return;
-  }
-
-  if (eeoCount === 0) {
-    afEeoStatus.textContent = "No voluntary EEO Response fields detected on this step.";
-    btnFillEeo.disabled = true;
-    return;
-  }
-
-  afEeoStatus.textContent = `${eeoCount} voluntary EEO field${eeoCount === 1 ? "" : "s"} detected (zero-cache in-flight).`;
-  btnFillEeo.disabled = false;
-}
 
 function renderOpenEndedQuestions(scan) {
   const questions = (scan && scan.openEndedQuestions) || [];
@@ -356,11 +281,16 @@ function renderOpenEndedQuestions(scan) {
   openEndedList.textContent = "";
 
   if (questions.length === 0) {
-    const empty = document.createElement("p");
-    empty.className = "muted";
-    empty.textContent = "No open-ended textareas detected on this step.";
-    openEndedList.appendChild(empty);
+    hide(afOpenEndedCard);
+    hide(afBurbleCta);
     return;
+  }
+
+  show(afOpenEndedCard);
+  if (currentStatus?.hasVerifiedCareerMemory === true) {
+    hide(afBurbleCta);
+  } else {
+    show(afBurbleCta);
   }
 
   for (const q of questions) {
@@ -563,23 +493,12 @@ function renderAutofillScan(scan, { showStepBanner = false } = {}) {
   hide(afError);
 
   if (!scan || !scan.ok) {
-    afAdapterBadge.textContent = "Unavailable";
-    afStepSummary.textContent =
-      (scan && scan.error) || "Open an ATS application page to use Application Autofill.";
     btnFillStep.disabled = true;
-    renderResumeSection(null);
-    renderEeoSection(null);
     renderOpenEndedQuestions(null);
     return;
   }
 
-  afAdapterBadge.textContent = scan.adapterName || "Generic Heuristic";
-  const parts = [
-    `${scan.unfilledStandardFieldCount} unfilled / ${scan.standardFieldCount} standard`,
-  ];
-  if (scan.hasNextStepButton) parts.push("Multi-step wizard");
-  afStepSummary.textContent = parts.join(" · ");
-  // Keep "Scan & Fill This Step" clickable on supported web tabs even when
+  // Keep "AutoFill" clickable on supported web tabs even when
   // initial scan finds 0 standard fields (e.g. embedded iframes or non-standard steps).
   btnFillStep.disabled = false;
 
@@ -590,8 +509,6 @@ function renderAutofillScan(scan, { showStepBanner = false } = {}) {
     hide(afStepBanner);
   }
 
-  renderResumeSection(scan);
-  renderEeoSection(scan);
   renderOpenEndedQuestions(scan);
 }
 
@@ -629,102 +546,6 @@ async function scanActiveTabAutofill({ autoSwitchTab = false } = {}) {
       selectWorkspaceTab("autofill");
     }
   }
-}
-
-function triggerLocalPdfDownload(base64Bytes, filename) {
-  const binary = atob(base64Bytes);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  const blob = new Blob([bytes], { type: "application/pdf" });
-  const blobUrl = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = blobUrl;
-  link.download = filename || "Resume.pdf";
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(blobUrl), 2000);
-}
-
-async function handleAttachOrReplaceResume(forceReplace) {
-  hide(afResumeFeedback);
-  const tab = await getActiveWebTab();
-  if (!tab) {
-    afResumeFeedback.textContent = "No active ATS tab available.";
-    afResumeFeedback.className = "notice notice-error";
-    show(afResumeFeedback);
-    return;
-  }
-
-  btnAttachResume.disabled = true;
-  btnReplaceResume.disabled = true;
-
-  const pdfRes = await sendBackgroundMessage("FETCH_ACTIVE_RESUME_PDF", {
-    company: lastAutofillScan?.jobContext?.company || lastExtractedJob?.company || "",
-    jobTitle: lastAutofillScan?.jobContext?.jobTitle || lastExtractedJob?.title || "",
-  });
-
-  if (!pdfRes.ok) {
-    btnAttachResume.disabled = false;
-    btnReplaceResume.disabled = false;
-    afResumeFeedback.textContent =
-      pdfRes.error || "Could not fetch Active ATS Vector PDF from FlowFRU.";
-    afResumeFeedback.className = "notice notice-error";
-    show(afResumeFeedback);
-    return;
-  }
-
-  lastPdfDownloadCache = {
-    base64Bytes: pdfRes.base64Bytes,
-    filename: pdfRes.filename,
-  };
-
-  await ensureAutofillRuntimeInjected(tab.id);
-  const attachRes = await sendTabMessage(
-    tab.id,
-    "FLOWFRU_AUTOFILL_ATTACH_RESUME",
-    {
-      base64Bytes: pdfRes.base64Bytes,
-      filename: pdfRes.filename,
-      forceReplace,
-    },
-    activeAtsFrameId
-  );
-
-  btnAttachResume.disabled = false;
-  btnReplaceResume.disabled = false;
-
-  if (attachRes.status === "skipped_already_uploaded") {
-    afResumeFeedback.textContent = `CV already attached (${attachRes.existingFilename || "existing file"}). Click 'Replace with Active ATS Vector PDF' to overwrite.`;
-    afResumeFeedback.className = "notice notice-warn";
-    show(afResumeFeedback);
-    show(btnReplaceResume);
-    hide(btnAttachResume);
-    return;
-  }
-
-  if (attachRes.status === "fallback_download_required") {
-    afResumeFeedback.textContent =
-      attachRes.error ||
-      "ATS blocked programmatic file attach. Use 'Download Active ATS Vector PDF' below to upload manually.";
-    afResumeFeedback.className = "notice notice-warn";
-    show(afResumeFeedback);
-    return;
-  }
-
-  if (!attachRes.ok) {
-    afResumeFeedback.textContent = attachRes.error || "Could not attach PDF.";
-    afResumeFeedback.className = "notice notice-error";
-    show(afResumeFeedback);
-    return;
-  }
-
-  afResumeFeedback.textContent = `${attachRes.status === "replaced" ? "Replaced" : "Attached"} ${attachRes.filename}.`;
-  afResumeFeedback.className = "notice notice-info";
-  show(afResumeFeedback);
-  await scanActiveTabAutofill();
 }
 
 // ─── Single-Button External Job Scanner ──────────────────────────────────────
@@ -786,7 +607,7 @@ async function scanActiveTabJobPosting() {
   let results = null;
   try {
     results = await chrome.scripting.executeScript({
-      target: { tabId: tab.id },
+      target: { tabId: tab.id, allFrames: true },
       func: extractJobPostingFromPage,
     });
   } catch {
@@ -799,7 +620,7 @@ async function scanActiveTabJobPosting() {
     return null;
   }
 
-  const extracted = results && results[0] ? results[0].result : null;
+  const extracted = mergeExtractedJobFrames(results, tabUrl);
   if (!extracted) {
     lastExtractedJob = null;
     clipSourceBadge.textContent = "No structured metadata detected";
@@ -881,12 +702,12 @@ btnFillStep.addEventListener("click", async () => {
   }
 
   btnFillStep.disabled = true;
-  btnFillStep.textContent = "Scanning & Filling…";
+  btnFillStep.textContent = "Filling…";
 
   const injected = await ensureAutofillRuntimeInjected(tab.id);
   if (!injected) {
     btnFillStep.disabled = false;
-    btnFillStep.textContent = "Scan & Fill This Step";
+    btnFillStep.textContent = "AutoFill";
     afError.textContent = "Could not inject autofill runtime into this tab.";
     show(afError);
     return;
@@ -897,62 +718,123 @@ btnFillStep.addEventListener("click", async () => {
 
   if (!liveScan.ok) {
     btnFillStep.disabled = false;
-    btnFillStep.textContent = "Scan & Fill This Step";
+    btnFillStep.textContent = "AutoFill";
     afError.textContent = liveScan.error || "Could not scan this ATS step.";
     show(afError);
     return;
   }
 
-  if (liveScan.standardFieldCount === 0) {
-    btnFillStep.disabled = false;
-    btnFillStep.textContent = "Scan & Fill This Step";
-    afNotice.textContent =
-      liveScan.resumeStatus?.hasFileInput ||
-      liveScan.eeoFieldCount > 0 ||
-      (liveScan.openEndedQuestions?.length || 0) > 0
-        ? "No standard text/select fields on this step — use Resume, EEO, or Open-Ended sections below."
-        : "No standard ATS fields detected on this step yet.";
-    show(afNotice);
-    return;
+  let totalFilled = 0;
+  let skippedEdits = 0;
+  let canUndo = false;
+  let attachedPdf = false;
+  let filledEeoCount = 0;
+
+  if (liveScan.standardFieldCount > 0) {
+    const profileRes = await sendBackgroundMessage("GET_PROFILE_CACHED");
+    if (!profileRes.ok) {
+      btnFillStep.disabled = false;
+      btnFillStep.textContent = "AutoFill";
+      afError.textContent = profileRes.error || "Unable to load Candidate Profile.";
+      show(afError);
+      return;
+    }
+
+    const fillRes = await sendTabMessage(
+      tab.id,
+      "FLOWFRU_AUTOFILL_FILL_STANDARD",
+      {
+        profileData: profileRes.data,
+        onlyEmpty: true,
+      },
+      activeAtsFrameId
+    );
+
+    if (!fillRes.ok) {
+      btnFillStep.disabled = false;
+      btnFillStep.textContent = "AutoFill";
+      afError.textContent = fillRes.error || "Autofill failed on this step.";
+      show(afError);
+      return;
+    }
+
+    totalFilled = fillRes.filledCount || 0;
+    skippedEdits = fillRes.skippedUserEditedCount || 0;
+    canUndo = Boolean(fillRes.canUndo);
+    if (fillRes.scan) {
+      renderAutofillScan(fillRes.scan);
+    }
   }
 
-  const profileRes = await sendBackgroundMessage("GET_PROFILE_CACHED");
-  if (!profileRes.ok) {
-    btnFillStep.disabled = false;
-    btnFillStep.textContent = "Scan & Fill This Step";
-    afError.textContent = profileRes.error || "Unable to load Candidate Profile.";
-    show(afError);
-    return;
+  // Unified Active ATS Vector PDF attachment when a file input is present and empty
+  if (liveScan.resumeStatus?.hasFileInput && !liveScan.resumeStatus?.alreadyUploaded) {
+    const pdfRes = await sendBackgroundMessage("FETCH_ACTIVE_RESUME_PDF", {
+      company: liveScan?.jobContext?.company || lastExtractedJob?.company || "",
+      jobTitle: liveScan?.jobContext?.jobTitle || lastExtractedJob?.title || "",
+    });
+    if (pdfRes.ok) {
+      const attachRes = await sendTabMessage(
+        tab.id,
+        "FLOWFRU_AUTOFILL_ATTACH_RESUME",
+        {
+          base64Bytes: pdfRes.base64Bytes,
+          filename: pdfRes.filename,
+          forceReplace: false,
+        },
+        activeAtsFrameId
+      );
+      if (attachRes.ok && attachRes.status === "attached") {
+        attachedPdf = true;
+      }
+    }
   }
 
-  const fillRes = await sendTabMessage(
-    tab.id,
-    "FLOWFRU_AUTOFILL_FILL_STANDARD",
-    {
-      profileData: profileRes.data,
-      onlyEmpty: true,
-    },
-    activeAtsFrameId
-  );
+  // Unified zero-cache in-flight EEO fill when explicitly opted in
+  if (currentStatus?.consent?.eeoAutofillOptIn === true && liveScan.eeoFieldCount > 0) {
+    const eeoRes = await sendBackgroundMessage("FETCH_EEO_IN_FLIGHT");
+    if (eeoRes.ok && eeoRes.eeo) {
+      let eeoTransient = eeoRes.eeo;
+      const applyRes = await sendTabMessage(
+        tab.id,
+        "FLOWFRU_AUTOFILL_FILL_EEO",
+        {
+          eeoOptIn: true,
+          eeo: eeoTransient,
+        },
+        activeAtsFrameId
+      );
+      eeoTransient = null;
+      if (applyRes.ok) {
+        filledEeoCount = applyRes.filledCount || 0;
+        canUndo = canUndo || Boolean(applyRes.canUndo);
+      }
+    }
+  }
 
   btnFillStep.disabled = false;
-  btnFillStep.textContent = "Scan & Fill This Step";
+  btnFillStep.textContent = "AutoFill";
+  btnUndoAutofill.disabled = !canUndo;
 
-  if (!fillRes.ok) {
-    afError.textContent = fillRes.error || "Autofill failed on this step.";
-    show(afError);
-    return;
+  const summaryParts = [];
+  if (totalFilled > 0) {
+    summaryParts.push(`Filled ${totalFilled} field${totalFilled === 1 ? "" : "s"}`);
   }
-
-  if (fillRes.scan) {
-    renderAutofillScan(fillRes.scan);
+  if (attachedPdf) summaryParts.push("attached resume PDF");
+  if (filledEeoCount > 0) {
+    summaryParts.push(`filled ${filledEeoCount} EEO field${filledEeoCount === 1 ? "" : "s"}`);
   }
-  btnUndoAutofill.disabled = !fillRes.canUndo;
-  afNotice.textContent = `Filled ${fillRes.filledCount} field${fillRes.filledCount === 1 ? "" : "s"}${
-    fillRes.skippedUserEditedCount
-      ? ` (kept ${fillRes.skippedUserEditedCount} manual edit${fillRes.skippedUserEditedCount === 1 ? "" : "s"})`
-      : ""
-  }. Final Submit is never clicked automatically.`;
+  if (summaryParts.length === 0) {
+    afNotice.textContent =
+      (liveScan.openEndedQuestions?.length || 0) > 0
+        ? "No standard fields on this step — review Open-Ended Questions below."
+        : "No unfilled ATS fields detected on this step.";
+  } else {
+    afNotice.textContent = `${summaryParts.join(" · ")}${
+      skippedEdits
+        ? ` (kept ${skippedEdits} manual edit${skippedEdits === 1 ? "" : "s"})`
+        : ""
+    }. Final Submit is never clicked automatically.`;
+  }
   show(afNotice);
 });
 
@@ -972,91 +854,32 @@ btnUndoAutofill.addEventListener("click", async () => {
   }
 });
 
-btnAttachResume.addEventListener("click", () => {
-  void handleAttachOrReplaceResume(false);
+btnOpenSettings.addEventListener("click", () => {
+  const baseUrl = normalizeAppBaseUrl(currentStatus?.appBaseUrl || inputAppBaseUrl.value);
+  chrome.tabs.create({ url: `${baseUrl}/settings` });
 });
 
-btnReplaceResume.addEventListener("click", () => {
-  void handleAttachOrReplaceResume(true);
-});
+if (btnStartBurble) {
+  btnStartBurble.addEventListener("click", () => {
+    const baseUrl = normalizeAppBaseUrl(currentStatus?.appBaseUrl || inputAppBaseUrl.value);
+    chrome.tabs.create({ url: `${baseUrl}/memory` });
+  });
+}
 
-btnDownloadResume.addEventListener("click", async () => {
-  hide(afResumeFeedback);
-  btnDownloadResume.disabled = true;
-  let pdfData = lastPdfDownloadCache;
-  if (!pdfData) {
-    const pdfRes = await sendBackgroundMessage("FETCH_ACTIVE_RESUME_PDF", {
-      company: lastAutofillScan?.jobContext?.company || lastExtractedJob?.company || "",
-      jobTitle: lastAutofillScan?.jobContext?.jobTitle || lastExtractedJob?.title || "",
-    });
-    if (!pdfRes.ok) {
-      btnDownloadResume.disabled = false;
-      afResumeFeedback.textContent =
-        pdfRes.error || "Could not download Active ATS Vector PDF.";
-      afResumeFeedback.className = "notice notice-error";
-      show(afResumeFeedback);
-      return;
-    }
-    pdfData = { base64Bytes: pdfRes.base64Bytes, filename: pdfRes.filename };
-    lastPdfDownloadCache = pdfData;
+btnDisconnectWipe.addEventListener("click", async () => {
+  btnDisconnectWipe.disabled = true;
+  btnDisconnectWipe.textContent = "Disconnecting…";
+
+  const res = await sendBackgroundMessage("DISCONNECT_AND_WIPE");
+
+  btnDisconnectWipe.disabled = false;
+  btnDisconnectWipe.textContent = "Disconnect";
+
+  if (res.ok) {
+    lastSavedDashboardUrl = "";
+    lastAutofillScan = null;
+    await renderByStatus(res);
   }
-
-  triggerLocalPdfDownload(pdfData.base64Bytes, pdfData.filename);
-  btnDownloadResume.disabled = false;
-  afResumeFeedback.textContent = `Downloaded ${pdfData.filename}.`;
-  afResumeFeedback.className = "notice notice-info";
-  show(afResumeFeedback);
-});
-
-btnFillEeo.addEventListener("click", async () => {
-  hide(afEeoFeedback);
-  if (currentStatus?.consent?.eeoAutofillOptIn !== true) {
-    afEeoFeedback.textContent =
-      "EEO Response autofill is OFF. Enable opt-in inside Privacy Settings first.";
-    afEeoFeedback.className = "notice notice-warn";
-    show(afEeoFeedback);
-    return;
-  }
-
-  const tab = await getActiveWebTab();
-  if (!tab) return;
-
-  btnFillEeo.disabled = true;
-  const eeoRes = await sendBackgroundMessage("FETCH_EEO_IN_FLIGHT");
-  if (!eeoRes.ok) {
-    btnFillEeo.disabled = false;
-    afEeoFeedback.textContent = eeoRes.error || "Could not fetch EEO Response.";
-    afEeoFeedback.className = "notice notice-error";
-    show(afEeoFeedback);
-    return;
-  }
-
-  // Pass EEO in-flight directly to active tab and immediately discard local copy
-  let eeoTransient = eeoRes.eeo;
-  await ensureAutofillRuntimeInjected(tab.id);
-  const applyRes = await sendTabMessage(
-    tab.id,
-    "FLOWFRU_AUTOFILL_FILL_EEO",
-    {
-      eeoOptIn: true,
-      eeo: eeoTransient,
-    },
-    activeAtsFrameId
-  );
-  eeoTransient = null;
-  btnFillEeo.disabled = false;
-
-  if (!applyRes.ok) {
-    afEeoFeedback.textContent = applyRes.error || "Could not fill EEO fields.";
-    afEeoFeedback.className = "notice notice-error";
-    show(afEeoFeedback);
-    return;
-  }
-
-  btnUndoAutofill.disabled = !applyRes.canUndo;
-  afEeoFeedback.textContent = `Filled ${applyRes.filledCount} voluntary EEO field${applyRes.filledCount === 1 ? "" : "s"} in-flight (zero-cache discarded).`;
-  afEeoFeedback.className = "notice notice-info";
-  show(afEeoFeedback);
 });
 
 btnAcceptConsent.addEventListener("click", async () => {
@@ -1140,49 +963,6 @@ formConnect.addEventListener("submit", async (event) => {
   await renderByStatus(res);
 });
 
-btnToggleSettings.addEventListener("click", () => {
-  const isHidden = settingsPanel.classList.contains("hidden");
-  if (isHidden) {
-    show(settingsPanel);
-    btnToggleSettings.setAttribute("aria-expanded", "true");
-  } else {
-    hide(settingsPanel);
-    btnToggleSettings.setAttribute("aria-expanded", "false");
-  }
-});
-
-settingsEeoOptIn.addEventListener("change", async () => {
-  const desired = settingsEeoOptIn.checked === true;
-  const res = await sendBackgroundMessage("UPDATE_EEO_OPT_IN", {
-    eeoAutofillOptIn: desired,
-  });
-  if (res.ok) {
-    if (currentStatus && currentStatus.consent) {
-      currentStatus.consent.eeoAutofillOptIn = res.consent?.eeoAutofillOptIn === true;
-    }
-    updateEeoUi(res.consent?.eeoAutofillOptIn === true);
-  } else {
-    updateEeoUi(!desired);
-  }
-});
-
-btnDisconnectWipe.addEventListener("click", async () => {
-  btnDisconnectWipe.disabled = true;
-  btnDisconnectWipe.textContent = "Wiping RAM…";
-
-  const res = await sendBackgroundMessage("DISCONNECT_AND_WIPE");
-
-  btnDisconnectWipe.disabled = false;
-  btnDisconnectWipe.textContent = "Disconnect & Wipe RAM";
-
-  if (res.ok) {
-    lastSavedDashboardUrl = "";
-    lastPdfDownloadCache = null;
-    lastAutofillScan = null;
-    await renderByStatus(res);
-  }
-});
-
 btnRescanJob.addEventListener("click", () => {
   void scanActiveTabJobPosting();
 });
@@ -1254,6 +1034,35 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage)
       renderAutofillScan(message.payload, { showStepBanner: true });
     }
   });
+}
+
+// Keep Side Panel synchronized when user switches tabs or navigates across ATS steps
+if (typeof chrome !== "undefined" && chrome.tabs) {
+  if (chrome.tabs.onActivated) {
+    chrome.tabs.onActivated.addListener((activeInfo) => {
+      activeTabId = activeInfo.tabId;
+      if (currentStatus?.connected) {
+        void Promise.all([
+          scanActiveTabJobPosting(),
+          scanActiveTabAutofill({ autoSwitchTab: true }),
+        ]);
+      }
+    });
+  }
+  if (chrome.tabs.onUpdated) {
+    chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+      if (
+        tabId === activeTabId &&
+        currentStatus?.connected &&
+        (changeInfo.status === "complete" || typeof changeInfo.url === "string")
+      ) {
+        void Promise.all([
+          scanActiveTabJobPosting(),
+          scanActiveTabAutofill({ autoSwitchTab: true }),
+        ]);
+      }
+    });
+  }
 }
 
 async function init() {
