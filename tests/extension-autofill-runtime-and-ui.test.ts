@@ -355,3 +355,235 @@ test("Ticket #91 Slice 2: overrides garbled ATS text while preserving manual edi
 
   runtime.destroy();
 });
+
+test("Ticket #92 Slice 1: fillOpenEndedAnswers fills empty open-ended fields with review highlight, respects user edits, and combines Undo with standard fields", async () => {
+  const engineMod: any = await import("../extension/lib/autofill-engine.js");
+  const createAutofillSession =
+    engineMod.createAutofillSession || engineMod.default?.createAutofillSession;
+  const doc = new MockDocument("https://boards.greenhouse.io/nubank/jobs/99");
+  const firstName = el("input", { id: "first_name", name: "first_name", type: "text" });
+  const essayEmpty = el("textarea", {
+    id: "why_nubank",
+    "aria-label": "Why do you want to work at Nubank?",
+  });
+  const essayUserEdited = el("textarea", {
+    id: "project_impact",
+    "aria-label": "Describe a high-impact data project",
+  });
+  const form = el("form", { id: "application_form" }, [firstName, essayEmpty, essayUserEdited]);
+  doc.body.appendChild(form);
+
+  const session = createAutofillSession({ doc, url: doc.location.href });
+  const scan = session.scanStep();
+  assert.equal(scan.openEndedQuestions.length, 2);
+
+  // Simulate candidate typing manually into second textarea
+  essayUserEdited.value = "My own handwritten project story";
+  session.markUserEdited(essayUserEdited);
+
+  // Fill standard fields first
+  const stdRes = session.fillStandardFields({ profile: { fullName: "Ana Torres" } }, { onlyEmpty: false });
+  assert.equal(stdRes.ok, true);
+  assert.equal(firstName.value, "Ana");
+
+  // Batch fill open-ended answers with appendToUndoBatch: true
+  const oeRes = session.fillOpenEndedAnswers(
+    [
+      { fieldId: scan.openEndedQuestions[0].fieldId, answer: "I led Snowflake migrations at 40% lower cost." },
+      { fieldId: scan.openEndedQuestions[1].fieldId, answer: "Should not overwrite user edit." },
+    ],
+    { appendToUndoBatch: true, onlyEmpty: true }
+  );
+  assert.equal(oeRes.ok, true);
+  assert.equal(oeRes.filledCount, 1);
+  assert.equal(oeRes.skippedUserEditedCount, 1);
+  assert.equal(oeRes.canUndo, true);
+  assert.equal(essayEmpty.value, "I led Snowflake migrations at 40% lower cost.");
+  assert.equal(essayEmpty.getAttribute("data-flowfru-filled"), "true");
+  assert.equal(essayEmpty.getAttribute("data-flowfru-review"), "true");
+  assert.equal(essayUserEdited.value, "My own handwritten project story");
+
+  // Single Undo restores BOTH standard and open-ended fields and clears review highlight
+  const undoRes = session.undoLastFill();
+  assert.equal(undoRes.ok, true);
+  assert.equal(undoRes.restoredCount, 2);
+  assert.equal(firstName.value, "");
+  assert.equal(essayEmpty.value, "");
+  assert.equal(essayEmpty.getAttribute("data-flowfru-filled"), null);
+  assert.equal(essayEmpty.getAttribute("data-flowfru-review"), null);
+  assert.equal(essayUserEdited.value, "My own handwritten project story");
+});
+
+test("Ticket #92 Slice 2: mounts style-isolated Shadow-DOM Draft/Refine/Insert controls on demand next to open-ended ATS fields", async () => {
+  const doc = new MockDocument("https://boards.greenhouse.io/nubank/jobs/101");
+  const essay = el("textarea", {
+    id: "why_nubank",
+    "aria-label": "Why do you want to work at Nubank?",
+  });
+  const submitBtn = el("button", { type: "submit", textContent: "Submit Application" });
+  const form = el("form", { id: "application_form" }, [essay, submitBtn]);
+  doc.body.appendChild(form);
+
+  const sentMessages: Array<{ type: string; payload: Record<string, any> }> = [];
+  const runtime = createAutofillRuntime({
+    doc,
+    chromeApi: {
+      runtime: {
+        async sendMessage(msg: { type: string; payload: Record<string, any> }) {
+          sentMessages.push(msg);
+          if (msg.type === "DRAFT_OPEN_ENDED_ANSWER") {
+            if (msg.payload?.refinementInstruction) {
+              return { ok: true, draft: "Shortened: I scaled Snowflake pipelines by 40%." };
+            }
+            return { ok: true, draft: "I scaled Snowflake pipelines by 40% at Acme Corp." };
+          }
+          return { ok: true };
+        },
+      },
+    },
+  });
+
+  const scanRes: Record<string, any> = await runtime.handleMessage({
+    type: "FLOWFRU_AUTOFILL_SCAN",
+  });
+  assert.equal(scanRes.ok, true);
+  assert.equal(scanRes.openEndedQuestions.length, 1);
+
+  const hosts = doc.querySelectorAll('[data-flowfru-open-ended-host="true"]');
+  assert.equal(hosts.length, 1);
+  const shadow = hosts[0].shadowRoot;
+  assert.ok(shadow, "Shadow root must be attached for style isolation");
+  assert.ok(shadow.querySelector("style"), "Shadow root must include scoped <style>");
+
+  const draftBtn = shadow.querySelector('[data-flowfru-action="draft"]');
+  const refineInput = shadow.querySelector('[data-flowfru-role="refine-input"]');
+  const refineBtn = shadow.querySelector('[data-flowfru-action="refine"]');
+  const insertBtn = shadow.querySelector('[data-flowfru-action="insert"]');
+  const previewArea = shadow.querySelector('[data-flowfru-role="draft-preview"]');
+  assert.ok(draftBtn && refineInput && refineBtn && insertBtn && previewArea);
+
+  // 1. Click "Draft with Career Memory"
+  draftBtn.click();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(sentMessages[0].type, "DRAFT_OPEN_ENDED_ANSWER");
+  assert.equal(previewArea.value, "I scaled Snowflake pipelines by 40% at Acme Corp.");
+
+  // 2. Enter refinement prompt and click "Refine"
+  refineInput.value = "shorten to 1 sentence";
+  refineBtn.click();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(sentMessages[1].type, "DRAFT_OPEN_ENDED_ANSWER");
+  assert.equal(sentMessages[1].payload.refinementInstruction, "shorten to 1 sentence");
+  assert.equal(sentMessages[1].payload.previousDraft, "I scaled Snowflake pipelines by 40% at Acme Corp.");
+  assert.equal(previewArea.value, "Shortened: I scaled Snowflake pipelines by 40%.");
+
+  // 3. Click "Insert Answer" -> writes to ATS textarea + highlights for review
+  insertBtn.click();
+  assert.equal(essay.value, "Shortened: I scaled Snowflake pipelines by 40%.");
+  assert.equal(essay.getAttribute("data-flowfru-review"), "true");
+
+  // 4. Undo restores ATS textarea
+  const undoRes: Record<string, any> = await runtime.handleMessage({
+    type: "FLOWFRU_AUTOFILL_UNDO",
+  });
+  assert.equal(undoRes.ok, true);
+  assert.equal(essay.value, "");
+  assert.equal(essay.getAttribute("data-flowfru-review"), null);
+
+  // 5. FLOWFRU_AUTOFILL_FILL_OPEN_ENDED works via runtime message
+  const batchRes: Record<string, any> = await runtime.handleMessage({
+    type: "FLOWFRU_AUTOFILL_FILL_OPEN_ENDED",
+    payload: {
+      answers: [
+        {
+          fieldId: scanRes.openEndedQuestions[0].fieldId,
+          answer: "Auto-drafted answer for review.",
+        },
+      ],
+      appendToUndoBatch: true,
+    },
+  });
+  assert.equal(batchRes.ok, true);
+  assert.equal(batchRes.filledCount, 1);
+  assert.equal(essay.value, "Auto-drafted answer for review.");
+  assert.equal(essay.getAttribute("data-flowfru-review"), "true");
+
+  // 6. destroy() removes all Shadow-DOM hosts
+  runtime.destroy();
+  assert.equal(doc.querySelectorAll('[data-flowfru-open-ended-host="true"]').length, 0);
+});
+
+test("Ticket #92 Slice 3: captures substantive user-written open-ended ATS answers on blur into autofill_learned Career Memory without duplicates", async () => {
+  const doc = new MockDocument("https://boards.greenhouse.io/nubank/jobs/102");
+  const essay = el("textarea", {
+    id: "why_nubank",
+    "aria-label": "Why do you want to work at Nubank?",
+  });
+  const form = el("form", { id: "application_form" }, [essay]);
+  doc.body.appendChild(form);
+
+  const learnedMessages: Array<{ type: string; payload: Record<string, any> }> = [];
+  const runtime = createAutofillRuntime({
+    doc,
+    chromeApi: {
+      runtime: {
+        async sendMessage(msg: { type: string; payload: Record<string, any> }) {
+          if (msg.type === "LEARN_OPEN_ENDED_ANSWER") {
+            learnedMessages.push(msg);
+          }
+          return { ok: true };
+        },
+      },
+    },
+  });
+
+  await runtime.handleMessage({ type: "FLOWFRU_AUTOFILL_SCAN" });
+
+  // Trivial short answer -> ignored
+  essay.value = "Yes";
+  essay.dispatchEvent({ type: "blur", bubbles: false, cancelable: false });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(learnedMessages.length, 0);
+
+  // Substantive user-written answer -> captured via LEARN_OPEN_ENDED_ANSWER
+  essay.value = "I built real-time fraud pipelines in Python and Kafka processing 5M events/day.";
+  essay.dispatchEvent({ type: "blur", bubbles: false, cancelable: false });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(learnedMessages.length, 1);
+  assert.equal(learnedMessages[0].payload.questionPrompt, "Why do you want to work at Nubank?");
+  assert.equal(
+    learnedMessages[0].payload.answer,
+    "I built real-time fraud pipelines in Python and Kafka processing 5M events/day."
+  );
+
+  // Second blur with unchanged answer -> deduplicated
+  essay.dispatchEvent({ type: "blur", bubbles: false, cancelable: false });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(learnedMessages.length, 1);
+
+  runtime.destroy();
+});
+
+test("Ticket #92 Slice 4: Side Panel AutoFill auto-drafts open-ended answers when verified Career Memory and AI Connection exist, and shows Start Burble Interview CTA when absent", () => {
+  const popupHtml = readFileSync(path.join(EXTENSION_DIR, "popup.html"), "utf8");
+  const popupJs = readFileSync(path.join(EXTENSION_DIR, "popup.js"), "utf8");
+
+  assert.ok(popupHtml.includes('id="af-burble-cta"'));
+  assert.ok(popupHtml.includes('id="btn-start-burble"'));
+  assert.ok(popupHtml.includes("Start Burble Interview"));
+
+  assert.ok(
+    /hasVerifiedCareerMemory\s*===\s*true\s*&&\s*currentStatus\??\.hasByokKey\s*===\s*true/.test(
+      popupJs
+    ),
+    "AutoFill must gate open-ended auto-drafting on verified Career Memory + AI Connection (hasByokKey)"
+  );
+  assert.ok(
+    popupJs.includes("FLOWFRU_AUTOFILL_FILL_OPEN_ENDED"),
+    "AutoFill must dispatch FLOWFRU_AUTOFILL_FILL_OPEN_ENDED to the active ATS tab"
+  );
+  assert.ok(
+    /auto-drafted/i.test(popupJs),
+    "AutoFill summary must surface auto-drafted open-ended answers for human review"
+  );
+});

@@ -414,6 +414,10 @@ export class MockDocument {
     this.location.hash = parsed.hash;
   }
 
+  createElement(tag: string): MockElement {
+    return new MockElement(tag);
+  }
+
   getElementById(id: string): MockElement | null {
     return this.querySelector(`#${id}`);
   }

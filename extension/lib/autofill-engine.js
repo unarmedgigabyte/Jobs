@@ -880,9 +880,20 @@
     }
   }
 
+  function markOpenEndedReviewHighlight(el) {
+    if (!el || typeof el.setAttribute !== "function") return;
+    el.setAttribute("data-flowfru-filled", "true");
+    el.setAttribute("data-flowfru-review", "true");
+    if (el.style) {
+      el.style.outline = "2px solid #d97706";
+      el.style.backgroundColor = "#fffbeb";
+    }
+  }
+
   function clearFieldHighlight(el) {
     if (!el || typeof el.removeAttribute !== "function") return;
     el.removeAttribute("data-flowfru-filled");
+    el.removeAttribute("data-flowfru-review");
     if (el.style) {
       el.style.outline = "";
       el.style.backgroundColor = "";
@@ -1904,7 +1915,7 @@
     /**
      * Explicit-click-only insertion for a reviewed open-ended answer.
      */
-    function insertOpenEndedAnswer(fieldId, answerText) {
+    function insertOpenEndedAnswer(fieldId, answerText, options = {}) {
       const text = String(answerText ?? "").trim();
       if (!text) {
         return { ok: false, error: "Answer text cannot be empty." };
@@ -1932,11 +1943,85 @@
         return { ok: false, error: "Could not insert answer into the target field." };
       }
 
-      lastUndoBatch = [snapshot];
+      markOpenEndedReviewHighlight(field.el);
+      lastUndoBatch = options.appendToUndoBatch ? [...lastUndoBatch, snapshot] : [snapshot];
       return {
         ok: true,
         fieldId,
-        canUndo: true,
+        canUndo: lastUndoBatch.length > 0,
+      };
+    }
+
+    /**
+     * Batch-fills drafted open-ended answers for human review (never clicks Submit).
+     */
+    function fillOpenEndedAnswers(answers = [], options = {}) {
+      const onlyEmpty = options.onlyEmpty !== false;
+      const respectUserEdits = options.respectUserEdits !== false;
+      const appendToUndoBatch = options.appendToUndoBatch === true;
+
+      if (!Array.isArray(answers) || answers.length === 0) {
+        return {
+          ok: true,
+          filledCount: 0,
+          skippedUserEditedCount: 0,
+          filledFieldIds: [],
+          canUndo: lastUndoBatch.length > 0,
+        };
+      }
+
+      if (lastFieldsById.size === 0) {
+        scanStep();
+      }
+
+      const batch = [];
+      const filledFieldIds = [];
+      let filledCount = 0;
+      let skippedUserEditedCount = 0;
+
+      for (const item of answers) {
+        const fieldId = item && typeof item.fieldId === "string" ? item.fieldId : "";
+        const text = item && typeof item.answer === "string" ? item.answer.trim() : "";
+        if (!fieldId || !text) continue;
+
+        let field = lastFieldsById.get(fieldId);
+        if (!field) {
+          scanStep();
+          field = lastFieldsById.get(fieldId);
+        }
+        if (!field || field.category !== "open_ended") continue;
+
+        if (respectUserEdits && isFieldUserEdited(field)) {
+          skippedUserEditedCount++;
+          continue;
+        }
+        if (onlyEmpty && readFieldCurrentValue(field)) {
+          continue;
+        }
+
+        const snapshot = captureFieldSnapshot(field);
+        isApplyingProgrammatic = true;
+        let applied = false;
+        try {
+          applied = applyValueToField(field, text, doc);
+        } finally {
+          isApplyingProgrammatic = false;
+        }
+        if (applied) {
+          markOpenEndedReviewHighlight(field.el);
+          batch.push(snapshot);
+          filledFieldIds.push(fieldId);
+          filledCount++;
+        }
+      }
+
+      lastUndoBatch = appendToUndoBatch ? [...lastUndoBatch, ...batch] : batch;
+      return {
+        ok: true,
+        filledCount,
+        skippedUserEditedCount,
+        filledFieldIds,
+        canUndo: lastUndoBatch.length > 0,
       };
     }
 
@@ -1978,6 +2063,11 @@
       if (el) userEditedElements.add(el);
     }
 
+    function getFieldElement(fieldId) {
+      const field = lastFieldsById.get(fieldId);
+      return field ? field.el || null : null;
+    }
+
     return {
       scanStep,
       fillStandardFields,
@@ -1985,8 +2075,10 @@
       fillEeoFields,
       fillEeoFieldsAsync,
       insertOpenEndedAnswer,
+      fillOpenEndedAnswers,
       attachResumePdf,
       undoLastFill,
+      getFieldElement,
       markUserEdited: markUserEditedForTest,
     };
   }
