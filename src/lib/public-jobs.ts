@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { revalidateTag } from "next/cache";
 import type { TableRow } from "@/lib/db-types";
 import { createClient } from "@/lib/supabase/server";
+import { computeReadTimeFreshnessVerdict } from "@/lib/discovery/freshness";
 import { sanitizeJobDescription, sanitizeJobDescriptionHtml } from "@/lib/job-description";
 import {
   GLOBAL_MIDDLEMAN_BOARD_IDS,
@@ -211,12 +212,21 @@ function buildSummaryDescription(rawText: string | null | undefined): string {
 }
 
 function mapJobPostingBase(
-  row: TableRow<"job_postings">
+  row: TableRow<"job_postings">,
+  now?: Date
 ): Omit<JobPosting, "description" | "descriptionHtml" | "isSummary"> {
   const requiredSkills = Array.isArray(row.required_skills) ? row.required_skills : [];
   const canonicalHub =
     normalizeHubId(row.hub) ?? classifyJobHub(row.location, row.workplace_type);
   const normalizedSector = normalizeSectorId(row.sector) ?? (row.sector?.trim() || undefined);
+  const refNow = now instanceof Date ? now : new Date();
+  const freshnessVerdict = computeReadTimeFreshnessVerdict({
+    postedAt: row.posted_at,
+    firstSeenAt: row.first_seen_at,
+    lastSeenAt: row.last_seen_at,
+    upstreamVerdict: row.freshness_verdict,
+    now: refNow,
+  });
 
   return {
     id: row.id,
@@ -243,7 +253,7 @@ function mapJobPostingBase(
       : [],
     itarRestricted: row.itar_restricted,
     status: row.status,
-    freshnessVerdict: row.freshness_verdict,
+    freshnessVerdict,
     experienceYears: row.experience_years ?? undefined,
     submittedByUserId: row.submitted_by_user_id ?? null,
     isExternal:
@@ -257,22 +267,36 @@ function mapJobPostingBase(
  * Lightweight Job Posting projection for paginated feeds and Next.js Data Cache.
  * Excludes full plain-text and HTML descriptions so cached payloads stay well below 2 MB.
  */
-export function mapJobPostingSummaryRow(row: TableRow<"job_postings">): JobPosting {
+export function mapJobPostingSummaryRowAt(
+  row: TableRow<"job_postings">,
+  now: Date
+): JobPosting {
   return {
-    ...mapJobPostingBase(row),
+    ...mapJobPostingBase(row, now),
     description: buildSummaryDescription(row.raw_text),
     descriptionHtml: undefined,
     isSummary: true,
   };
 }
 
-export function mapJobPostingRow(row: TableRow<"job_postings">): JobPosting {
+export function mapJobPostingSummaryRow(row: TableRow<"job_postings">): JobPosting {
+  return mapJobPostingSummaryRowAt(row, new Date());
+}
+
+export function mapJobPostingRowAt(
+  row: TableRow<"job_postings">,
+  now: Date
+): JobPosting {
   return {
-    ...mapJobPostingBase(row),
+    ...mapJobPostingBase(row, now),
     description: sanitizeJobDescription(row.raw_text),
     descriptionHtml: sanitizeJobDescriptionHtml(row.raw_text) || undefined,
     isSummary: false,
   };
+}
+
+export function mapJobPostingRow(row: TableRow<"job_postings">): JobPosting {
+  return mapJobPostingRowAt(row, new Date());
 }
 
 export async function queryPublicJobs(

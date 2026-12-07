@@ -256,7 +256,7 @@ export function JobBoardDetail({
         initial={{ opacity: 0, y: 6 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.16, ease: "easeOut" }}
-        className="flex h-full min-w-0 flex-col overflow-hidden rounded-2xl border border-line bg-white shadow-md shadow-ink/5"
+        className="flex max-h-full min-w-0 flex-col overflow-hidden rounded-2xl border border-line bg-white shadow-md shadow-ink/5"
       >
         {/* Top Utility Bar: Original Employer Link + Back/Close */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-surface-raised/45 px-5 py-3">
