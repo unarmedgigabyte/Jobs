@@ -6,6 +6,7 @@ import {
   getSelectableYears,
   MONTH_OPTIONS,
   parseMonthYearString,
+  togglePresentEndDateState,
   type MonthAbbreviation,
 } from "@/lib/structured-inputs";
 
@@ -39,12 +40,18 @@ export function MonthYearPicker({
 
   const parsed = useMemo(() => parseMonthYearString(value), [value]);
   const [draftMonth, setDraftMonth] = useState<MonthAbbreviation | "">("");
+  const [rememberedEndDate, setRememberedEndDate] = useState<string>(() =>
+    parsed.status === "present" ? "" : value.trim()
+  );
 
   useEffect(() => {
     if (parsed.month || parsed.year || parsed.status !== "none") {
       setDraftMonth("");
     }
-  }, [parsed.month, parsed.year, parsed.status]);
+    if (parsed.status !== "present") {
+      setRememberedEndDate(value.trim());
+    }
+  }, [parsed.month, parsed.year, parsed.status, value]);
 
   const effectiveStatus =
     statusMode === "present"
@@ -110,7 +117,13 @@ export function MonthYearPicker({
     }
 
     if (statusMode === "present") {
-      onChange(nextActive ? "Present" : "");
+      const nextState = togglePresentEndDateState(
+        { current: isPresent, endDate: value },
+        rememberedEndDate,
+        nextActive
+      );
+      setRememberedEndDate(nextState.previousEndDate);
+      onChange(nextState.endDate);
       return;
     }
 
@@ -122,8 +135,8 @@ export function MonthYearPicker({
   };
 
   const selectClass = compact
-    ? "min-w-0 rounded-xl border border-ink/15 bg-white px-2 py-1.5 text-xs text-ink transition-colors focus:border-sky-deep focus:outline-none focus:ring-2 focus:ring-sky-soft disabled:cursor-not-allowed disabled:bg-surface-raised disabled:text-slate"
-    : "min-w-0 rounded-xl border border-ink/15 bg-white px-2.5 py-2.5 text-sm text-ink shadow-tactile transition-colors focus:border-sky-deep focus:outline-none focus:ring-2 focus:ring-sky-soft disabled:cursor-not-allowed disabled:bg-surface-raised/70 disabled:text-slate";
+    ? "min-w-0 rounded-xl border border-ink/15 bg-white px-2 py-1.5 text-xs text-ink transition-colors focus:border-sky-deep focus:outline-none focus:ring-2 focus:ring-sky-soft disabled:cursor-not-allowed disabled:bg-surface-raised disabled:text-slate disabled:opacity-60"
+    : "min-w-0 rounded-xl border border-ink/15 bg-white px-2.5 py-2.5 text-sm text-ink shadow-tactile transition-colors focus:border-sky-deep focus:outline-none focus:ring-2 focus:ring-sky-soft disabled:cursor-not-allowed disabled:bg-surface-raised/70 disabled:text-slate disabled:opacity-60";
 
   const labelClass = compact
     ? "text-[11px] font-semibold uppercase tracking-wide text-slate"

@@ -144,6 +144,7 @@ export function buildResumePdfDownloadUrl(
   id: string,
   options: {
     templateFormat?: "name-company-role" | "name-role" | "name-resume" | "custom";
+    candidateName?: string;
     company?: string;
     jobTitle?: string;
     fileName?: string;
@@ -151,6 +152,7 @@ export function buildResumePdfDownloadUrl(
 ): string {
   const params = new URLSearchParams();
   if (options.templateFormat) params.set("templateFormat", options.templateFormat);
+  if (options.candidateName) params.set("candidateName", options.candidateName);
   if (options.company) params.set("company", options.company);
   if (options.jobTitle) params.set("jobTitle", options.jobTitle);
   if (options.fileName) params.set("fileName", options.fileName);

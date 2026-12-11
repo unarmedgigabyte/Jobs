@@ -1,14 +1,20 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import {
   SUPPORTED_MODELS,
+  detectDirectProviderFromApiKey,
   getDefaultModelForProvider,
+  getProviderDisplayLabel,
+  type ByokStatusResponse,
   type LLMModelInfo,
   type LLMProvider,
 } from "@/lib/llm/types";
-import { fetchByokModels, useByokStatus } from "@/lib/llm/byok-client";
+import {
+  detectAndFetchByokModels,
+  useByokStatus,
+} from "@/lib/llm/byok-client";
 
 interface LLMSettingsModalProps {
   isOpen: boolean;
@@ -19,87 +25,76 @@ export interface AiConnectionPanelProps {
   onClose?: () => void;
   returnTo?: string;
   isActive?: boolean;
+  initialStatus?: ByokStatusResponse;
 }
 
-const PROVIDER_META: Record<
-  LLMProvider,
+const PROVIDER_KEY_LINKS = [
   {
-    label: string;
-    subtitle: string;
-    keyLabel: string;
-    placeholder: string;
-    docsUrl?: string;
-    docsLabel?: string;
-  }
-> = {
-  openrouter: {
-    label: "OpenRouter",
-    subtitle: "Free & Paid Multi-Model Router",
-    keyLabel: "OpenRouter Key (connected via OAuth or paste manually)",
-    placeholder: "sk-or-v1-...",
-    docsUrl: "https://openrouter.ai/keys",
-    docsLabel: "OpenRouter Keys ↗",
+    label: "Google Gemini (AIza...)",
+    href: "https://aistudio.google.com/app/apikey",
   },
-  gemini: {
-    label: "Google AI Studio",
-    subtitle: "Free Gemini Tier · No Credit Card",
-    keyLabel: "Google AI Studio Gemini Key",
-    placeholder: "AIzaSy...",
-    docsUrl: "https://aistudio.google.com/app/apikey",
-    docsLabel: "Get Free Gemini Key ↗",
+  {
+    label: "Anthropic (sk-ant-...)",
+    href: "https://console.anthropic.com/settings/keys",
   },
-  custom_openai: {
-    label: "Custom OpenAI-Compatible",
-    subtitle: "OmniRoute / Gateway",
-    keyLabel: "Gateway API Key (optional for local gateways)",
-    placeholder: "Optional (leave blank for keyless local gateways)",
+  {
+    label: "OpenAI (sk-proj-...)",
+    href: "https://platform.openai.com/api-keys",
   },
-  anthropic: {
-    label: "Claude (Direct)",
-    subtitle: "Anthropic API",
-    keyLabel: "Anthropic API Key",
-    placeholder: "sk-ant-api03-...",
-    docsUrl: "https://console.anthropic.com/settings/keys",
-    docsLabel: "Get Anthropic Key ↗",
-  },
-  openai: {
-    label: "OpenAI (Direct)",
-    subtitle: "GPT & Reasoning API",
-    keyLabel: "OpenAI API Key",
-    placeholder: "sk-proj-...",
-    docsUrl: "https://platform.openai.com/api-keys",
-    docsLabel: "Get OpenAI Key ↗",
-  },
-};
+] as const;
 
 function formatModelOptionLabel(model: LLMModelInfo): string {
-  const tierTag =
-    model.isFree === true ? "[Free]" : model.isFree === false ? "[Paid]" : "";
+  const tierTag = model.isFree === true ? "[Free Tier] " : "";
   const recTag = model.recommended ? " (Recommended)" : "";
-  return `${tierTag ? `${tierTag} ` : ""}${model.name}${recTag} — ${model.contextWindow}`;
+  return `${tierTag}${model.name}${recTag} — ${model.contextWindow}`;
 }
 
 export function AiConnectionPanel({
   onClose,
-  returnTo,
   isActive = true,
+  initialStatus,
 }: AiConnectionPanelProps) {
-  const { status, isLoaded, save, clear, testConnection } = useByokStatus({
-    enabled: isActive,
-  });
+  const { status: liveStatus, isLoaded, save, clear, testConnection } =
+    useByokStatus({
+      enabled: isActive,
+    });
 
-  const [selectedProvider, setSelectedProvider] = useState<LLMProvider>("openrouter");
-  const [showAdvanced, setShowAdvanced] = useState(false);
-  const [selectedModels, setSelectedModels] = useState<Record<LLMProvider, string>>({
-    openrouter: getDefaultModelForProvider("openrouter"),
-    gemini: getDefaultModelForProvider("gemini"),
-    custom_openai: getDefaultModelForProvider("custom_openai"),
-    anthropic: getDefaultModelForProvider("anthropic"),
-    openai: getDefaultModelForProvider("openai"),
-  });
-  const [baseUrlDraft, setBaseUrlDraft] = useState("");
+  const effectiveStatus = isLoaded ? liveStatus : initialStatus ?? liveStatus;
+
   const [apiKeyDraft, setApiKeyDraft] = useState("");
   const [showKey, setShowKey] = useState(false);
+
+  const [detectedProvider, setDetectedProvider] = useState<LLMProvider | null>(
+    effectiveStatus.configured ? effectiveStatus.activeProvider : null
+  );
+  const [detectedProviderLabel, setDetectedProviderLabel] = useState<
+    string | null
+  >(
+    effectiveStatus.configured && effectiveStatus.activeProvider
+      ? effectiveStatus.activeProviderLabel ??
+          getProviderDisplayLabel(effectiveStatus.activeProvider)
+      : null
+  );
+  const [selectedModel, setSelectedModel] = useState<string>(
+    effectiveStatus.configured && effectiveStatus.activeModel
+      ? effectiveStatus.activeModel
+      : ""
+  );
+  const [modelsState, setModelsState] = useState<{
+    models: LLMModelInfo[];
+    source: "live" | "fallback";
+    cached: boolean;
+  } | null>(
+    effectiveStatus.configured && effectiveStatus.activeProvider
+      ? {
+          models: SUPPORTED_MODELS[effectiveStatus.activeProvider],
+          source: "fallback",
+          cached: false,
+        }
+      : null
+  );
+
+  const [isDiscovering, setIsDiscovering] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -109,25 +104,10 @@ export function AiConnectionPanel({
     success?: boolean;
     message?: string;
   }>({ loading: false });
-  const [discoveredModels, setDiscoveredModels] = useState<
-    Partial<
-      Record<
-        LLMProvider,
-        { models: LLMModelInfo[]; source: "live" | "fallback"; cached: boolean }
-      >
-    >
-  >({});
-  const [isRefreshingModels, setIsRefreshingModels] = useState(false);
 
-  const effectiveReturnTo =
-    returnTo ??
-    (typeof window !== "undefined"
-      ? `${window.location.pathname}${window.location.search}`
-      : "/dashboard");
-  const openRouterStartHref = `/api/byok/openrouter/start?returnTo=${encodeURIComponent(
-    effectiveReturnTo
-  )}`;
+  const lastDiscoveredKeyRef = useRef<string>("");
 
+  // Reset transient feedback when modal re-opens
   useEffect(() => {
     if (!isActive) return;
     setApiKeyDraft("");
@@ -135,112 +115,177 @@ export function AiConnectionPanel({
     setErrorMessage(null);
     setSaveSuccess(false);
     setTestStatus({ loading: false });
+    lastDiscoveredKeyRef.current = "";
   }, [isActive]);
 
+  // Hydrate saved provider & model from server status when no draft key is active
   useEffect(() => {
     if (!isActive || !isLoaded) return;
-    const active = status.activeProvider ?? "openrouter";
-    setSelectedProvider(active);
-    if (active === "anthropic" || active === "openai") {
-      setShowAdvanced(true);
+    if (apiKeyDraft.trim()) return;
+
+    if (liveStatus.configured && liveStatus.activeProvider) {
+      const provider = liveStatus.activeProvider;
+      setDetectedProvider(provider);
+      setDetectedProviderLabel(
+        liveStatus.activeProviderLabel ?? getProviderDisplayLabel(provider)
+      );
+      setSelectedModel(
+        liveStatus.activeModel || getDefaultModelForProvider(provider)
+      );
+      setModelsState((prev) =>
+        prev && prev.models[0]?.provider === provider
+          ? prev
+          : {
+              models: SUPPORTED_MODELS[provider],
+              source: "fallback",
+              cached: false,
+            }
+      );
+    } else {
+      setDetectedProvider(null);
+      setDetectedProviderLabel(null);
+      setSelectedModel("");
+      setModelsState(null);
     }
-    setSelectedModels({
-      openrouter: status.providers.openrouter.model,
-      gemini: status.providers.gemini.model,
-      custom_openai: status.providers.custom_openai.model,
-      anthropic: status.providers.anthropic.model,
-      openai: status.providers.openai.model,
-    });
-    setBaseUrlDraft(status.providers.custom_openai.baseUrl ?? "");
-  }, [isActive, isLoaded, status]);
+  }, [isActive, isLoaded, liveStatus, apiKeyDraft]);
 
-  // Automatically load OpenRouter's public live model catalog when OpenRouter is active/selected
-  useEffect(() => {
-    if (!isActive || selectedProvider !== "openrouter") return;
-    if (discoveredModels.openrouter) return;
+  const runLiveDiscovery = useCallback(
+    async (options: { apiKey?: string; refresh?: boolean } = {}) => {
+      const trimmedKey = options.apiKey?.trim() ?? "";
+      setIsDiscovering(true);
+      setErrorMessage(null);
 
-    let cancelled = false;
-    setIsRefreshingModels(true);
-    void fetchByokModels("openrouter")
-      .then((res) => {
-        if (cancelled) return;
-        setDiscoveredModels((prev) => ({
-          ...prev,
-          openrouter: {
-            models: res.models,
-            source: res.source,
-            cached: res.cached,
-          },
-        }));
-      })
-      .finally(() => {
-        if (!cancelled) setIsRefreshingModels(false);
-      });
+      try {
+        const result = await detectAndFetchByokModels({
+          ...(trimmedKey ? { apiKey: trimmedKey } : {}),
+          refresh: Boolean(options.refresh),
+        });
 
-    return () => {
-      cancelled = true;
-    };
-  }, [isActive, selectedProvider, discoveredModels.openrouter]);
+        if (!result.ok || !result.provider) {
+          if (trimmedKey) {
+            setDetectedProvider(null);
+            setDetectedProviderLabel(null);
+            setModelsState(null);
+            setSelectedModel("");
+          }
+          setErrorMessage(
+            result.error ||
+              "Could not verify this API key. Paste a valid Google Gemini, Anthropic, or OpenAI key."
+          );
+          return null;
+        }
 
-  const providerStatus = status.providers[selectedProvider];
-  const providerMeta = PROVIDER_META[selectedProvider];
-  const discoveryState = discoveredModels[selectedProvider];
-  const currentModels =
-    discoveryState?.models ?? SUPPORTED_MODELS[selectedProvider];
-  const currentModelId = selectedModels[selectedProvider];
-  const currentModelInfo = currentModels.find((m) => m.id === currentModelId);
-  const effectiveBaseUrl =
-    baseUrlDraft.trim() || status.providers.custom_openai.baseUrl || "";
-  const canTestOrSave =
-    selectedProvider === "custom_openai"
-      ? Boolean(effectiveBaseUrl)
-      : Boolean(apiKeyDraft.trim() || providerStatus.configured);
-  const canDiscoverLive =
-    selectedProvider === "openrouter" ||
-    (selectedProvider === "custom_openai"
-      ? Boolean(effectiveBaseUrl)
-      : providerStatus.configured || Boolean(apiKeyDraft.trim()));
-
-  const handleRefreshLiveModels = async () => {
-    setIsRefreshingModels(true);
-    try {
-      const res = await fetchByokModels(selectedProvider, {
-        refresh: true,
-        ...(apiKeyDraft.trim() ? { apiKey: apiKeyDraft.trim() } : {}),
-        ...(selectedProvider === "custom_openai" && effectiveBaseUrl
-          ? { baseUrl: effectiveBaseUrl }
-          : {}),
-      });
-      setDiscoveredModels((prev) => ({
-        ...prev,
-        [selectedProvider]: {
-          models: res.models,
-          source: res.source,
-          cached: res.cached,
-        },
-      }));
-      if (
-        res.models.length > 0 &&
-        !res.models.some((m) => m.id === selectedModels[selectedProvider])
-      ) {
-        setSelectedModels((prev) => ({
-          ...prev,
-          [selectedProvider]: res.models[0].id,
-        }));
+        const provider = result.provider;
+        const label =
+          result.providerLabel ?? getProviderDisplayLabel(provider);
+        setDetectedProvider(provider);
+        setDetectedProviderLabel(label);
+        setModelsState({
+          models: result.models,
+          source: result.source ?? "live",
+          cached: Boolean(result.cached),
+        });
+        setSelectedModel((prev) => {
+          if (prev && result.models.some((m) => m.id === prev)) {
+            return prev;
+          }
+          const savedForProvider = effectiveStatus.providers[provider]?.model;
+          if (
+            savedForProvider &&
+            result.models.some((m) => m.id === savedForProvider)
+          ) {
+            return savedForProvider;
+          }
+          const recommended = result.models.find((m) => m.recommended);
+          return (
+            recommended?.id ??
+            result.models[0]?.id ??
+            getDefaultModelForProvider(provider)
+          );
+        });
+        return result;
+      } finally {
+        setIsDiscovering(false);
       }
-    } finally {
-      setIsRefreshingModels(false);
-    }
-  };
+    },
+    [effectiveStatus.providers]
+  );
 
-  const handleProviderSelect = (provider: LLMProvider) => {
-    setSelectedProvider(provider);
-    setApiKeyDraft("");
-    setShowKey(false);
+  // Auto-load live models for an already-configured encrypted connection
+  useEffect(() => {
+    if (!isActive || !isLoaded || apiKeyDraft.trim()) return;
+    if (!liveStatus.configured || !liveStatus.activeProvider) return;
+    if (modelsState?.source === "live") return;
+
+    void runLiveDiscovery({ refresh: false });
+  }, [
+    isActive,
+    isLoaded,
+    apiKeyDraft,
+    liveStatus.configured,
+    liveStatus.activeProvider,
+    modelsState?.source,
+    runLiveDiscovery,
+  ]);
+
+  // Debounced server-side detection + live model discovery when pasting a key
+  useEffect(() => {
+    if (!isActive) return;
+    const trimmed = apiKeyDraft.trim();
+    if (!trimmed) {
+      lastDiscoveredKeyRef.current = "";
+      return;
+    }
+
+    const preview = detectDirectProviderFromApiKey(trimmed);
+    if (!preview.ok) {
+      if (preview.code === "unsupported_openrouter") {
+        setErrorMessage(preview.error);
+        setDetectedProvider(null);
+        setDetectedProviderLabel(null);
+        setModelsState(null);
+      }
+      return;
+    }
+
+    // Show immediate provider preview while server verification & model discovery runs
     setErrorMessage(null);
-    setSaveSuccess(false);
-    setTestStatus({ loading: false });
-  };
+    setDetectedProvider(preview.provider);
+    setDetectedProviderLabel(preview.providerLabel);
+
+    if (lastDiscoveredKeyRef.current === trimmed) return;
+
+    const timer = setTimeout(() => {
+      lastDiscoveredKeyRef.current = trimmed;
+      void runLiveDiscovery({ apiKey: trimmed, refresh: true });
+    }, 350);
+
+    return () => clearTimeout(timer);
+  }, [isActive, apiKeyDraft, runLiveDiscovery]);
+
+  const activeProvider =
+    detectedProvider ??
+    (effectiveStatus.configured ? effectiveStatus.activeProvider : null);
+  const activeProviderLabel =
+    detectedProviderLabel ??
+    (activeProvider
+      ? effectiveStatus.activeProviderLabel ??
+        getProviderDisplayLabel(activeProvider)
+      : null);
+
+  const currentModels: LLMModelInfo[] =
+    modelsState?.models ??
+    (activeProvider ? SUPPORTED_MODELS[activeProvider] : []);
+  const currentModelId =
+    selectedModel ||
+    (activeProvider
+      ? effectiveStatus.providers[activeProvider]?.model ||
+        getDefaultModelForProvider(activeProvider)
+      : "");
+  const currentModelInfo = currentModels.find((m) => m.id === currentModelId);
+  const canTestOrSave = Boolean(
+    apiKeyDraft.trim() || effectiveStatus.configured
+  );
 
   const handleTestConnection = async () => {
     setErrorMessage(null);
@@ -248,28 +293,35 @@ export function AiConnectionPanel({
     setTestStatus({ loading: true });
 
     try {
+      const trimmedDraft = apiKeyDraft.trim();
       const result = await testConnection({
-        provider: selectedProvider,
-        model: currentModelId,
-        ...(apiKeyDraft.trim() ? { apiKey: apiKeyDraft.trim() } : {}),
-        ...(selectedProvider === "custom_openai" && effectiveBaseUrl
-          ? { baseUrl: effectiveBaseUrl }
-          : {}),
+        ...(trimmedDraft ? { apiKey: trimmedDraft } : {}),
+        ...(currentModelId ? { model: currentModelId } : {}),
       });
+
+      if (result.provider) {
+        setDetectedProvider(result.provider);
+        setDetectedProviderLabel(
+          result.providerLabel ?? getProviderDisplayLabel(result.provider)
+        );
+      }
 
       setTestStatus({
         loading: false,
         success: result.ok,
         message: result.message,
       });
+      if (!result.ok) {
+        setErrorMessage(result.message);
+      }
     } catch (err: unknown) {
+      const message =
+        err instanceof Error ? err.message : "Failed to verify AI Connection.";
+      setErrorMessage(message);
       setTestStatus({
         loading: false,
         success: false,
-        message:
-          err instanceof Error
-            ? err.message
-            : "Failed to verify AI Connection.",
+        message,
       });
     }
   };
@@ -278,17 +330,43 @@ export function AiConnectionPanel({
     setErrorMessage(null);
     setSaveSuccess(false);
     setIsSaving(true);
-    setTestStatus({ loading: true, message: "Verifying AI Connection…" });
+    setTestStatus({ loading: true, message: "Detecting & verifying API key…" });
 
     try {
       const trimmedDraft = apiKeyDraft.trim();
+      let modelToSave = currentModelId;
+
+      if (trimmedDraft && lastDiscoveredKeyRef.current !== trimmedDraft) {
+        const discovered = await runLiveDiscovery({
+          apiKey: trimmedDraft,
+          refresh: true,
+        });
+        if (!discovered || !discovered.ok || !discovered.provider) {
+          setTestStatus({
+            loading: false,
+            success: false,
+            message:
+              discovered?.error ||
+              "API key verification failed. Check the key and try again.",
+          });
+          return;
+        }
+        lastDiscoveredKeyRef.current = trimmedDraft;
+        if (
+          !modelToSave ||
+          !discovered.models.some((m) => m.id === modelToSave)
+        ) {
+          const recommended = discovered.models.find((m) => m.recommended);
+          modelToSave =
+            recommended?.id ??
+            discovered.models[0]?.id ??
+            getDefaultModelForProvider(discovered.provider);
+        }
+      }
+
       const verification = await testConnection({
-        provider: selectedProvider,
-        model: currentModelId,
         ...(trimmedDraft ? { apiKey: trimmedDraft } : {}),
-        ...(selectedProvider === "custom_openai" && effectiveBaseUrl
-          ? { baseUrl: effectiveBaseUrl }
-          : {}),
+        ...(modelToSave ? { model: modelToSave } : {}),
       });
 
       if (!verification.ok) {
@@ -308,15 +386,14 @@ export function AiConnectionPanel({
       });
 
       await save({
-        provider: selectedProvider,
-        model: currentModelId,
         ...(trimmedDraft ? { apiKey: trimmedDraft } : {}),
-        ...(selectedProvider === "custom_openai" && effectiveBaseUrl
-          ? { baseUrl: effectiveBaseUrl }
+        ...(verification.model || modelToSave
+          ? { model: verification.model || modelToSave }
           : {}),
       });
 
       setApiKeyDraft("");
+      lastDiscoveredKeyRef.current = "";
       setSaveSuccess(true);
       if (onClose) {
         setTimeout(() => {
@@ -326,7 +403,9 @@ export function AiConnectionPanel({
       }
     } catch (err: unknown) {
       const msg =
-        err instanceof Error ? err.message : "Failed to save encrypted AI Connection.";
+        err instanceof Error
+          ? err.message
+          : "Failed to save encrypted AI Connection.";
       setErrorMessage(msg);
       setTestStatus({ loading: false, success: false, message: msg });
     } finally {
@@ -334,27 +413,11 @@ export function AiConnectionPanel({
     }
   };
 
-  const handleRemoveSelectedProvider = async () => {
-    if (!providerStatus.configured) return;
-    setIsClearing(true);
-    setErrorMessage(null);
-    setTestStatus({ loading: false });
-    try {
-      await clear(selectedProvider);
-      setApiKeyDraft("");
-    } catch (err: unknown) {
-      setErrorMessage(
-        err instanceof Error ? err.message : "Failed to remove AI Connection."
-      );
-    } finally {
-      setIsClearing(false);
-    }
-  };
-
-  const handleClearAll = async () => {
+  const handleDisconnect = async () => {
     if (
+      typeof confirm === "function" &&
       !confirm(
-        "Remove all encrypted AI Connection credentials from your account? You can reconnect at any time."
+        "Remove your encrypted AI Connection API key from FlowFRU? You can reconnect at any time."
       )
     ) {
       return;
@@ -366,10 +429,14 @@ export function AiConnectionPanel({
     try {
       await clear();
       setApiKeyDraft("");
-      setSelectedProvider("openrouter");
+      lastDiscoveredKeyRef.current = "";
+      setDetectedProvider(null);
+      setDetectedProviderLabel(null);
+      setSelectedModel("");
+      setModelsState(null);
     } catch (err: unknown) {
       setErrorMessage(
-        err instanceof Error ? err.message : "Failed to clear AI Connections."
+        err instanceof Error ? err.message : "Failed to remove AI Connection."
       );
     } finally {
       setIsClearing(false);
@@ -377,7 +444,7 @@ export function AiConnectionPanel({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {errorMessage && (
         <div
           role="alert"
@@ -387,208 +454,51 @@ export function AiConnectionPanel({
         </div>
       )}
 
-      {/* Primary One-Click OpenRouter OAuth Card */}
-      <div className="rounded-2xl border border-sky-deep/25 bg-gradient-to-br from-sky-soft/50 via-white to-white p-5 shadow-xs">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="rounded-full bg-sky-deep px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-white">
-                Recommended
-              </span>
-              <h3 className="text-sm font-semibold text-ink">
-                One-Click OpenRouter AI Connection
-              </h3>
-            </div>
-            <p className="mt-1.5 text-xs leading-relaxed text-slate">
-              Sign in with OpenRouter in one click—no credit card required for free{" "}
-              <code className="font-mono text-[11px] text-ink">openrouter/free</code>{" "}
-              and <code className="font-mono text-[11px] text-ink">:free</code> models, or
-              access Claude, GPT, and Gemini with OpenRouter credits.
-            </p>
-          </div>
-          <a
-            href={openRouterStartHref}
-            className="inline-flex shrink-0 items-center justify-center gap-2 rounded-full bg-sky-deep px-5 py-2.5 text-xs font-semibold text-white shadow-sm transition-all hover:opacity-95"
-          >
-            <span>Connect with OpenRouter</span>
-            <span aria-hidden="true">→</span>
-          </a>
-        </div>
-      </div>
-
-      {/* Primary Provider Tabs: OpenRouter + Google AI Studio */}
-      <div>
-        <div className="mb-2 flex items-center justify-between">
-          <label className="block text-xs font-semibold uppercase tracking-wider text-slate">
-            AI Connection Provider
-          </label>
-          <button
-            type="button"
-            onClick={() => setShowAdvanced((prev) => !prev)}
-            aria-expanded={showAdvanced}
-            className="text-xs font-medium text-sky-deep hover:underline"
-          >
-            {showAdvanced
-              ? "Hide Advanced (Anthropic & OpenAI)"
-              : "Advanced: Direct Anthropic & OpenAI keys"}
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-          {(["openrouter", "gemini", "custom_openai"] as const).map((provider) => {
-            const meta = PROVIDER_META[provider];
-            const pStatus = status.providers[provider];
-            const isSelected = selectedProvider === provider;
-            const isProviderActive =
-              status.activeProvider === provider && pStatus.configured;
-
-            return (
-              <button
-                key={provider}
-                type="button"
-                onClick={() => handleProviderSelect(provider)}
-                className={`flex flex-col items-start rounded-2xl border p-3.5 text-left transition-all ${
-                  isSelected
-                    ? "border-sky-deep bg-sky-soft/40 shadow-sm"
-                    : "border-line bg-surface hover:border-slate/40"
-                }`}
-              >
-                <span className="text-sm font-semibold text-ink">{meta.label}</span>
-                <span className="text-[11px] text-slate">{meta.subtitle}</span>
-                {pStatus.configured ? (
-                  <span className="mt-1 inline-flex items-center text-[10px] font-medium text-emerald-700">
-                    {isProviderActive ? "● Active & Encrypted" : "● Encrypted key saved"}
-                  </span>
-                ) : (
-                  <span className="mt-1 text-[10px] text-slate/60">Not configured</span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Advanced Direct Keys (Anthropic & OpenAI) */}
-        {showAdvanced && (
-          <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
-            {(["anthropic", "openai"] as const).map((provider) => {
-              const meta = PROVIDER_META[provider];
-              const pStatus = status.providers[provider];
-              const isSelected = selectedProvider === provider;
-              const isProviderActive =
-                status.activeProvider === provider && pStatus.configured;
-
-              return (
-                <button
-                  key={provider}
-                  type="button"
-                  onClick={() => handleProviderSelect(provider)}
-                  className={`flex flex-col items-start rounded-2xl border p-3.5 text-left transition-all ${
-                    isSelected
-                      ? "border-sky-deep bg-sky-soft/40 shadow-sm"
-                      : "border-line bg-surface hover:border-slate/40"
-                  }`}
-                >
-                  <span className="text-sm font-semibold text-ink">{meta.label}</span>
-                  <span className="text-[11px] text-slate">{meta.subtitle}</span>
-                  {pStatus.configured ? (
-                    <span className="mt-1 inline-flex items-center text-[10px] font-medium text-emerald-700">
-                      {isProviderActive ? "● Active & Encrypted" : "● Encrypted key saved"}
-                    </span>
-                  ) : (
-                    <span className="mt-1 text-[10px] text-slate/60">Not configured</span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      {/* Selected Provider Configuration */}
+      {/* Single Unified Direct API Key Card */}
       <div className="space-y-5 rounded-2xl border border-line bg-surface-raised p-5">
-        {selectedProvider === "gemini" && (
-          <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs text-emerald-900">
-            <strong className="font-semibold">No credit card needed:</strong>{" "}
-            Sign into{" "}
-            <a
-              href={PROVIDER_META.gemini.docsUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="font-semibold underline"
-            >
-              Google AI Studio
-            </a>
-            , click <em>Create API key</em>, and paste it below to use Gemini free tier.
-          </div>
-        )}
-
-        {selectedProvider === "custom_openai" && (
-          <div className="space-y-3">
-            <div className="rounded-xl border border-sky-deep/20 bg-sky-soft/30 px-3.5 py-2.5 text-xs text-ink">
-              <strong className="font-semibold">OmniRoute / Gateway:</strong>{" "}
-              Connect a local gateway like{" "}
-              <code className="font-mono text-[11px]">http://localhost:20128/v1</code>{" "}
-              (OmniRoute), Ollama, or LM Studio in local dev, or any self-hosted{" "}
-              <code className="font-mono text-[11px]">https://</code> OpenAI-compatible
-              endpoint in production.
-            </div>
-            <div>
-              <label
-                htmlFor="ai-connection-base-url-input"
-                className="mb-1.5 block text-xs font-semibold text-ink"
-              >
-                Gateway Base URL
-              </label>
-              <input
-                id="ai-connection-base-url-input"
-                type="url"
-                value={baseUrlDraft}
-                onChange={(e) => setBaseUrlDraft(e.target.value)}
-                placeholder="http://localhost:20128/v1"
-                autoComplete="off"
-                className="w-full rounded-xl border border-line bg-white px-3.5 py-2.5 font-mono text-sm text-ink outline-none focus:border-sky-deep"
-              />
-            </div>
-          </div>
-        )}
-
-        {/* API Key Input */}
         <div>
-          <div className="mb-1.5 flex items-center justify-between">
-            <label htmlFor="ai-connection-key-input" className="text-xs font-semibold text-ink">
-              {providerMeta.keyLabel}
-            </label>
-            {providerMeta.docsUrl && providerMeta.docsLabel && (
-              <a
-                href={providerMeta.docsUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-[11px] text-sky-deep hover:underline"
+          <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <label
+                htmlFor="ai-connection-key-input"
+                className="text-xs font-semibold text-ink"
               >
-                {providerMeta.docsLabel}
-              </a>
+                API Key
+              </label>
+              {activeProviderLabel && (
+                <span
+                  data-testid="detected-provider-badge"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800"
+                >
+                  <span
+                    className="h-1.5 w-1.5 rounded-full bg-emerald-500"
+                    aria-hidden="true"
+                  />
+                  {apiKeyDraft.trim()
+                    ? `Detected: ${activeProviderLabel}`
+                    : `Connected: ${activeProviderLabel}`}
+                </span>
+              )}
+            </div>
+
+            {isDiscovering && (
+              <span className="text-[11px] font-medium text-sky-deep">
+                Detecting provider &amp; loading live models…
+              </span>
             )}
           </div>
 
-          {providerStatus.configured && providerStatus.maskedKey && (
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-800">
+          {effectiveStatus.configured && effectiveStatus.maskedKey && (
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-800">
               <span>
                 Saved encrypted key:{" "}
-                <code className="font-mono font-semibold">{providerStatus.maskedKey}</code>
+                <code className="font-mono font-semibold">
+                  {effectiveStatus.maskedKey}
+                </code>
               </span>
-              <div className="flex items-center gap-3">
-                <span className="text-[11px] text-emerald-700">
-                  Leave blank to keep saved key
-                </span>
-                <button
-                  type="button"
-                  disabled={isClearing || isSaving}
-                  onClick={() => void handleRemoveSelectedProvider()}
-                  className="text-[11px] font-semibold text-rose-700 hover:underline disabled:opacity-50"
-                >
-                  Remove
-                </button>
-              </div>
+              <span className="text-[11px] text-emerald-700">
+                Leave blank to keep saved key
+              </span>
             </div>
           )}
 
@@ -597,11 +507,15 @@ export function AiConnectionPanel({
               id="ai-connection-key-input"
               type={showKey ? "text" : "password"}
               value={apiKeyDraft}
-              onChange={(e) => setApiKeyDraft(e.target.value)}
+              onChange={(e) => {
+                setApiKeyDraft(e.target.value);
+                setSaveSuccess(false);
+                setTestStatus({ loading: false });
+              }}
               placeholder={
-                providerStatus.configured
-                  ? "Enter a new key to rotate…"
-                  : providerMeta.placeholder
+                effectiveStatus.configured
+                  ? "Paste a new API key to switch provider or rotate…"
+                  : "Paste Google Gemini (AIza...), Anthropic (sk-ant-...), or OpenAI (sk-proj-...) key"
               }
               autoComplete="off"
               className="w-full rounded-xl border border-line bg-white px-3.5 py-2.5 pr-14 font-mono text-sm text-ink outline-none focus:border-sky-deep"
@@ -615,93 +529,125 @@ export function AiConnectionPanel({
               {showKey ? "Hide" : "Show"}
             </button>
           </div>
+
+          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate">
+            <span>Auto-detects direct keys from:</span>
+            {PROVIDER_KEY_LINKS.map((item) => (
+              <a
+                key={item.href}
+                href={item.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-medium text-sky-deep hover:underline"
+              >
+                {item.label} ↗
+              </a>
+            ))}
+          </div>
         </div>
 
-        {/* Dynamic Model Selection + Free/Paid Tags */}
-        <div>
-          <div className="mb-1.5 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <label htmlFor="ai-connection-model-select" className="block text-xs font-semibold text-ink">
-                Model
-              </label>
-              {currentModelInfo?.isFree !== undefined && (
-                <span
-                  className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                    currentModelInfo.isFree
-                      ? "bg-emerald-50 text-emerald-700"
-                      : "bg-amber-50 text-amber-800"
-                  }`}
+        {/* Live-Discovered Model Selector */}
+        {activeProvider && currentModels.length > 0 && (
+          <div>
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <label
+                  htmlFor="ai-connection-model-select"
+                  className="block text-xs font-semibold text-ink"
                 >
-                  {currentModelInfo.isFree ? "Free" : "Paid"}
-                </span>
-              )}
-              {discoveryState && (
-                <span
-                  className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                    discoveryState.source === "live"
-                      ? "bg-emerald-50 text-emerald-700"
-                      : "bg-surface text-slate"
-                  }`}
-                >
-                  {discoveryState.source === "live"
-                    ? discoveryState.cached
-                      ? "Live (cached)"
-                      : "Live models"
-                    : "Fallback catalog"}
-                </span>
-              )}
-            </div>
-            {canDiscoverLive && (
+                  Model
+                </label>
+                {modelsState && (
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                      modelsState.source === "live"
+                        ? "bg-emerald-50 text-emerald-700"
+                        : "bg-surface text-slate"
+                    }`}
+                  >
+                    {modelsState.source === "live"
+                      ? modelsState.cached
+                        ? "Live (cached)"
+                        : "Live models"
+                      : "Curated catalog"}
+                  </span>
+                )}
+              </div>
+
               <button
                 type="button"
-                disabled={isRefreshingModels || isSaving}
-                onClick={() => void handleRefreshLiveModels()}
+                disabled={isDiscovering || isSaving}
+                onClick={() =>
+                  void runLiveDiscovery({
+                    apiKey: apiKeyDraft.trim() || undefined,
+                    refresh: true,
+                  })
+                }
                 className="inline-flex items-center gap-1 text-[11px] font-semibold text-sky-deep hover:underline disabled:opacity-50"
               >
-                {isRefreshingModels ? "Refreshing…" : "Refresh live models"}
+                {isDiscovering ? "Refreshing…" : "Refresh live models"}
+              </button>
+            </div>
+
+            <select
+              id="ai-connection-model-select"
+              value={currentModelId}
+              onChange={(e) => {
+                setSelectedModel(e.target.value);
+                setTestStatus({ loading: false });
+              }}
+              className="w-full rounded-xl border border-line bg-white px-3 py-2 text-sm text-ink outline-none focus:border-sky-deep"
+            >
+              {currentModels.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {formatModelOptionLabel(m)}
+                </option>
+              ))}
+            </select>
+
+            {currentModelInfo?.description && (
+              <p className="mt-1.5 text-xs text-slate">
+                {currentModelInfo.description}
+              </p>
+            )}
+          </div>
+        )}
+
+        {/* Test Connection & Status */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleTestConnection()}
+              disabled={testStatus.loading || isSaving || !canTestOrSave}
+              className="inline-flex items-center gap-2 rounded-full border border-sky-deep/30 bg-white px-4 py-1.5 text-xs font-medium text-sky-deep transition-colors hover:bg-sky-soft disabled:opacity-50"
+            >
+              {testStatus.loading && !isSaving ? (
+                <>
+                  <span className="h-3 w-3 animate-spin rounded-full border-2 border-sky-deep border-t-transparent" />
+                  Testing Connection…
+                </>
+              ) : (
+                "Test Connection"
+              )}
+            </button>
+
+            {apiKeyDraft.trim() && (
+              <button
+                type="button"
+                disabled={isDiscovering || isSaving}
+                onClick={() =>
+                  void runLiveDiscovery({
+                    apiKey: apiKeyDraft.trim(),
+                    refresh: true,
+                  })
+                }
+                className="inline-flex items-center gap-1.5 rounded-full border border-line bg-white px-3.5 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-surface disabled:opacity-50"
+              >
+                {isDiscovering ? "Loading Models…" : "Detect & Load Models"}
               </button>
             )}
           </div>
-          <select
-            id="ai-connection-model-select"
-            value={currentModelId}
-            onChange={(e) => {
-              setSelectedModels((prev) => ({
-                ...prev,
-                [selectedProvider]: e.target.value,
-              }));
-              setTestStatus({ loading: false });
-            }}
-            className="w-full rounded-xl border border-line bg-white px-3 py-2 text-sm text-ink outline-none focus:border-sky-deep"
-          >
-            {currentModels.map((m) => (
-              <option key={m.id} value={m.id}>
-                {formatModelOptionLabel(m)}
-              </option>
-            ))}
-          </select>
-          <p className="mt-1.5 text-xs text-slate">
-            {currentModelInfo?.description}
-          </p>
-        </div>
-
-        {/* Test Connection & Save Controls */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-          <button
-            type="button"
-            onClick={() => void handleTestConnection()}
-            disabled={testStatus.loading || isSaving || !canTestOrSave}
-            className="inline-flex items-center gap-2 rounded-full border border-sky-deep/30 bg-white px-4 py-1.5 text-xs font-medium text-sky-deep transition-colors hover:bg-sky-soft disabled:opacity-50"
-          >
-            {testStatus.loading && !isSaving ? (
-              <>
-                <span className="h-3 w-3 animate-spin rounded-full border-2 border-sky-deep border-t-transparent" />
-                Testing Connection…
-              </>
-            ) : (
-              "Test Connection"
-            )}
-          </button>
 
           {testStatus.message && (
             <div
@@ -720,17 +666,18 @@ export function AiConnectionPanel({
         </div>
       </div>
 
-      {/* Encrypted Cloud Security Callout */}
+      {/* Encrypted Server-Side Security Callout */}
       <div className="rounded-2xl border border-sky-deep/20 bg-sky-soft/30 p-4">
         <div className="flex items-start gap-2.5">
           <span className="text-sm font-bold text-sky-deep" aria-hidden="true">
             🔒
           </span>
           <div className="text-xs leading-relaxed text-slate">
-            <strong className="text-ink">Encrypted Server-Side Storage:</strong> Your{" "}
-            <strong className="text-ink">AI Connection</strong> credentials are stored
-            with AES-256-GCM envelope encryption in your account and never placed in
-            browser localStorage.
+            <strong className="text-ink">Encrypted Server-Side Storage:</strong>{" "}
+            Your <strong className="text-ink">AI Connection</strong> API key is
+            encrypted with AES-256-GCM envelope encryption on the server, never
+            stored in browser localStorage, and never returned in plaintext
+            after saving.
           </div>
         </div>
       </div>
@@ -739,11 +686,11 @@ export function AiConnectionPanel({
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
         <button
           type="button"
-          disabled={isClearing || isSaving || !status.configured}
-          onClick={() => void handleClearAll()}
+          disabled={isClearing || isSaving || !effectiveStatus.configured}
+          onClick={() => void handleDisconnect()}
           className="text-xs text-rose-600 transition-colors hover:text-rose-800 disabled:opacity-40"
         >
-          {isClearing ? "Clearing…" : "Clear All Connections"}
+          {isClearing ? "Removing…" : "Disconnect AI Connection"}
         </button>
 
         <div className="flex items-center gap-3">
@@ -769,7 +716,7 @@ export function AiConnectionPanel({
               {saveSuccess
                 ? "✓ Connected & Saved!"
                 : isSaving
-                  ? "Testing & Saving…"
+                  ? "Verifying & Saving…"
                   : "Verify & Save"}
             </span>
           </button>
@@ -811,7 +758,12 @@ export function LLMSettingsModal({ isOpen, onClose }: LLMSettingsModalProps) {
           <div>
             <div className="flex items-center gap-2">
               <span className="flex h-7 w-7 items-center justify-center rounded-full bg-sky-soft text-sky-deep">
-                <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <svg
+                  className="h-4 w-4"
+                  fill="none"
+                  viewBox="0 0 24 24"
+                  stroke="currentColor"
+                >
                   <path
                     strokeLinecap="round"
                     strokeLinejoin="round"
@@ -828,7 +780,8 @@ export function LLMSettingsModal({ isOpen, onClose }: LLMSettingsModalProps) {
               </h2>
             </div>
             <p className="mt-1 text-xs text-slate">
-              Connect via one-click OpenRouter OAuth (free &amp; paid models), a free Google AI Studio key, or direct provider keys.
+              Paste a direct Google Gemini, Anthropic, or OpenAI API
+              key—auto-detected, verified live, and encrypted server-side.
             </p>
           </div>
           <button
@@ -837,7 +790,12 @@ export function LLMSettingsModal({ isOpen, onClose }: LLMSettingsModalProps) {
             className="rounded-full p-2 text-slate transition-colors hover:bg-surface-raised hover:text-ink"
             aria-label="Close AI Connection modal"
           >
-            <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <svg
+              className="h-5 w-5"
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+            >
               <path
                 strokeLinecap="round"
                 strokeLinejoin="round"

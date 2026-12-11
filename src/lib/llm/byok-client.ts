@@ -4,8 +4,10 @@ import { useEffect, useCallback, useSyncExternalStore } from "react";
 import {
   SUPPORTED_MODELS,
   createEmptyByokStatus,
+  getProviderDisplayLabel,
   type ByokModelsResponse,
   type ByokStatusResponse,
+  type LLMModelInfo,
   type LLMProvider,
 } from "./types";
 
@@ -30,8 +32,19 @@ export interface TestByokConnectionResult {
   ok: boolean;
   message: string;
   provider?: LLMProvider;
+  providerLabel?: string;
   model?: string;
   latencyMs?: number;
+}
+
+export interface DetectByokModelsResult {
+  ok: boolean;
+  provider?: LLMProvider;
+  providerLabel?: string;
+  source?: "live" | "fallback";
+  cached?: boolean;
+  models: LLMModelInfo[];
+  error?: string;
 }
 
 const INITIAL_SNAPSHOT: ByokStatusCacheSnapshot = {
@@ -162,8 +175,8 @@ export async function refreshByokStatus(
 
 export async function saveByokConfig(
   input: {
-    provider: LLMProvider;
-    model: string;
+    provider?: LLMProvider;
+    model?: string;
     apiKey?: string;
     baseUrl?: string;
   },
@@ -201,7 +214,7 @@ export async function clearByokConfig(
  */
 export async function testByokConnection(
   input: {
-    provider: LLMProvider;
+    provider?: LLMProvider;
     model?: string;
     apiKey?: string;
     baseUrl?: string;
@@ -213,7 +226,7 @@ export async function testByokConnection(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        provider: input.provider,
+        ...(input.provider ? { provider: input.provider } : {}),
         ...(input.model ? { model: input.model } : {}),
         ...(input.apiKey?.trim() ? { apiKey: input.apiKey.trim() } : {}),
         ...(input.baseUrl?.trim() ? { baseUrl: input.baseUrl.trim() } : {}),
@@ -230,10 +243,22 @@ export async function testByokConnection(
       data = {};
     }
 
+    const resolvedProvider =
+      typeof data.provider === "string"
+        ? (data.provider as LLMProvider)
+        : input.provider;
+    const resolvedProviderLabel =
+      typeof data.providerLabel === "string"
+        ? data.providerLabel
+        : resolvedProvider
+          ? getProviderDisplayLabel(resolvedProvider)
+          : undefined;
+
     if (!res.ok || data.ok === false) {
       return {
         ok: false,
-        provider: input.provider,
+        provider: resolvedProvider,
+        providerLabel: resolvedProviderLabel,
         model: typeof data.model === "string" ? data.model : input.model,
         message:
           typeof data.error === "string" && data.error.trim()
@@ -244,13 +269,14 @@ export async function testByokConnection(
 
     return {
       ok: true,
-      provider: input.provider,
+      provider: resolvedProvider,
+      providerLabel: resolvedProviderLabel,
       model: typeof data.model === "string" ? data.model : input.model,
       latencyMs: typeof data.latencyMs === "number" ? data.latencyMs : undefined,
       message:
         typeof data.message === "string" && data.message.trim()
           ? data.message
-          : `Connected successfully to ${input.model ?? input.provider}.`,
+          : `Connected successfully to ${input.model ?? resolvedProviderLabel ?? "AI provider"}.`,
     };
   } catch (err: unknown) {
     return {
@@ -260,7 +286,108 @@ export async function testByokConnection(
       message:
         err instanceof Error
           ? err.message
-          : "Failed to verify LLM provider connection.",
+          : "Failed to verify AI Connection.",
+    };
+  }
+}
+
+/**
+ * Server-side auto-detection & live model discovery for the unified API key box.
+ * Sends the candidate key to `POST /api/byok/models` (or queries the saved
+ * encrypted connection via `GET /api/byok/models`) and surfaces actionable
+ * 400/422 errors without throwing unhandled rejections.
+ */
+export async function detectAndFetchByokModels(
+  input: {
+    apiKey?: string;
+    provider?: LLMProvider;
+    refresh?: boolean;
+  } = {},
+  fetchImpl: typeof fetch = fetch
+): Promise<DetectByokModelsResult> {
+  const candidateKey = input.apiKey?.trim();
+  try {
+    const res = candidateKey
+      ? await fetchImpl("/api/byok/models", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          cache: "no-store",
+          body: JSON.stringify({
+            ...(input.provider ? { provider: input.provider } : {}),
+            apiKey: candidateKey,
+            refresh: Boolean(input.refresh),
+          }),
+        })
+      : await (() => {
+          const params = new URLSearchParams();
+          if (input.provider) params.set("provider", input.provider);
+          if (input.refresh) params.set("refresh", "1");
+          const qs = params.toString();
+          return fetchImpl(qs ? `/api/byok/models?${qs}` : "/api/byok/models", {
+            method: "GET",
+            cache: "no-store",
+          });
+        })();
+
+    let data: Record<string, unknown> = {};
+    try {
+      const parsed = await res.json();
+      if (parsed && typeof parsed === "object") {
+        data = parsed as Record<string, unknown>;
+      }
+    } catch {
+      data = {};
+    }
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        provider:
+          typeof data.provider === "string"
+            ? (data.provider as LLMProvider)
+            : input.provider,
+        providerLabel:
+          typeof data.providerLabel === "string" ? data.providerLabel : undefined,
+        models: [],
+        error:
+          typeof data.error === "string" && data.error.trim()
+            ? data.error
+            : `Failed to verify key and load models (status ${res.status}).`,
+      };
+    }
+
+    const provider =
+      typeof data.provider === "string"
+        ? (data.provider as LLMProvider)
+        : input.provider;
+    const models = Array.isArray(data.models)
+      ? (data.models as LLMModelInfo[])
+      : provider
+        ? SUPPORTED_MODELS[provider].map((m) => ({ ...m }))
+        : [];
+
+    return {
+      ok: true,
+      provider,
+      providerLabel:
+        typeof data.providerLabel === "string"
+          ? data.providerLabel
+          : provider
+            ? getProviderDisplayLabel(provider)
+            : undefined,
+      source: data.source === "live" ? "live" : "fallback",
+      cached: Boolean(data.cached),
+      models,
+    };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      provider: input.provider,
+      models: [],
+      error:
+        err instanceof Error
+          ? err.message
+          : "Could not reach model discovery endpoint.",
     };
   }
 }
@@ -374,8 +501,8 @@ export function useByokStatus(options: UseByokStatusOptions = {}) {
 
   const save = useCallback(
     async (input: {
-      provider: LLMProvider;
-      model: string;
+      provider?: LLMProvider;
+      model?: string;
       apiKey?: string;
       baseUrl?: string;
     }) => {
@@ -390,7 +517,7 @@ export function useByokStatus(options: UseByokStatusOptions = {}) {
 
   const testConnection = useCallback(
     async (input: {
-      provider: LLMProvider;
+      provider?: LLMProvider;
       model?: string;
       apiKey?: string;
       baseUrl?: string;

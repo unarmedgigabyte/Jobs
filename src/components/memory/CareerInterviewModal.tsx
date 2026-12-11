@@ -1282,7 +1282,7 @@ export function CareerInterviewModal({
                         Connect AI to start a Career Interview
                       </p>
                       <p className="mt-0.5 text-xs text-slate">
-                        Connect OpenRouter (free models available) or an AI provider key once to power your interactive Career Interview.
+                        Paste a direct Google Gemini, Anthropic, or OpenAI API key once to power your interactive Career Interview.
                       </p>
                     </div>
                     <button

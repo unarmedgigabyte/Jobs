@@ -20,7 +20,7 @@ import {
   fetchResumeProfiles,
   type ResumeProfilesPayload,
 } from "@/lib/resume-profiles-client";
-import { computeMultidimensionalMatchScore } from "@/lib/scoring";
+import { evaluateUnifiedJobMatch } from "@/lib/scoring";
 import { getSectorById } from "@/lib/sectors";
 import type { CandidateDashboardContext } from "@/lib/dashboard-jobs";
 import { buildJobTailorPath, buildGuestAuthHref } from "@/lib/redirect-next";
@@ -135,13 +135,15 @@ export function JobBoardDetail({
       ? propActiveProfile
       : profiles.find((p) => p.isActive) ?? profiles[0] ?? null;
 
-  const matchBreakdown: MultidimensionalScoreBreakdown | null =
+  const unifiedMatch =
     !isGuest && selectedProfile
-      ? computeMultidimensionalMatchScore(selectedProfile, job, {
+      ? evaluateUnifiedJobMatch(selectedProfile, job, {
           candidateCitizenship: candidate?.primaryCitizenship,
           secondaryCitizenship: candidate?.secondaryCitizenship,
         })
       : null;
+  const matchBreakdown: MultidimensionalScoreBreakdown | null =
+    unifiedMatch?.breakdown ?? null;
 
   const tailoringPotential = useMemo(() => {
     if (isGuest || !selectedProfile || !matchBreakdown) {
@@ -181,12 +183,12 @@ export function JobBoardDetail({
     [tailoringPotential]
   );
 
-  const displayScore = matchBreakdown ? matchBreakdown.overall : job.matchScore;
-  const matchedSkills = matchBreakdown
-    ? matchBreakdown.technicalSkills.matched
+  const displayScore = unifiedMatch ? unifiedMatch.matchScore : job.matchScore;
+  const matchedSkills = unifiedMatch
+    ? unifiedMatch.checklist.presentKeywords
     : job.keySkillsMatched;
-  const missingSkills = matchBreakdown
-    ? matchBreakdown.technicalSkills.missing
+  const missingSkills = unifiedMatch
+    ? unifiedMatch.checklist.missingKeywords
     : job.requiredSkills ?? job.keySkillsMissing;
 
   const isClosed = job.status === "closed";

@@ -5,11 +5,9 @@ import type {
 } from "@/lib/types";
 import { createSkillMatcher, type SkillTextMatcher } from "@/lib/skill-match";
 import {
-  DOMAIN_STANDARDS,
-  TECHNICAL_SKILLS_CATALOG,
+  extractJobKeywords,
   matcherHasSkillOrAlias,
 } from "@/lib/scoring";
-import { extractStructuredJobSections } from "@/lib/job-description";
 import {
   createCloudResumeProfile,
   updateCloudResumeProfile,
@@ -61,11 +59,6 @@ export interface TailoringEngineParams {
   onePageTarget?: boolean;
 }
 
-const KEYWORD_CATALOG: readonly string[] = [
-  ...TECHNICAL_SKILLS_CATALOG,
-  ...DOMAIN_STANDARDS,
-];
-
 function addUniqueKeyword(target: string[], seenLower: Set<string>, raw: string): void {
   const cleaned = raw.trim();
   if (!cleaned) return;
@@ -75,129 +68,15 @@ function addUniqueKeyword(target: string[], seenLower: Set<string>, raw: string)
   target.push(cleaned);
 }
 
-const DYNAMIC_TECH_STOPWORDS = new Set([
-  "and", "or", "the", "with", "in", "on", "for", "of", "to", "a", "an", "as",
-  "such", "including", "using", "via", "from", "years", "year", "experience",
-  "knowledge", "skills", "skill", "strong", "solid", "proven", "ability",
-  "team", "teams", "data", "software", "engineering", "analytics", "business",
-  "degree", "bachelor", "master", "english", "spanish", "fluency", "fluent",
-  "required", "preferred", "plus", "bonus", "tools", "technologies", "systems",
-  "y", "o", "en", "con", "de", "del", "la", "el", "los", "las", "para", "por",
-  "como", "anos", "años", "experiencia", "conocimientos", "habilidades",
-  "dominio", "herramientas", "tecnologias", "sistemas", "equipo", "ingles",
-  "espanol", "nivel", "avanzado", "intermedio", "licenciatura", "ingenieria",
-  "us", "mx", "cdmx", "usd", "mxn", "hr", "ceo", "cto", "vp", "pm", "am",
-  "pdf", "url", "faq", "eeo", "id", "cv", "phd", "bs", "ba", "ms", "ma", "mba",
-]);
-
-const REQUIREMENT_CUE_LIST_RE =
-  /(?:experience\s+(?:with|in|using)|knowledge\s+of|proficiency\s+in|proficient\s+in|familiarity\s+with|tools?\s+(?:such\s+as|like)|skills?\s+(?:in|with)|experiencia\s+(?:con|en)|dominio\s+de|conocimientos?\s+(?:en|de)|herramientas?\s+(?:como|tales\s+como))\s+([^.;\n]+)/gi;
-
-const CAMEL_OR_DOTTED_TECH_RE =
-  /\b(?:[A-Z][a-z]+[A-Z][A-Za-z0-9]*|[A-Za-z][A-Za-z0-9]*(?:\.[jJ][sS]|\.[pP][yY]|\+\+|#)|[A-Z]{2,8}\d?)\b/g;
-
-function cleanDynamicCandidate(raw: string): string | null {
-  const trimmed = raw
-    .replace(/^[\s•\-*]+/, "")
-    .replace(/[\s.,;:!?()[\]"']+$/g, "")
-    .replace(/^[\s.,;:!?()[\]"']+/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (!trimmed || trimmed.length < 2 || trimmed.length > 36) return null;
-  if (/^\d+$/.test(trimmed)) return null;
-  const words = trimmed.split(/\s+/);
-  if (words.length > 3) return null;
-  if (words.every((w) => DYNAMIC_TECH_STOPWORDS.has(w.toLowerCase()))) return null;
-  if (DYNAMIC_TECH_STOPWORDS.has(trimmed.toLowerCase())) return null;
-  return trimmed;
-}
-
-function extractDynamicRequirementKeywords(job: Partial<JobPosting>): string[] {
-  const sourceText = job.descriptionHtml || job.description || "";
-  if (!sourceText.trim()) return [];
-  const summary = extractStructuredJobSections(sourceText);
-  const targetBullets = summary.sections
-    .filter((s) => s.key === "requirements" || s.key === "niceToHave")
-    .flatMap((s) => s.bullets);
-
-  if (targetBullets.length === 0) return [];
-
-  const extracted: string[] = [];
-  const seen = new Set<string>();
-  const pushCandidate = (raw: string) => {
-    const clean = cleanDynamicCandidate(raw);
-    if (!clean) return;
-    const key = clean.toLowerCase();
-    if (seen.has(key)) return;
-    seen.add(key);
-    extracted.push(clean);
-  };
-
-  for (const bullet of targetBullets) {
-    REQUIREMENT_CUE_LIST_RE.lastIndex = 0;
-    let cueMatch: RegExpExecArray | null;
-    while ((cueMatch = REQUIREMENT_CUE_LIST_RE.exec(bullet)) !== null) {
-      const segment = cueMatch[1];
-      const parts = segment.split(/,|\/|\band\b|\bor\b|\by\b|\bo\b/i);
-      for (const part of parts) {
-        const cleaned = cleanDynamicCandidate(part);
-        // Only keep single-token or capitalized/tech-looking phrases from cue lists
-        if (cleaned && (/^[A-Z]/.test(cleaned) || /[+#.]/.test(cleaned))) {
-          pushCandidate(cleaned);
-        }
-      }
-    }
-
-    CAMEL_OR_DOTTED_TECH_RE.lastIndex = 0;
-    let tokenMatch: RegExpExecArray | null;
-    while ((tokenMatch = CAMEL_OR_DOTTED_TECH_RE.exec(bullet)) !== null) {
-      pushCandidate(tokenMatch[0]);
-    }
-  }
-
-  return extracted;
-}
-
 /**
  * Extracts canonical technical skills and domain keywords from a Job Posting
- * using token-boundary-safe matching (`hasSkillToken`), bilingual EN/ES aliases,
- * and dynamic requirement-section tech/tool phrase extraction.
+ * via FlowFRU's single unified extractor (`extractJobKeywords` in `scoring.ts`).
  */
-export function extractKeywordsFromJob(job: Partial<JobPosting>): string[] {
-  const result: string[] = [];
-  const seenLower = new Set<string>();
-
-  if (Array.isArray(job.requiredSkills)) {
-    for (const s of job.requiredSkills) {
-      if (typeof s === "string") addUniqueKeyword(result, seenLower, s);
-    }
-  }
-  if (Array.isArray(job.keySkillsMatched)) {
-    for (const s of job.keySkillsMatched) {
-      if (typeof s === "string") addUniqueKeyword(result, seenLower, s);
-    }
-  }
-  if (Array.isArray(job.keySkillsMissing)) {
-    for (const s of job.keySkillsMissing) {
-      if (typeof s === "string") addUniqueKeyword(result, seenLower, s);
-    }
-  }
-
-  const jobText = `${job.title || ""}\n${job.description || ""}`;
-  if (jobText.trim()) {
-    const jobMatcher = createSkillMatcher(jobText);
-    for (const skill of KEYWORD_CATALOG) {
-      if (matcherHasSkillOrAlias(jobMatcher, skill)) {
-        addUniqueKeyword(result, seenLower, skill);
-      }
-    }
-  }
-
-  for (const dynamicKw of extractDynamicRequirementKeywords(job)) {
-    addUniqueKeyword(result, seenLower, dynamicKw);
-  }
-
-  return result;
+export function extractKeywordsFromJob(
+  job: Partial<JobPosting>,
+  options?: { extraKeywords?: readonly string[] }
+): string[] {
+  return extractJobKeywords(job, options);
 }
 
 function resumeHasKeyword(
@@ -222,10 +101,13 @@ function resumeHasKeyword(
  * and missing skills to populate the interactive Keyword Checklist.
  */
 export function buildKeywordChecklist(
-  profile: Pick<ResumeProfile, "content" | "parsedSkills">,
-  job: Partial<JobPosting>
+  profile: Pick<ResumeProfile, "content" | "parsedSkills"> & {
+    structuredContent?: ResumeProfile["structuredContent"];
+  },
+  job: Partial<JobPosting>,
+  options?: { extraKeywords?: readonly string[] }
 ): KeywordChecklistSummary {
-  const allKeywords = extractKeywordsFromJob(job);
+  const allKeywords = extractKeywordsFromJob(job, options);
   if (allKeywords.length === 0) {
     return {
       allKeywords: [],
@@ -236,9 +118,15 @@ export function buildKeywordChecklist(
   }
 
   const content = profile.content || "";
-  const parsedSkills = Array.isArray(profile.parsedSkills)
-    ? profile.parsedSkills
+  const structuredSkills = Array.isArray(profile.structuredContent?.skills)
+    ? profile.structuredContent.skills
     : [];
+  const parsedSkills = Array.from(
+    new Set([
+      ...(Array.isArray(profile.parsedSkills) ? profile.parsedSkills : []),
+      ...structuredSkills,
+    ])
+  );
   const parsedSkillsSet = new Set(parsedSkills.map((s) => s.trim().toLowerCase()));
   const parsedSkillsMatcher = createSkillMatcher(parsedSkills.join("\n"));
   const resumeMatcher = createSkillMatcher(content);

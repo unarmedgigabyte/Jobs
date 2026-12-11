@@ -48,11 +48,7 @@ function withMasterKey<T>(
   });
 }
 
-test("Slice 1.1: 2026 BYOK model allowlists expose exact current OpenRouter, Anthropic, OpenAI, and Gemini models", () => {
-  // OpenRouter catalog
-  assert.equal(getDefaultModelForProvider("openrouter"), "openrouter/free");
-  assert.equal(isAllowedModel("openrouter", "openrouter/free"), true);
-
+test("Slice 1.1: 2026 BYOK model allowlists expose exact current Anthropic, OpenAI, and Gemini models", () => {
   // Anthropic catalog
   assert.deepEqual(ALLOWED_LLM_MODELS.anthropic, [
     "claude-sonnet-4-5-20250929",
@@ -89,7 +85,7 @@ test("Slice 1.1: 2026 BYOK model allowlists expose exact current OpenRouter, Ant
   assert.equal(isAllowedModel("gemini", "gemini-2.0-flash"), true);
 
   // Every provider has a recommended entry in SUPPORTED_MODELS
-  for (const provider of ["openrouter", "anthropic", "openai", "gemini"] as const) {
+  for (const provider of ["anthropic", "openai", "gemini"] as const) {
     assert.ok(SUPPORTED_MODELS[provider].some((m) => m.recommended));
   }
 });

@@ -9,10 +9,14 @@ import { createClient } from "@/lib/supabase/server";
 import {
   ALLOWED_LLM_MODELS,
   ALLOWED_LLM_PROVIDERS,
+  DIRECT_PROVIDER_LABELS,
   createEmptyByokStatus,
+  detectDirectProviderFromApiKey,
   getDefaultModelForProvider,
+  getProviderDisplayLabel,
   isAllowedModel,
   isAllowedProvider,
+  isDirectProvider,
   maskApiKey,
   resolveCurrentModelId,
   type ByokStatusResponse,
@@ -201,6 +205,7 @@ export function sanitizeByokStatus(
   if (isProviderEntryConfigured(stored.activeProvider, activeEntry)) {
     status.configured = true;
     status.activeProvider = stored.activeProvider;
+    status.activeProviderLabel = getProviderDisplayLabel(stored.activeProvider);
     status.activeModel = status.providers[stored.activeProvider].model;
     status.maskedKey = status.providers[stored.activeProvider].maskedKey;
   }
@@ -328,7 +333,7 @@ export async function resolveAuthorizedByokProvider(
   if (!stored) {
     throw new ByokNotConfiguredError(
       params.missingAccountMessage ??
-        "No BYOK Key configured on your account. Click Connect to your LLM inside Customize Resume to save an encrypted Anthropic, OpenAI, or Google Gemini API key."
+        "No AI Connection configured on your account. Paste a Google Gemini, Anthropic, or OpenAI API key in AI Connection settings."
     );
   }
 
@@ -383,7 +388,7 @@ export async function getByokStatus(
 }
 
 export interface SaveByokInput {
-  provider: unknown;
+  provider?: unknown;
   model?: unknown;
   apiKey?: unknown;
   baseUrl?: unknown;
@@ -396,13 +401,63 @@ export async function saveByokCredentials(
   const supabase = await resolveByokSupabase(deps);
   const user = await requireByokUser(supabase);
 
-  if (!isAllowedProvider(input.provider)) {
+  const providedApiKey =
+    typeof input.apiKey === "string" ? input.apiKey.trim() : "";
+
+  // Load any existing credentials so users can switch models/providers or keep keys per provider
+  let existing: StoredByokCredentials | null = null;
+  try {
+    existing = await loadDecryptedByokCredentialsForUser(supabase, user.id);
+  } catch (err) {
+    if (err instanceof EncryptionConfigError) {
+      throw err;
+    }
+    existing = null;
+  }
+
+  const rawProviderProvided =
+    input.provider !== undefined &&
+    input.provider !== null &&
+    !(typeof input.provider === "string" && !input.provider.trim());
+
+  let provider: LLMProvider;
+  if (rawProviderProvided) {
+    if (input.provider === "openrouter") {
+      throw new ByokValidationError(
+        "OpenRouter is no longer supported. Paste a direct API key from Google Gemini (AIza...), Anthropic (sk-ant-...), or OpenAI (sk-proj-... / sk-...)."
+      );
+    }
+    if (!isAllowedProvider(input.provider)) {
+      throw new ByokValidationError(
+        `Invalid LLM provider. Supported providers: ${ALLOWED_LLM_PROVIDERS.join(", ")}.`
+      );
+    }
+    provider = input.provider;
+    if (isDirectProvider(provider) && providedApiKey) {
+      const detected = detectDirectProviderFromApiKey(providedApiKey);
+      if (!detected.ok) {
+        throw new ByokValidationError(detected.error);
+      }
+      if (detected.provider !== provider) {
+        throw new ByokValidationError(
+          `This API key belongs to ${detected.providerLabel}, not ${DIRECT_PROVIDER_LABELS[provider]}. Paste a matching key or let FlowFRU auto-detect the provider.`
+        );
+      }
+    }
+  } else if (providedApiKey) {
+    const detected = detectDirectProviderFromApiKey(providedApiKey);
+    if (!detected.ok) {
+      throw new ByokValidationError(detected.error);
+    }
+    provider = detected.provider;
+  } else if (existing?.activeProvider) {
+    provider = existing.activeProvider;
+  } else {
     throw new ByokValidationError(
-      `Invalid LLM provider. Supported providers: ${ALLOWED_LLM_PROVIDERS.join(", ")}.`
+      "Paste an API key from Google Gemini (AIza...), Anthropic (sk-ant-...), or OpenAI (sk-proj-... / sk-...)."
     );
   }
 
-  const provider: LLMProvider = input.provider;
   const requestedModel =
     input.model === undefined || input.model === null || input.model === ""
       ? getDefaultModelForProvider(provider)
@@ -414,20 +469,6 @@ export async function saveByokCredentials(
     throw new ByokValidationError(
       `Model is not allowlisted for ${provider}. Allowed models: ${ALLOWED_LLM_MODELS[provider].join(", ")}.`
     );
-  }
-
-  const providedApiKey =
-    typeof input.apiKey === "string" ? input.apiKey.trim() : "";
-
-  // Load any existing credentials so users can switch models/providers or store keys per provider
-  let existing: StoredByokCredentials | null = null;
-  try {
-    existing = await loadDecryptedByokCredentialsForUser(supabase, user.id);
-  } catch (err) {
-    if (err instanceof EncryptionConfigError) {
-      throw err;
-    }
-    existing = null;
   }
 
   const effectiveApiKey =
