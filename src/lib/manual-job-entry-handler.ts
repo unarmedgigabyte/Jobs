@@ -10,6 +10,11 @@ import {
 } from "@/lib/job-url-extractor";
 import { mapJobPostingRow, revalidatePublicJobsFeed } from "@/lib/public-jobs";
 import { createClient } from "@/lib/supabase/server";
+import {
+  isMissingOptionalColumnError,
+  OPTIONAL_JOB_POSTING_EMAIL_COLUMNS,
+  stripOptionalColumns,
+} from "@/lib/supabase/schema-cache-fallback";
 import { runWithMissingUserRowFallback } from "@/lib/supabase/user-row-fallback";
 
 const MAX_REQUEST_BYTES = 1024 * 1024;
@@ -20,25 +25,36 @@ const MAX_URL_LENGTH = 2048;
 const MAX_DESCRIPTION_LENGTH = 100_000;
 
 type JobPostingRow = TableRow<"job_postings">;
-type DbResult<T> = PromiseLike<{ data: T; error: { message: string } | null }>;
+type DbErrorLike = {
+  code?: string | null;
+  message: string;
+  details?: string | null;
+  hint?: string | null;
+};
+type DbResult<T> = PromiseLike<{ data: T; error: DbErrorLike | null }>;
 
 /**
- * Structural Supabase client contract for Manual Job Entry. It must be the
- * user-scoped (RLS-enforced) client, never the service-role client.
+ * Structural Supabase client contract for External Job persistence. It must be
+ * the user-scoped (RLS-enforced) client, never the service-role client.
  */
 export interface ManualEntrySupabaseClient extends SessionAuthSupabaseClient {
   from(table: "users"): {
     upsert(
       values: TableInsert<"users">,
       options?: { onConflict?: string }
-    ): PromiseLike<{ error: { message: string } | null }>;
+    ): PromiseLike<{ error: DbErrorLike | null }>;
   };
   from(table: "job_postings"): {
     select(columns?: string): {
       eq(
         column: "source_url",
         value: string
-      ): { maybeSingle(): DbResult<JobPostingRow | null> };
+      ): {
+        eq(
+          column: "submitted_by_user_id",
+          value: string
+        ): { maybeSingle(): DbResult<JobPostingRow | null> };
+      };
     };
     insert(
       values: TableInsert<"job_postings">
@@ -73,6 +89,51 @@ function isHttpUrl(value: string): boolean {
   } catch {
     return false;
   }
+}
+
+function mapPersistenceWriteError(error: DbErrorLike | null): {
+  httpStatus: number;
+  status: string;
+  error: string;
+} {
+  const code = error?.code ?? "";
+  if (code === "23505") {
+    return {
+      httpStatus: 409,
+      status: "duplicate_conflict",
+      error: "This External Job URL is already saved in your External Jobs list.",
+    };
+  }
+  if (code === "42501") {
+    return {
+      httpStatus: 403,
+      status: "permission_denied",
+      error:
+        "You do not have permission to save this External Job. Please sign in again and retry.",
+    };
+  }
+  if (code === "23514" || code === "23502" || code === "22P02") {
+    return {
+      httpStatus: 400,
+      status: "validation_failed",
+      error:
+        "Some extracted Job Posting details were invalid and could not be saved. Try capturing this role with the FlowFRU Browser Extension.",
+    };
+  }
+  if (code === "42703" || code === "PGRST204") {
+    return {
+      httpStatus: 500,
+      status: "schema_error",
+      error:
+        "The External Job database schema is temporarily out of sync. Please try again shortly.",
+    };
+  }
+  return {
+    httpStatus: 500,
+    status: "persistence_failed",
+    error:
+      "We could not save this External Job to your workspace right now. Please try again in a moment.",
+  };
 }
 
 /**
@@ -114,7 +175,14 @@ export async function handlePostManualJobEntry(
   if (sector === null) return json({ success: false, error: "Sector is invalid" }, 400);
   if (postedAtRaw === null) return json({ success: false, error: "Posted date is invalid" }, 400);
   if (!url || !isHttpUrl(url)) {
-    return json({ success: false, error: "A valid http(s) job URL is required" }, 400);
+    return json(
+      {
+        success: false,
+        status: "invalid_url",
+        error: "Please enter a valid http(s) Job Posting URL.",
+      },
+      400
+    );
   }
 
   let postedAt = postedAtRaw ? parsePostedDateToIso(postedAtRaw) : null;
@@ -136,8 +204,8 @@ export async function handlePostManualJobEntry(
             status: "blocked",
             blocked: true,
             url: extracted.url,
-            error: blockedGuidance,
-            message: blockedGuidance,
+            error: extracted.reason || blockedGuidance,
+            message: extracted.reason || blockedGuidance,
           },
         },
         ssrf_blocked: {
@@ -197,18 +265,40 @@ export async function handlePostManualJobEntry(
   }
 
   const sourceUrl = canonicalizeSourceUrl(url);
-  if (!sourceUrl) return json({ success: false, error: "A valid http(s) job URL is required" }, 400);
+  if (!sourceUrl) {
+    return json(
+      {
+        success: false,
+        status: "invalid_url",
+        error: "Please enter a valid http(s) Job Posting URL.",
+      },
+      400
+    );
+  }
 
   const { data: existing, error: lookupError } = await client
     .from("job_postings")
     .select("*")
     .eq("source_url", sourceUrl)
+    .eq("submitted_by_user_id", user.id)
     .maybeSingle();
-  if (lookupError) return json({ success: false, error: "Could not save job posting" }, 500);
-
-  if (existing && existing.submitted_by_user_id !== user.id) {
-    // Shared catalog row owned by the system or another user: never overwrite.
-    return json({ success: true, duplicate: true, job: mapJobPostingRow(existing) }, 200);
+  if (lookupError) {
+    console.error("[external-job] Failed to check existing External Job:", {
+      code: lookupError.code,
+      message: lookupError.message,
+      details: lookupError.details,
+      userId: user.id,
+      sourceUrl,
+    });
+    return json(
+      {
+        success: false,
+        status: "persistence_failed",
+        error:
+          "We could not check your saved External Jobs right now. Please try again in a moment.",
+      },
+      500
+    );
   }
 
   const privateJobId =
@@ -244,28 +334,104 @@ export async function handlePostManualJobEntry(
     submitted_by_user_id: user.id,
   };
 
-  const {
-    result: { data: saved, error },
-    userUpsertError,
-  } = await runWithMissingUserRowFallback(client, user, () =>
+  let omitOptionalEmailColumns = false;
+  const executeJobPostingWrite = (writePayload: TableInsert<"job_postings">) =>
     existing
       ? client
           .from("job_postings")
-          .update(payload)
+          .update(writePayload)
           .eq("id", existing.id)
           .select("*")
           .single()
       : client
           .from("job_postings")
-          .insert(payload)
+          .insert(writePayload)
           .select("*")
-          .single()
-  );
+          .single();
+
+  const persistWithSchemaDriftFallback = async () => {
+    const candidatePayload = omitOptionalEmailColumns
+      ? (stripOptionalColumns(
+          payload as Record<string, unknown>,
+          OPTIONAL_JOB_POSTING_EMAIL_COLUMNS
+        ).stripped as TableInsert<"job_postings">)
+      : payload;
+
+    const first = await executeJobPostingWrite(candidatePayload);
+    if (
+      first.error &&
+      !omitOptionalEmailColumns &&
+      isMissingOptionalColumnError(first.error, OPTIONAL_JOB_POSTING_EMAIL_COLUMNS)
+    ) {
+      omitOptionalEmailColumns = true;
+      console.warn(
+        "[external-job] Target job_postings schema is missing optional columns (apply_method, recruiter_email); retrying write without them.",
+        { code: first.error.code, message: first.error.message }
+      );
+      const { stripped } = stripOptionalColumns(
+        payload as Record<string, unknown>,
+        OPTIONAL_JOB_POSTING_EMAIL_COLUMNS
+      );
+      return executeJobPostingWrite(stripped as TableInsert<"job_postings">);
+    }
+    return first;
+  };
+
+  const {
+    result: { data: saved, error },
+    userUpsertError,
+  } = await runWithMissingUserRowFallback(client, user, persistWithSchemaDriftFallback);
+
   if (userUpsertError) {
-    return json({ success: false, error: "Could not save job posting" }, 500);
+    console.error("[external-job] Failed to bootstrap public.users row:", {
+      code: userUpsertError.code,
+      message: userUpsertError.message,
+      userId: user.id,
+    });
+    return json(
+      {
+        success: false,
+        status: "account_sync_failed",
+        error:
+          "Your account profile could not be initialized before saving this External Job. Please refresh and try again.",
+      },
+      500
+    );
   }
+
   if (error || !saved) {
-    return json({ success: false, error: "Could not save job posting" }, 409);
+    if (error?.code === "23505") {
+      const { data: raced } = await client
+        .from("job_postings")
+        .select("*")
+        .eq("source_url", sourceUrl)
+        .eq("submitted_by_user_id", user.id)
+        .maybeSingle();
+      if (raced) {
+        revalidatePublicJobsFeed();
+        return json({ success: true, duplicate: true, job: mapJobPostingRow(raced) }, 200);
+      }
+    }
+
+    console.error("[external-job] Failed to persist job_postings row:", {
+      code: error?.code,
+      message: error?.message,
+      details: error?.details,
+      hint: error?.hint,
+      userId: user.id,
+      sourceUrl,
+      isUpdate: Boolean(existing),
+    });
+    const mapped = mapPersistenceWriteError(error);
+    return json(
+      {
+        success: false,
+        status: mapped.status,
+        error: mapped.error,
+        message: mapped.error,
+      },
+      mapped.httpStatus
+    );
   }
 
   revalidatePublicJobsFeed();
