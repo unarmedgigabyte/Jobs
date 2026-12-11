@@ -436,11 +436,11 @@ export function buildVerifiedMemoryCorpus(
         mem.answer,
         ...mem.skills,
         ...mem.verifiedMetrics.map(
-          (m) => `${m.value} ${m.label} ${m.timeframe ?? ""}`
+          (m) => `Metric: ${m.value} ${m.label} ${m.timeframe ?? ""}`
         ),
       ]
         .filter(Boolean)
-        .join(" ")
+        .join(" | ")
     );
   }
   return parts.join("\n");

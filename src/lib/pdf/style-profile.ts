@@ -1,6 +1,47 @@
 export type PdfFontFamilyClass = "sans" | "serif" | "mono";
 export type PdfLayoutMode = "single-column" | "two-column";
 export type PdfHeadingStyle = "uppercase-rule" | "accent-bar" | "clean-bold" | "centered";
+export type PdfPageSize = "letter" | "a4";
+
+export interface PdfPageDimensions {
+  pageSize: PdfPageSize;
+  label: string;
+  shortLabel: string;
+  widthPt: number;
+  heightPt: number;
+  widthCss: string;
+  heightCss: string;
+  aspectRatio: string;
+  aspectRatioNumeric: number;
+  maxWidthPx: number;
+}
+
+export const PDF_PAGE_DIMENSIONS: Record<PdfPageSize, PdfPageDimensions> = {
+  letter: {
+    pageSize: "letter",
+    label: "US Letter (8.5 × 11 in)",
+    shortLabel: "Letter",
+    widthPt: 612,
+    heightPt: 792,
+    widthCss: "8.5in",
+    heightCss: "11in",
+    aspectRatio: "8.5 / 11",
+    aspectRatioNumeric: 8.5 / 11,
+    maxWidthPx: 816,
+  },
+  a4: {
+    pageSize: "a4",
+    label: "A4 (210 × 297 mm)",
+    shortLabel: "A4",
+    widthPt: 595.28,
+    heightPt: 841.89,
+    widthCss: "210mm",
+    heightCss: "297mm",
+    aspectRatio: "210 / 297",
+    aspectRatioNumeric: 210 / 297,
+    maxWidthPx: 794,
+  },
+};
 
 export interface PdfStyleProfile {
   accentColor: string;
@@ -9,6 +50,11 @@ export interface PdfStyleProfile {
   fontFamily: PdfFontFamilyClass;
   layout: PdfLayoutMode;
   headingStyle: PdfHeadingStyle;
+  pageSize?: PdfPageSize;
+  primaryFontName?: string;
+  headerAlignment?: "left" | "center";
+  baseFontSizePt?: number;
+  marginPt?: number;
 }
 
 export const DEFAULT_PDF_STYLE_PROFILE: PdfStyleProfile = {
@@ -59,7 +105,7 @@ export function mergePdfStyleProfile(
   const layoutAfterBase = pick(base?.layout, validLayouts, DEFAULT_PDF_STYLE_PROFILE.layout);
   const headingAfterBase = pick(base?.headingStyle, validHeadings, DEFAULT_PDF_STYLE_PROFILE.headingStyle);
 
-  return {
+  const merged: PdfStyleProfile = {
     accentColor: normalizeHexColor(
       overrides?.accentColor,
       normalizeHexColor(base?.accentColor, DEFAULT_PDF_STYLE_PROFILE.accentColor)
@@ -76,4 +122,58 @@ export function mergePdfStyleProfile(
     layout: pick(overrides?.layout, validLayouts, layoutAfterBase),
     headingStyle: pick(overrides?.headingStyle, validHeadings, headingAfterBase),
   };
+
+  const pageSize =
+    overrides?.pageSize === "letter" || overrides?.pageSize === "a4"
+      ? overrides.pageSize
+      : base?.pageSize === "letter" || base?.pageSize === "a4"
+        ? base.pageSize
+        : undefined;
+  if (pageSize) merged.pageSize = pageSize;
+
+  const primaryFontName =
+    typeof overrides?.primaryFontName === "string" && overrides.primaryFontName.trim()
+      ? overrides.primaryFontName.trim()
+      : typeof base?.primaryFontName === "string" && base.primaryFontName.trim()
+        ? base.primaryFontName.trim()
+        : undefined;
+  if (primaryFontName) merged.primaryFontName = primaryFontName;
+
+  const headerAlignment =
+    overrides?.headerAlignment === "left" || overrides?.headerAlignment === "center"
+      ? overrides.headerAlignment
+      : base?.headerAlignment === "left" || base?.headerAlignment === "center"
+        ? base.headerAlignment
+        : undefined;
+  if (headerAlignment) merged.headerAlignment = headerAlignment;
+
+  const baseFontSizePt =
+    typeof overrides?.baseFontSizePt === "number" &&
+    Number.isFinite(overrides.baseFontSizePt) &&
+    overrides.baseFontSizePt >= 7 &&
+    overrides.baseFontSizePt <= 16
+      ? overrides.baseFontSizePt
+      : typeof base?.baseFontSizePt === "number" &&
+          Number.isFinite(base.baseFontSizePt) &&
+          base.baseFontSizePt >= 7 &&
+          base.baseFontSizePt <= 16
+        ? base.baseFontSizePt
+        : undefined;
+  if (baseFontSizePt !== undefined) merged.baseFontSizePt = baseFontSizePt;
+
+  const marginPt =
+    typeof overrides?.marginPt === "number" &&
+    Number.isFinite(overrides.marginPt) &&
+    overrides.marginPt >= 16 &&
+    overrides.marginPt <= 90
+      ? overrides.marginPt
+      : typeof base?.marginPt === "number" &&
+          Number.isFinite(base.marginPt) &&
+          base.marginPt >= 16 &&
+          base.marginPt <= 90
+        ? base.marginPt
+        : undefined;
+  if (marginPt !== undefined) merged.marginPt = marginPt;
+
+  return merged;
 }

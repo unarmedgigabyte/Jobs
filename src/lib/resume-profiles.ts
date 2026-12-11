@@ -161,12 +161,22 @@ export interface ProfileSyncResult {
 export function mapRowToResumeProfile(
   row: Omit<
     TableRow<"resume_profiles">,
-    "original_file_path" | "style_profile" | "has_user_edits"
+    | "original_file_path"
+    | "original_file_mime"
+    | "original_file_name"
+    | "original_docx_path"
+    | "style_profile"
+    | "has_user_edits"
   > &
     Partial<
       Pick<
         TableRow<"resume_profiles">,
-        "original_file_path" | "style_profile" | "has_user_edits"
+        | "original_file_path"
+        | "original_file_mime"
+        | "original_file_name"
+        | "original_docx_path"
+        | "style_profile"
+        | "has_user_edits"
       >
     >
 ): CloudResumeProfile {
@@ -186,6 +196,9 @@ export function mapRowToResumeProfile(
     isActive: Boolean(row.is_active),
     isMaster: Boolean(row.is_master),
     originalFilePath: row.original_file_path ?? null,
+    originalFileMime: row.original_file_mime ?? null,
+    originalFileName: row.original_file_name ?? null,
+    originalDocxPath: row.original_docx_path ?? null,
     styleProfile: (row.style_profile as PdfStyleProfile | null) ?? null,
     hasUserEdits: Boolean(row.has_user_edits),
     createdAt: row.created_at,
@@ -226,6 +239,9 @@ export interface CreateResumeProfileInput {
   overrideProfileId?: string;
   syncToProfile?: boolean;
   originalFilePath?: string | null;
+  originalFileMime?: string | null;
+  originalFileName?: string | null;
+  originalDocxPath?: string | null;
   styleProfile?: PdfStyleProfile | null;
   hasUserEdits?: boolean;
 }
@@ -474,6 +490,9 @@ export async function createResumeProfileRecord(
     is_active: shouldActivate,
     is_master: input.isMaster ?? !hasActive,
     original_file_path: input.originalFilePath ?? null,
+    original_file_mime: input.originalFileMime ?? null,
+    original_file_name: input.originalFileName ?? null,
+    original_docx_path: input.originalDocxPath ?? null,
     style_profile: (input.styleProfile ?? null) as unknown as Json | null,
     has_user_edits: input.hasUserEdits ?? false,
   };
@@ -566,6 +585,9 @@ export async function overrideResumeProfileRecord(
     structured_content: structuredContent as unknown as Json,
     parsed_skills: parsedSkills,
     original_file_path: input.originalFilePath ?? null,
+    original_file_mime: input.originalFileMime ?? null,
+    original_file_name: input.originalFileName ?? null,
+    original_docx_path: input.originalDocxPath ?? null,
     style_profile: (input.styleProfile ?? null) as unknown as Json | null,
     has_user_edits: input.hasUserEdits ?? false,
   };
@@ -994,11 +1016,20 @@ export async function deleteResumeProfileRecord(
     throw new ResumeProfileNotFoundError();
   }
 
-  if (deletedRow.original_file_path && supabase.storage) {
-    await supabase.storage
-      .from(RESUME_ORIGINALS_BUCKET)
-      .remove([deletedRow.original_file_path])
-      .catch(() => {});
+  if (supabase.storage) {
+    const pathsToRemove = Array.from(
+      new Set(
+        [deletedRow.original_file_path, deletedRow.original_docx_path].filter(
+          (p): p is string => typeof p === "string" && p.length > 0
+        )
+      )
+    );
+    if (pathsToRemove.length > 0) {
+      await supabase.storage
+        .from(RESUME_ORIGINALS_BUCKET)
+        .remove(pathsToRemove)
+        .catch(() => {});
+    }
   }
 
   // If the deleted Resume Profile was the Active Resume, promote the most recently updated
@@ -1046,11 +1077,20 @@ export async function deleteResumeProfileRecord(
   };
 }
 
+export const DOCX_MIME_TYPE =
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+export interface UploadResumeOriginalOptions {
+  fileKind?: "pdf" | "docx";
+  fileName?: string | null;
+}
+
 export async function uploadResumeOriginalRecord(
   id: string,
-  pdfBytes: Buffer,
-  styleProfile: PdfStyleProfile,
-  deps: ResumeProfilesDeps = {}
+  fileBytes: Buffer,
+  styleProfile: PdfStyleProfile | null,
+  deps: ResumeProfilesDeps = {},
+  options: UploadResumeOriginalOptions = {}
 ): Promise<CloudResumeProfile> {
   const supabase = await resolveResumeProfilesSupabase(deps);
   const user = await requireResumeProfilesUser(supabase, deps.user);
@@ -1067,17 +1107,21 @@ export async function uploadResumeOriginalRecord(
     throw new ResumeProfilePersistenceError("Supabase Storage client is not configured.");
   }
 
-  const storagePath = `${user.id}/${trimmedId}/original.pdf`;
+  const fileKind = options.fileKind ?? "pdf";
+  const isDocx = fileKind === "docx";
+  const contentType = isDocx ? DOCX_MIME_TYPE : "application/pdf";
+  const storagePath = `${user.id}/${trimmedId}/original.${isDocx ? "docx" : "pdf"}`;
+
   const { error: uploadError } = await supabase.storage
     .from(RESUME_ORIGINALS_BUCKET)
-    .upload(storagePath, pdfBytes, {
-      contentType: "application/pdf",
+    .upload(storagePath, fileBytes, {
+      contentType,
       upsert: true,
     });
 
   if (uploadError) {
     throw new ResumeProfilePersistenceError(
-      `Failed to store original PDF: ${uploadError.message}`,
+      `Failed to store original ${isDocx ? "DOCX" : "PDF"}: ${uploadError.message}`,
       { cause: uploadError }
     );
   }
@@ -1085,7 +1129,10 @@ export async function uploadResumeOriginalRecord(
   const { data, error: updateError } = await runWithResumeProfileSchemaCacheFallback({
     payload: {
       original_file_path: storagePath,
-      style_profile: styleProfile as unknown as Json,
+      original_file_mime: contentType,
+      original_file_name: options.fileName?.trim() || null,
+      original_docx_path: isDocx ? storagePath : null,
+      style_profile: (styleProfile ?? null) as unknown as Json | null,
       has_user_edits: false,
     },
     write: (payload) =>
@@ -1107,7 +1154,7 @@ export async function uploadResumeOriginalRecord(
 
   if (updateError) {
     throw new ResumeProfilePersistenceError(
-      `Failed to record original PDF metadata: ${updateError.message}`,
+      `Failed to record original ${isDocx ? "DOCX" : "PDF"} metadata: ${updateError.message}`,
       { cause: updateError }
     );
   }

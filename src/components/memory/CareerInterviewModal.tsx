@@ -11,6 +11,9 @@ import {
 import { FIELD, SELECT_FIELD } from "@/lib/field-styles";
 import { useByokStatus } from "@/lib/llm/byok-client";
 import { LLMSettingsModal } from "@/components/llm/LLMSettingsModal";
+import { WebAiPromptModal } from "@/components/ai/WebAiPromptModal";
+import { GuidedQuestionCardsModal } from "./GuidedQuestionCardsModal";
+import type { WebAiActiveResumeInput } from "@/lib/web-ai-prompt";
 import type {
   CareerMemoryRecord,
   LinkedRoleOption,
@@ -28,6 +31,7 @@ export interface CareerInterviewJobContext {
   jobPostingId: string;
   jobTitle: string;
   jobCompany: string;
+  jobDescription?: string;
   missingKeywords?: string[];
   unquantifiedBullets?: string[];
 }
@@ -37,6 +41,8 @@ export interface CareerInterviewModalProps {
   onClose: () => void;
   roleOptions?: LinkedRoleOption[];
   activeResumeName?: string | null;
+  activeResume?: (WebAiActiveResumeInput & { id?: string }) | null;
+  careerMemories?: readonly CareerMemoryRecord[];
   jobContext?: CareerInterviewJobContext | null;
   initialSessionId?: string | null;
   initialSession?: CareerInterviewSessionRecord | null;
@@ -564,6 +570,8 @@ export function CareerInterviewModal({
   onClose,
   roleOptions = EMPTY_ROLE_OPTIONS,
   activeResumeName = null,
+  activeResume = null,
+  careerMemories = EMPTY_DRAFT_MEMORIES,
   jobContext = null,
   initialSessionId = null,
   initialSession = null,
@@ -578,6 +586,8 @@ export function CareerInterviewModal({
     isLoaded: byokLoaded,
   } = useByokStatus();
   const [byokModalOpen, setByokModalOpen] = useState(false);
+  const [webAiModalOpen, setWebAiModalOpen] = useState(false);
+  const [guidedCardsModalOpen, setGuidedCardsModalOpen] = useState(false);
 
   // Active session state
   const [session, setSession] = useState<CareerInterviewSessionRecord | null>(
@@ -1271,6 +1281,71 @@ export function CareerInterviewModal({
                     )}
                   </div>
                 )}
+
+                {/* Dual-Path Choice: Use Web AI Prompt ($0) vs Connect API Key + Guided Question Cards */}
+                <section
+                  aria-label="Choose Career Interview path"
+                  className="rounded-3xl border border-sky-deep/25 bg-white p-5 shadow-xs space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-ink">
+                      Choose How to Run Your Career Interview
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setGuidedCardsModalOpen(true)}
+                      className="rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-[11px] font-semibold text-emerald-800 transition-colors hover:bg-emerald-100"
+                    >
+                      $0 Built-In Guided Question Cards →
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="flex flex-col justify-between rounded-2xl border border-emerald-200 bg-emerald-50/45 p-4">
+                      <div>
+                        <span className="inline-block rounded-full border border-emerald-200 bg-white px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-700">
+                          Free · Zero API Key
+                        </span>
+                        <p className="mt-1.5 text-sm font-bold text-ink">
+                          Use Web AI Prompt ($0)
+                        </p>
+                        <p className="mt-1 text-xs leading-relaxed text-slate">
+                          Copy a grounded single-chat prompt for Gemini, ChatGPT, or Claude with your Active Resume and top-K verified Career Memory cards, then paste back structured JSON.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setWebAiModalOpen(true)}
+                        className="mt-3 w-full rounded-full bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-emerald-700"
+                      >
+                        Use Web AI Prompt ($0)
+                      </button>
+                    </div>
+
+                    <div className="flex flex-col justify-between rounded-2xl border border-sky-deep/25 bg-sky-soft/35 p-4">
+                      <div>
+                        <span className="inline-block rounded-full border border-sky-deep/20 bg-white px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-sky-deep">
+                          {isByokConfigured ? "Connected · Live Burble" : "Direct API Key"}
+                        </span>
+                        <p className="mt-1.5 text-sm font-bold text-ink">
+                          Connect API Key
+                        </p>
+                        <p className="mt-1 text-xs leading-relaxed text-slate">
+                          {isByokConfigured
+                            ? "Your AI Connection is active — start a live in-app Burble Career Interview below with instant Draft Career Memory capture."
+                            : "Connect a direct Google Gemini, Anthropic, or OpenAI API key to run the live interactive Burble Career Interview inside FlowFRU."}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setByokModalOpen(true)}
+                        className="mt-3 w-full rounded-full bg-sky-deep px-4 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-sky"
+                      >
+                        {isByokConfigured ? "Connect API Key · Manage" : "Connect API Key"}
+                      </button>
+                    </div>
+                  </div>
+                </section>
 
                 {byokLoaded && !isByokConfigured && (
                   <div
@@ -2005,6 +2080,73 @@ export function CareerInterviewModal({
         <LLMSettingsModal
           isOpen={true}
           onClose={() => setByokModalOpen(false)}
+        />
+      )}
+
+      {webAiModalOpen && (
+        <WebAiPromptModal
+          isOpen={true}
+          mode={jobContext ? "tailor" : "interview"}
+          activeResume={
+            activeResume ?? (activeResumeName ? { name: activeResumeName } : null)
+          }
+          job={
+            jobContext
+              ? {
+                  id: jobContext.jobPostingId,
+                  title: jobContext.jobTitle,
+                  company: jobContext.jobCompany,
+                  description: jobContext.jobDescription ?? "",
+                  requiredSkills: jobContext.missingKeywords ?? [],
+                }
+              : null
+          }
+          selectedKeywords={jobContext?.missingKeywords ?? []}
+          missingKeywords={jobContext?.missingKeywords ?? []}
+          careerMemories={careerMemories}
+          focusTopic={
+            jobContext
+              ? `${jobContext.jobTitle} — ${jobContext.jobCompany}`
+              : scopeType === "resume_role"
+                ? customProjectTitle.trim() || selectedRoleKey || "Active Resume Role Deep Dive"
+                : scopeType === "new_project"
+                  ? customProjectTitle.trim() || "New Project Story"
+                  : customPrompt.trim() || selectedPrompt
+          }
+          resumeApplyBehavior="save"
+          onClose={() => setWebAiModalOpen(false)}
+          onOpenGuidedCards={() => {
+            setWebAiModalOpen(false);
+            setGuidedCardsModalOpen(true);
+          }}
+          onMemoriesImported={(saved) => {
+            if (saved.length > 0) {
+              setDraftMemories((prev) => [...saved, ...prev]);
+              onMemoriesChanged?.(saved);
+              setInfoBanner(
+                `Imported ${saved.length} Career ${
+                  saved.length === 1 ? "Memory card" : "Memory cards"
+                } from Web AI.`
+              );
+            }
+          }}
+        />
+      )}
+
+      {guidedCardsModalOpen && (
+        <GuidedQuestionCardsModal
+          open={true}
+          onClose={() => setGuidedCardsModalOpen(false)}
+          roleOptions={roleOptions}
+          onMemoryCreated={(saved) => {
+            setDraftMemories((prev) => [saved, ...prev]);
+            onMemoriesChanged?.([saved]);
+            setInfoBanner(
+              `Saved verified Career Memory card "${
+                saved.title ?? saved.questionPrompt ?? "Card"
+              }".`
+            );
+          }}
         />
       )}
     </>

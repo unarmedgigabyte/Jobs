@@ -2,6 +2,9 @@ import type { SupabaseWriteErrorLike } from "./user-row-fallback";
 
 export const OPTIONAL_WAVE3_RESUME_PROFILE_COLUMNS = [
   "original_file_path",
+  "original_file_mime",
+  "original_file_name",
+  "original_docx_path",
   "style_profile",
   "has_user_edits",
 ] as const;

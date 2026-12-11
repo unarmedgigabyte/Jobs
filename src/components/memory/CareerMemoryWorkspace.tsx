@@ -16,6 +16,8 @@ import {
   type CareerMemoryFormValues,
 } from "./CareerMemoryModal";
 import { CareerInterviewModal } from "./CareerInterviewModal";
+import { GuidedQuestionCardsModal } from "./GuidedQuestionCardsModal";
+import type { WebAiActiveResumeInput } from "@/lib/web-ai-prompt";
 import {
   CAREER_INTERVIEW_PHASE_LABELS,
   type CareerInterviewSessionRecord,
@@ -26,6 +28,7 @@ export interface CareerMemoryWorkspaceProps {
   initialInterviewSessions?: CareerInterviewSessionRecord[];
   roleOptions: LinkedRoleOption[];
   activeResumeName?: string | null;
+  activeResume?: (WebAiActiveResumeInput & { id?: string }) | null;
   initialLoadError?: string | null;
 }
 
@@ -40,6 +43,7 @@ export function CareerMemoryWorkspace({
   initialInterviewSessions = [],
   roleOptions,
   activeResumeName = null,
+  activeResume = null,
   initialLoadError = null,
 }: CareerMemoryWorkspaceProps) {
   const [memories, setMemories] = useState<CareerMemoryRecord[]>(initialMemories);
@@ -47,6 +51,7 @@ export function CareerMemoryWorkspace({
     CareerInterviewSessionRecord[]
   >(initialInterviewSessions);
   const [interviewModalOpen, setInterviewModalOpen] = useState(false);
+  const [guidedCardsOpen, setGuidedCardsOpen] = useState(false);
   const [activeInterviewSessionId, setActiveInterviewSessionId] = useState<
     string | null
   >(null);
@@ -404,6 +409,14 @@ export function CareerMemoryWorkspace({
                 : `Verify All Drafts (${allDraftIds.length})`}
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => setGuidedCardsOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-semibold text-emerald-800 shadow-2xs transition-colors hover:bg-emerald-100"
+          >
+            <span>Guided Question Cards ($0)</span>
+          </button>
 
           <button
             type="button"
@@ -862,10 +875,23 @@ export function CareerMemoryWorkspace({
         }}
         roleOptions={roleOptions}
         activeResumeName={activeResumeName}
+        activeResume={activeResume}
+        careerMemories={memories}
         initialSessionId={activeInterviewSessionId}
         existingSessions={interviewSessions}
         onSessionChanged={handleInterviewSessionChanged}
         onMemoriesChanged={handleInterviewMemoriesChanged}
+      />
+
+      {/* $0 Built-In Guided Question Cards Modal */}
+      <GuidedQuestionCardsModal
+        open={guidedCardsOpen}
+        onClose={() => setGuidedCardsOpen(false)}
+        roleOptions={roleOptions}
+        onMemoryCreated={(saved) => {
+          setMemories((prev) => mergeCareerMemories(prev, [saved]));
+          setBannerSuccess("Saved verified Career Memory card via Guided Question Cards.");
+        }}
       />
 
       {/* Create / Edit Modal */}
