@@ -97,35 +97,67 @@ const PRESENT_STATUS_RE =
 const EXPECTED_PREFIX_RE =
   /^(?:expected|esperad[oa]|en\s+curso|in\s+progress)(?:[\s:,-]+(.*))?$/i;
 
+function expandTwoDigitYear(twoDigits: string): string {
+  const num = Number(twoDigits);
+  return num >= 50 ? `19${twoDigits}` : `20${twoDigits}`;
+}
+
 function parseCoreMonthYear(input: string): { month: MonthAbbreviation | ""; year: string } | null {
   const cleaned = input.trim().replace(/[()]/g, "").trim();
   if (!cleaned) return { month: "", year: "" };
 
-  // Year only: 19xx or 20xx
+  // Year only: 19xx, 20xx, or '22 / ’22
   if (/^(?:19|20)\d{2}$/.test(cleaned)) {
     return { month: "", year: cleaned };
   }
-
-  // Numeric MM/YYYY or M/YYYY
-  const slashMatch = cleaned.match(/^(0?[1-9]|1[0-2])[/-]((?:19|20)\d{2})$/);
-  if (slashMatch) {
-    const month = MONTH_NUMBER_TO_ABBR[Number(slashMatch[1])];
-    if (month) return { month, year: slashMatch[2] };
+  const shortYearOnlyMatch = cleaned.match(/^['’](\d{2})$/);
+  if (shortYearOnlyMatch) {
+    return { month: "", year: expandTwoDigitYear(shortYearOnlyMatch[1]) };
   }
 
-  // ISO YYYY-MM or YYYY/MM
-  const isoMatch = cleaned.match(/^((?:19|20)\d{2})[-/](0?[1-9]|1[0-2])$/);
+  // DD/MM/YYYY, DD.MM.YYYY, DD-MM-YYYY (or MM/DD/YYYY when second field > 12)
+  const dmyMatch = cleaned.match(/^(\d{1,2})[./-](\d{1,2})[./-]((?:19|20)\d{2})$/);
+  if (dmyMatch) {
+    const first = Number(dmyMatch[1]);
+    const second = Number(dmyMatch[2]);
+    const monthNum = second >= 1 && second <= 12 ? second : first >= 1 && first <= 12 ? first : 0;
+    const month = MONTH_NUMBER_TO_ABBR[monthNum];
+    if (month) return { month, year: dmyMatch[3] };
+  }
+
+  // ISO YYYY-MM-DD
+  const ymdMatch = cleaned.match(/^((?:19|20)\d{2})[./-](0?[1-9]|1[0-2])[./-](?:0?[1-9]|[12]\d|3[01])$/);
+  if (ymdMatch) {
+    const month = MONTH_NUMBER_TO_ABBR[Number(ymdMatch[2])];
+    if (month) return { month, year: ymdMatch[1] };
+  }
+
+  // Numeric MM/YYYY, MM.YYYY, MM-YYYY, or MM/'YY
+  const slashMatch = cleaned.match(/^(0?[1-9]|1[0-2])[./-]((?:19|20)\d{2}|['’]\d{2})$/);
+  if (slashMatch) {
+    const month = MONTH_NUMBER_TO_ABBR[Number(slashMatch[1])];
+    const year = /^['’]/.test(slashMatch[2])
+      ? expandTwoDigitYear(slashMatch[2].slice(1))
+      : slashMatch[2];
+    if (month) return { month, year };
+  }
+
+  // ISO YYYY-MM, YYYY/MM, or YYYY.MM
+  const isoMatch = cleaned.match(/^((?:19|20)\d{2})[./-](0?[1-9]|1[0-2])$/);
   if (isoMatch) {
     const month = MONTH_NUMBER_TO_ABBR[Number(isoMatch[2])];
     if (month) return { month, year: isoMatch[1] };
   }
 
-  // Month name + Year (English or Spanish, optional period/comma)
+  // Month name + Year (English or Spanish, optional period/comma, 4-digit or 'YY)
   const folded = stripDiacritics(cleaned).toLowerCase();
-  const wordYearMatch = folded.match(/^([a-z]+)\.?(?:\s*,\s*|\s+)((?:19|20)\d{2})$/);
+  const wordYearMatch = folded.match(/^([a-z]+)\.?(?:\s*,\s*|\s+de\s+|\s*)((?:19|20)\d{2}|['’]\d{2})$/);
   if (wordYearMatch) {
     const month = MONTH_TOKEN_MAP[wordYearMatch[1]];
-    if (month) return { month, year: wordYearMatch[2] };
+    const year = /^['’]/.test(wordYearMatch[2])
+      ? expandTwoDigitYear(wordYearMatch[2].slice(1))
+      : wordYearMatch[2];
+    if (month) return { month, year };
   }
 
   // Year + Month name
@@ -214,6 +246,55 @@ export function applyMonthYearUpdate(
     status: nextStatus,
     ...(isClearingFallback ? {} : parsed.rawFallback ? { rawFallback: parsed.rawFallback } : {}),
   });
+}
+
+export interface PresentToggleState {
+  current: boolean;
+  endDate: string;
+  previousEndDate: string;
+}
+
+/**
+ * Transitions a work experience entry's `Present` toggle while remembering
+ * its previous non-Present end date so unchecking `Present` restores that exact value.
+ */
+export function togglePresentEndDateState(
+  state: { current: boolean; endDate: string },
+  rememberedEndDate: string | undefined,
+  nextPresent: boolean
+): PresentToggleState {
+  const isPresentText = (val: string) =>
+    PRESENT_STATUS_RE.test(stripDiacritics(val.trim()));
+
+  const trimmedCurrent = state.endDate.trim();
+  const trimmedRemembered = (rememberedEndDate ?? "").trim();
+
+  if (nextPresent) {
+    const saved =
+      trimmedCurrent && !isPresentText(trimmedCurrent)
+        ? trimmedCurrent
+        : trimmedRemembered && !isPresentText(trimmedRemembered)
+          ? trimmedRemembered
+          : "";
+    return {
+      current: true,
+      endDate: "Present",
+      previousEndDate: saved,
+    };
+  }
+
+  const restored =
+    trimmedRemembered && !isPresentText(trimmedRemembered)
+      ? trimmedRemembered
+      : trimmedCurrent && !isPresentText(trimmedCurrent)
+        ? trimmedCurrent
+        : "";
+
+  return {
+    current: false,
+    endDate: restored,
+    previousEndDate: restored,
+  };
 }
 
 export function getSelectableYears(

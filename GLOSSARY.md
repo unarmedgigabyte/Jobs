@@ -53,7 +53,7 @@ A signed-in user's personal identity, contact details, **Citizenship**, **Apply 
 _Avoid_: Account, user settings, bio
 
 **Screening Defaults**:
-A candidate's reusable default answers to common **ATS** screening questions (such as age eligibility, basic qualifications, prior employment, conflicts of interest, employer agreements, payroll loans, and privacy notices), stored on the **Candidate Profile** for **Application Autofill**.
+A candidate's reusable global defaults (such as age eligibility, basic qualifications, privacy notice consent, conflicts of interest, employer agreements, and payroll loans) paired with company-scoped exception lists (such as specific employers where the candidate previously worked or has relatives), stored on the **Candidate Profile** for **Application Autofill**.
 _Avoid_: Hardcoded rules, compliance answers, questionnaire presets
 
 **Language Proficiency**:
@@ -115,8 +115,8 @@ The list of recommended skills and terms extracted from a **Job Posting** that a
 _Avoid_: Missing keywords, skill tags
 
 **AI Connection**:
-A candidate's server-encrypted AI provider credential—connected via OpenRouter OAuth, a Google AI Studio key, a custom OpenAI-compatible gateway, or a direct Anthropic/OpenAI key—used to power **Tailoring Sessions**, **Career Interviews**, and **Application Autofill** open-ended drafts.
-_Avoid_: BYOK Key, LLM settings, billing key, raw token
+A candidate's server-encrypted direct AI provider API key—pasted into a single unified key field that automatically detects Google Gemini, Anthropic, or OpenAI and discovers live available models—used to power in-app **Tailoring Sessions**, **Career Interviews**, and **Application Autofill** open-ended drafts alongside zero-API Web AI prompt workflows.
+_Avoid_: BYOK Key, LLM settings, billing key, raw token, OpenRouter middleman
 
 **ATS Vector PDF**:
 A clean, selectable-text PDF generated directly from a tailored **Resume Profile** with a customizable filename, formatted for reliable parsing by employer **ATS** software.
@@ -125,7 +125,7 @@ _Avoid_: Export file, print view, resume snapshot
 ### Browser Extension & Autofill
 
 **Browser Extension**:
-The browser companion that captures live **Job Postings** into FlowFRU and performs **Application Autofill** on employer **ATS** forms without modifying **Resume Profiles**.
+The Chrome and Firefox browser companion that captures live **Job Postings** into FlowFRU, performs **Application Autofill** on employer **ATS** forms using **Candidate Profile** and **Screening Defaults**, and supports explicit user-triggered capture of **Career Memory** cards and tailored resume outputs from Web AI chat tabs without modifying **Resume Profiles**.
 _Avoid_: Chrome plugin, scraper extension, helper addon
 
 **Application Autofill**:

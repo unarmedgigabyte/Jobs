@@ -74,11 +74,6 @@ export function resolveFastNonReasoningModel(
         return "gemini-2.5-flash";
       }
       return trimmed;
-    case "openrouter":
-      if (/deepseek-r1|qwq|\bo1\b|\bo3\b|\bo4\b|thinking|reasoning/i.test(trimmed)) {
-        return "openrouter/free";
-      }
-      return trimmed;
     case "custom_openai":
       return trimmed;
   }
@@ -98,8 +93,6 @@ export async function invokeProviderCompletion(params: {
   signal: AbortSignal;
 }): Promise<ProviderCallResult> {
   switch (params.provider) {
-    case "openrouter":
-      return callOpenRouterRaw(params);
     case "anthropic":
       return callAnthropicRaw(params);
     case "openai":
@@ -132,20 +125,6 @@ export async function streamProviderCompletion(params: {
   const effectiveParams = { ...params, model: effectiveModel };
 
   switch (params.provider) {
-    case "openrouter":
-      return streamOpenAICompatibleRaw({
-        ...effectiveParams,
-        provider: "openrouter",
-        endpoint: "https://openrouter.ai/api/v1/chat/completions",
-        extraHeaders: {
-          "HTTP-Referer":
-            process.env.NEXT_PUBLIC_SITE_URL ||
-            process.env.NEXT_PUBLIC_APP_URL ||
-            "https://flowfru.app",
-          "X-Title": "FlowFRU",
-        },
-        errorLabel: "OpenRouter",
-      });
     case "openai":
       return streamOpenAICompatibleRaw({
         ...effectiveParams,
@@ -490,7 +469,7 @@ async function callAnthropicRaw(params: ProviderCallParams): Promise<ProviderCal
 
 function buildOpenAICompatibleRequest(
   params: ProviderCallParams & {
-    provider: "openai" | "openrouter" | "custom_openai";
+    provider: "openai" | "custom_openai";
     extraHeaders?: Record<string, string>;
   },
   stream: boolean
@@ -518,7 +497,7 @@ function buildOpenAICompatibleRequest(
   };
   if (stream) {
     requestBody.stream = true;
-    if (provider === "openai" || provider === "openrouter") {
+    if (provider === "openai") {
       requestBody.stream_options = { include_usage: true };
     }
   }
@@ -545,7 +524,7 @@ function buildOpenAICompatibleRequest(
 
 function parseOpenAICompatibleJsonPayload(
   data: Record<string, unknown>,
-  provider: "openai" | "openrouter" | "custom_openai",
+  provider: "openai" | "custom_openai",
   model: string
 ): LLMCompletionResponse {
   const choices = Array.isArray(data.choices)
@@ -569,7 +548,7 @@ function parseOpenAICompatibleJsonPayload(
 
 async function callOpenAICompatibleRaw(
   params: ProviderCallParams & {
-    provider: "openai" | "openrouter" | "custom_openai";
+    provider: "openai" | "custom_openai";
     endpoint: string;
     extraHeaders?: Record<string, string>;
     errorLabel: string;
@@ -618,23 +597,6 @@ async function callCustomOpenAIRaw(params: ProviderCallParams): Promise<Provider
     provider: "custom_openai",
     endpoint: `${baseUrl}/chat/completions`,
     errorLabel: "Custom Gateway",
-  });
-}
-
-async function callOpenRouterRaw(params: ProviderCallParams): Promise<ProviderCallResult> {
-  const referer =
-    process.env.NEXT_PUBLIC_SITE_URL ||
-    process.env.NEXT_PUBLIC_APP_URL ||
-    "https://flowfru.app";
-  return callOpenAICompatibleRaw({
-    ...params,
-    provider: "openrouter",
-    endpoint: "https://openrouter.ai/api/v1/chat/completions",
-    extraHeaders: {
-      "HTTP-Referer": referer,
-      "X-Title": "FlowFRU",
-    },
-    errorLabel: "OpenRouter",
   });
 }
 
@@ -777,7 +739,7 @@ async function consumeSseLines(
 
 async function streamOpenAICompatibleRaw(
   params: ProviderCallParams & {
-    provider: "openai" | "openrouter" | "custom_openai";
+    provider: "openai" | "custom_openai";
     endpoint: string;
     extraHeaders?: Record<string, string>;
     errorLabel: string;

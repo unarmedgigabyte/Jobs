@@ -87,18 +87,28 @@ export function verifyTokenHashConstantTime(
   return timingSafeEqual(expectedBuf, candidateBuf);
 }
 
+const ALLOWED_EXTENSION_PROTOCOLS = new Set([
+  "chrome-extension:",
+  "moz-extension:",
+]);
+
 export function isAllowedExtensionOrigin(origin: string | null): origin is string {
   if (!origin) return false;
   const trimmed = origin.trim();
-  if (!trimmed.startsWith("chrome-extension://")) return false;
+  if (
+    !trimmed.startsWith("chrome-extension://") &&
+    !trimmed.startsWith("moz-extension://")
+  ) {
+    return false;
+  }
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol !== "chrome-extension:") return false;
+    if (!ALLOWED_EXTENSION_PROTOCOLS.has(parsed.protocol)) return false;
     if ((parsed.pathname !== "" && parsed.pathname !== "/") || parsed.search || parsed.hash) {
       return false;
     }
     if (!EXTENSION_ORIGIN_HOST_RE.test(parsed.hostname)) return false;
-    return `chrome-extension://${parsed.hostname}` === trimmed;
+    return `${parsed.protocol}//${parsed.hostname}` === trimmed;
   } catch {
     return false;
   }

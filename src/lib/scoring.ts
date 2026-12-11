@@ -6,9 +6,24 @@ import {
   stripDiacritics,
   type SkillTextMatcher,
 } from "@/lib/skill-match";
+import {
+  BOILERPLATE_SENTENCE_RE,
+  extractStructuredJobSections,
+  sanitizeJobDescription,
+} from "@/lib/job-description";
+import {
+  BILINGUAL_SKILL_ALIASES,
+  DOMAIN_STANDARDS,
+  TECHNICAL_SKILLS_CATALOG,
+} from "@/lib/skill-taxonomy";
 import { extractYearsOfExperience } from "@/lib/sectors";
 
 export { hasSkillToken } from "@/lib/skill-match";
+export {
+  BILINGUAL_SKILL_ALIASES,
+  DOMAIN_STANDARDS,
+  TECHNICAL_SKILLS_CATALOG,
+} from "@/lib/skill-taxonomy";
 
 /**
  * Literal skill overlap between the CV's parsed skill list and a
@@ -221,25 +236,6 @@ const BILINGUAL_TITLE_SYNONYMS: Record<string, readonly string[]> = {
   project: ["proyectos", "proyecto"],
 };
 
-/** Spanish aliases mapped to canonical English skill / standard display labels. */
-export const BILINGUAL_SKILL_ALIASES: Record<string, readonly string[]> = {
-  "Data Warehouse": ["almacen de datos", "bodega de datos"],
-  "Data Modeling": ["modelado de datos"],
-  "Data Visualization": ["visualizacion de datos"],
-  "Machine Learning": ["aprendizaje automatico", "aprendizaje de maquina"],
-  Statistics: ["estadistica", "estadistico"],
-  "A/B Testing": ["pruebas a/b"],
-  ETL: ["extraccion transformacion y carga", "integracion de datos"],
-  "REST API": ["api rest", "apis rest"],
-  Microservices: ["microservicios"],
-  "System Design": ["diseno de sistemas"],
-  "CI/CD": ["integracion continua", "despliegue continuo"],
-  "Unit Testing": ["pruebas unitarias"],
-  "Version Control": ["control de versiones"],
-  "Data Governance": ["gobierno de datos", "gobernanza de datos"],
-  Agile: ["metodologias agiles", "agil"],
-};
-
 const BILINGUAL_DEGREE_GROUPS: readonly (readonly string[])[] = [
   ["data science", "ciencia de datos", "analytics", "analitica", "business intelligence", "inteligencia de negocios"],
   ["statistics", "estadistica", "mathematics", "applied mathematics", "matematicas", "actuarial", "actuaria"],
@@ -271,169 +267,6 @@ const SHORT_TITLE_TOKENS = new Set([
   "cad",
   "mro",
 ]);
-
-export const TECHNICAL_SKILLS_CATALOG = [
-  // Data & Analytics (active sector: data)
-  "SQL",
-  "Python",
-  "R",
-  "Power BI",
-  "Tableau",
-  "Looker",
-  "Looker Studio",
-  "Excel",
-  "Google Sheets",
-  "dbt",
-  "ETL",
-  "ELT",
-  "BigQuery",
-  "Snowflake",
-  "Redshift",
-  "Databricks",
-  "Airflow",
-  "Spark",
-  "PySpark",
-  "Kafka",
-  "Pandas",
-  "NumPy",
-  "Scikit-learn",
-  "DAX",
-  "Power Query",
-  "T-SQL",
-  "PL/SQL",
-  "SQL Server",
-  "Metabase",
-  "Qlik",
-  "Alteryx",
-  "Fivetran",
-  "Airbyte",
-  "Data Warehouse",
-  "Data Modeling",
-  "A/B Testing",
-  "Statistics",
-  "Machine Learning",
-  "TensorFlow",
-  "PyTorch",
-  "Google Analytics",
-  "GA4",
-  "Amplitude",
-  "Mixpanel",
-
-  // Software & Tech (active sector: tech)
-  "TypeScript",
-  "JavaScript",
-  "React",
-  "Next.js",
-  "Vue.js",
-  "Angular",
-  "Node.js",
-  "Express",
-  "FastAPI",
-  "Django",
-  "Flask",
-  "Java",
-  "Spring Boot",
-  "C++",
-  "C#",
-  ".NET",
-  "ASP.NET",
-  "Go",
-  "Rust",
-  "Scala",
-  "Kotlin",
-  "Swift",
-  "Ruby",
-  "Rails",
-  "PHP",
-  "PostgreSQL",
-  "MySQL",
-  "MongoDB",
-  "Redis",
-  "Elasticsearch",
-  "GraphQL",
-  "REST API",
-  "gRPC",
-  "Microservices",
-  "Docker",
-  "Kubernetes",
-  "Terraform",
-  "AWS",
-  "GCP",
-  "Azure",
-  "CI/CD",
-  "GitHub Actions",
-  "Linux",
-  "Git",
-  "Nginx",
-  "HTML",
-  "CSS",
-  "Tailwind CSS",
-  "Playwright",
-  "Jest",
-  "Cypress",
-  "System Design",
-
-  // Dormant Aerospace & Automotive tools (retained per ADR-0004)
-  "CATIA",
-  "SolidWorks",
-  "NX",
-  "Creo",
-  "AutoCAD",
-  "ANSYS",
-  "Abaqus",
-  "Nastran",
-  "Patran",
-  "MATLAB",
-  "Simulink",
-  "SAP",
-  "MRP",
-  "CMM",
-  "PDM",
-  "PLM",
-  "Teamcenter",
-  "Windchill",
-];
-
-export const DOMAIN_STANDARDS = [
-  // Data & Tech governance / engineering practices
-  "GDPR",
-  "SOC 2",
-  "ISO 27001",
-  "HIPAA",
-  "PCI-DSS",
-  "OWASP",
-  "WCAG",
-  "Kimball",
-  "Star Schema",
-  "Data Governance",
-  "Agile",
-  "Scrum",
-  "DevOps",
-  "TDD",
-
-  // Aerospace & Automotive standards (retained per ADR-0004)
-  "AS9100",
-  "AS9102",
-  "ISO 9001",
-  "ISO 14001",
-  "IATF 16949",
-  "NADCAP",
-  "GD&T",
-  "GDT",
-  "APQP",
-  "PPAP",
-  "FMEA",
-  "DFM",
-  "DFA",
-  "Six Sigma",
-  "Lean",
-  "Kaizen",
-  "5S",
-  "8D",
-  "DMAIC",
-  "FAA",
-  "EASA",
-];
 
 const CERTIFICATIONS = [
   // Data & BI certifications
@@ -786,7 +619,7 @@ export function extractRequiredYearsFromJob(job: Partial<JobPosting>): number {
   if (typeof job.experienceYears === "number" && Number.isFinite(job.experienceYears)) {
     return Math.max(0, Math.min(25, job.experienceYears));
   }
-  const text = `${job.title || ""} ${job.description || ""}`;
+  const text = `${job.title || ""}\n${job.descriptionHtml || job.description || ""}`;
   const extracted = extractYearsOfExperience(text);
   if (extracted !== null) {
     return extracted;
@@ -803,6 +636,8 @@ export interface ScoringOptions {
   candidateCitizenship?: string | null;
   secondaryCitizenship?: string | null;
   referenceDate?: Date;
+  /** Optional grounded keywords (e.g. from Tailoring Session AI enrichment) layered on top of $0 deterministic extraction. */
+  extraKeywords?: readonly string[];
 }
 
 export interface CandidateEligibilityResult {
@@ -887,6 +722,348 @@ export function evaluateCandidateJobEligibility(
   };
 }
 
+const ALIAS_TO_CANONICAL_LOWER = new Map<string, string>();
+for (const [canonical, aliases] of Object.entries(BILINGUAL_SKILL_ALIASES)) {
+  const canonicalLower = canonical.toLowerCase();
+  for (const alias of aliases) {
+    ALIAS_TO_CANONICAL_LOWER.set(stripDiacritics(alias).trim().toLowerCase(), canonicalLower);
+  }
+}
+
+const DYNAMIC_TECH_STOPWORDS = new Set([
+  "and", "or", "the", "with", "in", "on", "for", "of", "to", "a", "an", "as",
+  "such", "including", "using", "via", "from", "years", "year", "experience",
+  "knowledge", "skills", "skill", "strong", "solid", "proven", "ability",
+  "team", "teams", "data", "software", "engineering", "analytics", "business",
+  "degree", "bachelor", "master", "english", "spanish", "fluency", "fluent",
+  "required", "preferred", "plus", "bonus", "tools", "technologies", "systems",
+  "design", "production", "modern", "scalable", "workflows", "authentication",
+  "y", "o", "en", "con", "de", "del", "la", "el", "los", "las", "para", "por",
+  "como", "anos", "años", "experiencia", "conocimientos", "habilidades",
+  "dominio", "herramientas", "tecnologias", "sistemas", "equipo", "ingles",
+  "espanol", "nivel", "avanzado", "intermedio", "licenciatura", "ingenieria",
+  "us", "mx", "cdmx", "usd", "mxn", "hr", "ceo", "cto", "vp", "pm", "am",
+  "pdf", "url", "faq", "eeo", "id", "cv", "phd", "bs", "ba", "ms", "ma", "mba",
+  "api", "rest", "orm", "sdk", "cli", "kpi", "kpis", "sla", "okr", "okrs",
+  "roi", "b2b", "b2c", "saas", "latam", "usa", "mexico",
+]);
+
+const REQUIREMENT_CUE_LIST_RE =
+  /(?:experience\s+(?:with|in|using)|knowledge\s+of|proficiency\s+in|proficient\s+in|familiarity\s+with|working\s+with|built\s+with|powered\s+by|tools?\s+(?:such\s+as|like)|skills?\s+(?:in|with)|experiencia\s+(?:con|en)|dominio\s+de|conocimientos?\s+(?:en|de)|herramientas?\s+(?:como|tales\s+como)|trabajando\s+con)\s+([^.;\n]+)/gi;
+
+const CAMEL_OR_DOTTED_TECH_RE =
+  /\b(?:[A-Z][a-z]+[A-Z][A-Za-z0-9]*|[A-Za-z][A-Za-z0-9]*(?:\.[jJ][sS]|\.[pP][yY]|\+\+|#))\b/g;
+
+function cleanDynamicCandidate(raw: string): string | null {
+  const trimmed = raw
+    .replace(/^[\s•\-*]+/, "")
+    .replace(/[\s.,;:!?()[\]"']+$/g, "")
+    .replace(/^[\s.,;:!?()[\]"']+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!trimmed || trimmed.length < 2 || trimmed.length > 36) return null;
+  if (/^\d+$/.test(trimmed)) return null;
+  const words = trimmed.split(/\s+/);
+  if (words.length > 3) return null;
+  if (words.every((w) => DYNAMIC_TECH_STOPWORDS.has(w.toLowerCase()))) return null;
+  if (DYNAMIC_TECH_STOPWORDS.has(trimmed.toLowerCase())) return null;
+  // Drop trailing filler nouns like "workflows" or "design" when stripping leaves a real tech name
+  if (words.length === 2 && DYNAMIC_TECH_STOPWORDS.has(words[1].toLowerCase())) {
+    const first = words[0];
+    if (first.length >= 2 && !DYNAMIC_TECH_STOPWORDS.has(first.toLowerCase())) {
+      return first;
+    }
+    return null;
+  }
+  return trimmed;
+}
+
+function isRedundantDynamicKeyword(
+  candidate: string,
+  seenLower: Set<string>,
+  existingKeywords: readonly string[]
+): boolean {
+  const lower = candidate.toLowerCase();
+  const foldedLower = stripDiacritics(lower);
+  if (seenLower.has(lower)) return true;
+
+  const aliasedCanonical = ALIAS_TO_CANONICAL_LOWER.get(foldedLower);
+  if (aliasedCanonical && seenLower.has(aliasedCanonical)) {
+    return true;
+  }
+
+  for (const existing of existingKeywords) {
+    if (existing.length > candidate.length && hasSkillToken(existing, candidate)) {
+      return true;
+    }
+    // Dynamic multi-word phrase like "Playwright automated testing" is redundant when canonical "Playwright" is already matched
+    if (
+      candidate.includes(" ") &&
+      existing.length < candidate.length &&
+      hasSkillToken(candidate, existing)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const DEFAULT_MAX_AUTO_KEYWORDS = 20;
+
+interface JobKeywordSegments {
+  primarySegments: string[];
+  secondarySegments: string[];
+  niceSegments: string[];
+}
+
+function extractNonBoilerplateJobSegments(job: Partial<JobPosting>): JobKeywordSegments {
+  const rawSource = job.descriptionHtml || job.description || "";
+  if (!rawSource.trim()) {
+    return { primarySegments: [], secondarySegments: [], niceSegments: [] };
+  }
+
+  // Fast path for short single-line plain descriptions with no HTML markup
+  if (!/[<>]/.test(rawSource) && !rawSource.includes("\n")) {
+    const trimmed = rawSource.trim();
+    if (!trimmed || BOILERPLATE_SENTENCE_RE.test(trimmed)) {
+      return { primarySegments: [], secondarySegments: [], niceSegments: [] };
+    }
+    return { primarySegments: [trimmed], secondarySegments: [], niceSegments: [] };
+  }
+
+  const summary = extractStructuredJobSections(rawSource);
+  if (summary.hasStructuredBullets) {
+    const primarySegments = summary.sections
+      .filter((s) => s.key === "requirements")
+      .flatMap((s) => s.bullets);
+    const secondarySegments = summary.sections
+      .filter((s) => s.key === "responsibilities" || s.key === "overview")
+      .flatMap((s) => s.bullets);
+    const niceSegments = summary.sections
+      .filter((s) => s.key === "niceToHave")
+      .flatMap((s) => s.bullets);
+
+    if (primarySegments.length + secondarySegments.length + niceSegments.length > 0) {
+      return { primarySegments, secondarySegments, niceSegments };
+    }
+  }
+
+  const sanitized = sanitizeJobDescription(rawSource);
+  const lines = sanitized
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^[•\-*]\s+/, "").trim())
+    .filter((line) => line.length >= 4 && !BOILERPLATE_SENTENCE_RE.test(line));
+
+  return { primarySegments: lines, secondarySegments: [], niceSegments: [] };
+}
+
+function pruneSubsumedKeywords(
+  candidates: string[],
+  sourceText: string,
+  protectedLower: Set<string>
+): string[] {
+  if (candidates.length <= 1 || !sourceText) return candidates;
+
+  const multiWordLonger = candidates.filter((kw) => kw.includes(" "));
+  if (multiWordLonger.length === 0) return candidates;
+
+  return candidates.filter((kw) => {
+    if (protectedLower.has(kw.toLowerCase())) return true;
+
+    const containers = multiWordLonger.filter(
+      (longer) => longer.length > kw.length && hasSkillToken(longer, kw)
+    );
+    if (containers.length === 0) return true;
+
+    // Keep shorter keyword only if it still appears outside the longer phrase(s)
+    let stripped = sourceText;
+    for (const longer of containers) {
+      const escaped = longer.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+      stripped = stripped.replace(new RegExp(escaped, "gi"), " ");
+    }
+    const strippedMatcher = createSkillMatcher(stripped);
+    return matcherHasSkillOrAlias(strippedMatcher, kw);
+  });
+}
+
+function extractDynamicJobKeywords(
+  segments: readonly string[],
+  seenLower: Set<string>,
+  existingKeywords: readonly string[]
+): string[] {
+  if (segments.length === 0) return [];
+
+  const extracted: string[] = [];
+  const localSeen = new Set<string>(seenLower);
+  const combinedExisting = [...existingKeywords];
+
+  const pushCandidate = (raw: string) => {
+    const clean = cleanDynamicCandidate(raw);
+    if (!clean) return;
+    if (isRedundantDynamicKeyword(clean, localSeen, combinedExisting)) return;
+    const key = clean.toLowerCase();
+    localSeen.add(key);
+    combinedExisting.push(clean);
+    extracted.push(clean);
+  };
+
+  for (const segment of segments) {
+    REQUIREMENT_CUE_LIST_RE.lastIndex = 0;
+    let cueMatch: RegExpExecArray | null;
+    while ((cueMatch = REQUIREMENT_CUE_LIST_RE.exec(segment)) !== null) {
+      const clause = cueMatch[1];
+      const parts = clause.split(/,|\/|\band\b|\bor\b|\by\b|\bo\b/i);
+      for (const part of parts) {
+        const cleaned = cleanDynamicCandidate(part);
+        if (cleaned && (/^[A-Z]/.test(cleaned) || /[+#.]/.test(cleaned))) {
+          pushCandidate(cleaned);
+        }
+      }
+    }
+
+    CAMEL_OR_DOTTED_TECH_RE.lastIndex = 0;
+    let tokenMatch: RegExpExecArray | null;
+    while ((tokenMatch = CAMEL_OR_DOTTED_TECH_RE.exec(segment)) !== null) {
+      pushCandidate(tokenMatch[0]);
+    }
+  }
+
+  return extracted;
+}
+
+const UNIFIED_KEYWORD_CATALOG: readonly string[] = [
+  ...TECHNICAL_SKILLS_CATALOG,
+  ...DOMAIN_STANDARDS,
+];
+
+/**
+ * Single unified Job Posting keyword extractor shared by 4-axis Match Score,
+ * dashboard detail view, Tailoring Sessions, and ATS diagnostics.
+ *
+ * Combines explicit job skills, the 500+ bilingual canonical skill taxonomy
+ * prioritized by section (Requirements -> Responsibilities/Overview -> Nice-to-Have),
+ * domain standards, full-JD non-boilerplate dynamic noun-phrase extraction,
+ * and optional AI-enriched keywords.
+ */
+export function extractJobKeywords(
+  job: Partial<JobPosting>,
+  options?: { extraKeywords?: readonly string[]; maxKeywords?: number }
+): string[] {
+  const maxAutoKeywords = options?.maxKeywords ?? DEFAULT_MAX_AUTO_KEYWORDS;
+  const explicitList: string[] = [];
+  const seenLower = new Set<string>();
+  const protectedLower = new Set<string>();
+
+  const addTo = (target: string[], raw: string, protect = false) => {
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const key = trimmed.toLowerCase();
+    if (seenLower.has(key)) return;
+    seenLower.add(key);
+    if (protect) protectedLower.add(key);
+    target.push(trimmed);
+  };
+
+  // 1. Explicit Job Posting skill fields (always preserved)
+  for (const list of [job.requiredSkills, job.keySkillsMatched, job.keySkillsMissing]) {
+    if (!Array.isArray(list)) continue;
+    for (const s of list) {
+      if (typeof s === "string") addTo(explicitList, s, true);
+    }
+  }
+
+  // 2. Full-JD non-boilerplate text prioritized by section (Requirements > Responsibilities/Overview > Nice-to-Have)
+  const { primarySegments, secondarySegments, niceSegments } =
+    extractNonBoilerplateJobSegments(job);
+  const jobTitle = job.title || "";
+  const allSegments = [...primarySegments, ...secondarySegments, ...niceSegments];
+  const fullScanText =
+    allSegments.length > 0
+      ? `${jobTitle}\n${allSegments.join("\n")}`
+      : `${jobTitle}\n${sanitizeJobDescription(job.descriptionHtml || job.description || "")}`;
+
+  const autoCandidates: string[] = [];
+
+  if (fullScanText.trim()) {
+    const hasSectionSplit =
+      secondarySegments.length > 0 || niceSegments.length > 0;
+    const primaryMatcher = createSkillMatcher(
+      `${jobTitle}\n${primarySegments.join("\n")}`
+    );
+    const secondaryMatcher =
+      secondarySegments.length > 0
+        ? createSkillMatcher(secondarySegments.join("\n"))
+        : null;
+    const niceMatcher =
+      niceSegments.length > 0
+        ? createSkillMatcher(niceSegments.join("\n"))
+        : null;
+    const fallbackMatcher =
+      !hasSectionSplit ? createSkillMatcher(fullScanText) : null;
+
+    const primaryMatches: string[] = [];
+    const secondaryMatches: string[] = [];
+    const niceMatches: string[] = [];
+
+    for (const skill of UNIFIED_KEYWORD_CATALOG) {
+      if (seenLower.has(skill.toLowerCase())) continue;
+      if (fallbackMatcher) {
+        if (matcherHasSkillOrAlias(fallbackMatcher, skill)) {
+          primaryMatches.push(skill);
+        }
+      } else if (matcherHasSkillOrAlias(primaryMatcher, skill)) {
+        primaryMatches.push(skill);
+      } else if (secondaryMatcher && matcherHasSkillOrAlias(secondaryMatcher, skill)) {
+        secondaryMatches.push(skill);
+      } else if (niceMatcher && matcherHasSkillOrAlias(niceMatcher, skill)) {
+        niceMatches.push(skill);
+      }
+    }
+
+    for (const skill of [...primaryMatches, ...secondaryMatches, ...niceMatches]) {
+      addTo(autoCandidates, skill);
+    }
+  }
+
+  // Prune redundant catalog sub-phrase matches (e.g. "GitHub" when only "GitHub Actions" appeared)
+  const prunedCatalog = pruneSubsumedKeywords(
+    [...explicitList, ...autoCandidates],
+    fullScanText,
+    protectedLower
+  );
+
+  // 3. Full-JD dynamic technical phrase extraction (all non-boilerplate sections)
+  const prunedSeen = new Set(prunedCatalog.map((k) => k.toLowerCase()));
+  const dynamicKeywords = extractDynamicJobKeywords(
+    allSegments,
+    prunedSeen,
+    prunedCatalog
+  );
+
+  // Enforce clean 10-20 keyword ceiling for auto-extracted skills while keeping all explicit skills
+  const combined = [...prunedCatalog, ...dynamicKeywords];
+  const explicitCount = explicitList.length;
+  const effectiveCap = Math.max(maxAutoKeywords, explicitCount);
+  const finalResult = combined.slice(0, effectiveCap);
+
+  // 4. Optional grounded AI-enriched keywords (always included on top of deterministic baseline)
+  if (Array.isArray(options?.extraKeywords)) {
+    const finalSeen = new Set(finalResult.map((k) => k.toLowerCase()));
+    for (const extra of options.extraKeywords) {
+      if (typeof extra !== "string") continue;
+      const trimmed = extra.trim();
+      if (!trimmed) continue;
+      const key = trimmed.toLowerCase();
+      if (!finalSeen.has(key)) {
+        finalSeen.add(key);
+        finalResult.push(trimmed);
+      }
+    }
+  }
+
+  return finalResult;
+}
+
 export function matcherHasSkillOrAlias(matcher: SkillTextMatcher, skill: string): boolean {
   if (matcher.has(skill)) return true;
   const aliases = BILINGUAL_SKILL_ALIASES[skill];
@@ -906,9 +1083,53 @@ function candidateHasSkill(
   return matcherHasSkillOrAlias(resumeMatcher, skill);
 }
 
+export interface UnifiedKeywordChecklist {
+  allKeywords: string[];
+  presentKeywords: string[];
+  missingKeywords: string[];
+  coverageScore: number;
+}
+
+export interface UnifiedJobMatchResult {
+  matchScore: number;
+  breakdown: MultidimensionalScoreBreakdown;
+  checklist: UnifiedKeywordChecklist;
+}
+
+/**
+ * Single unified Match Score + Keyword Checklist evaluation path used across
+ * dashboard feed cards, dashboard detail view, Tailoring Sessions, and ATS diagnostics.
+ */
+export function evaluateUnifiedJobMatch(
+  profile: ResumeProfile,
+  job: Partial<JobPosting>,
+  options?: ScoringOptions
+): UnifiedJobMatchResult {
+  const breakdown = computeMultidimensionalMatchScore(profile, job, options);
+  const presentKeywords = breakdown.technicalSkills.matched;
+  const missingKeywords = breakdown.technicalSkills.missing;
+  const allKeywords = [...presentKeywords, ...missingKeywords];
+  const coverageScore =
+    allKeywords.length === 0
+      ? 100
+      : Math.round((presentKeywords.length / allKeywords.length) * 100);
+
+  return {
+    matchScore: breakdown.overall,
+    breakdown,
+    checklist: {
+      allKeywords,
+      presentKeywords,
+      missingKeywords,
+      coverageScore: Math.min(100, Math.max(0, coverageScore)),
+    },
+  };
+}
+
 /**
  * Computes the dynamic 4-axis Match Score and Score Breakdown purely from
- * `(Active Resume, Job Posting, Candidate Citizenship/ITAR)`.
+ * `(Active Resume, Job Posting, Candidate Citizenship/ITAR)` using the unified
+ * bilingual taxonomy and full-JD keyword extraction.
  */
 export function computeMultidimensionalMatchScore(
   profile: ResumeProfile,
@@ -934,7 +1155,7 @@ export function computeMultidimensionalMatchScore(
   const parsedSkillsSet = new Set(parsedSkillsList.map((s) => s.trim().toLowerCase()));
 
   const jobTitle = job.title || "";
-  const jobDesc = job.description || "";
+  const jobDesc = sanitizeJobDescription(job.descriptionHtml || job.description || "");
   const jobFullText = `${jobTitle}\n${jobDesc}`;
 
   // Pre-fold diacritics once per document for fast catalog/keyword scanning
@@ -983,35 +1204,15 @@ export function computeMultidimensionalMatchScore(
   const titleDetails = `${candidateSeniority.label} profile vs. ${jobSeniority.label} role (${Math.round(wordOverlapRatio * 100)}% title alignment)`;
 
   // -------------------------------------------------------------------------
-  // 2. TECHNICAL SKILLS (35% weight) — boundary-safe across Data, Tech, & dormant sectors
+  // 2. TECHNICAL SKILLS (35% weight) — unified 500+ taxonomy + full-JD phrases
   // -------------------------------------------------------------------------
-  const requiredSkillMap = new Map<string, string>();
-  const explicitJobSkills = [
-    ...(job.requiredSkills ?? []),
-    ...(job.keySkillsMatched ?? []),
-    ...(job.keySkillsMissing ?? []),
-  ];
-  for (const rawSkill of explicitJobSkills) {
-    const trimmed = rawSkill.trim();
-    if (!trimmed) continue;
-    const key = trimmed.toLowerCase();
-    if (!requiredSkillMap.has(key)) {
-      requiredSkillMap.set(key, trimmed);
-    }
-  }
-
-  for (const catalogSkill of TECHNICAL_SKILLS_CATALOG) {
-    if (matcherHasSkillOrAlias(jobMatcher, catalogSkill)) {
-      const key = catalogSkill.toLowerCase();
-      if (!requiredSkillMap.has(key)) {
-        requiredSkillMap.set(key, catalogSkill);
-      }
-    }
-  }
+  const allJobKeywords = extractJobKeywords(job, {
+    extraKeywords: options?.extraKeywords,
+  });
 
   const matchedSkills: string[] = [];
   const missingSkills: string[] = [];
-  for (const displaySkill of requiredSkillMap.values()) {
+  for (const displaySkill of allJobKeywords) {
     if (candidateHasSkill(displaySkill, resumeMatcher, parsedSkillsSet, parsedSkillsMatcher)) {
       matchedSkills.push(displaySkill);
     } else {

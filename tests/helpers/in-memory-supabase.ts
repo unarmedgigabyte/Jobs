@@ -199,6 +199,8 @@ function applyRowDefaults(table: CanonicalTableName, input: AnyRow): AnyRow {
           governmentOfficial: false,
           previousEmployerRestriction: false,
           activeInfonavitFonacotLoan: false,
+          workedAtCompanies: [],
+          relativesAtCompanies: [],
         },
         created_at: base.created_at ?? now,
         updated_at: base.updated_at ?? now,
@@ -226,6 +228,9 @@ function applyRowDefaults(table: CanonicalTableName, input: AnyRow): AnyRow {
         is_active: base.is_active ?? false,
         is_master: base.is_master ?? false,
         original_file_path: base.original_file_path ?? null,
+        original_file_mime: base.original_file_mime ?? null,
+        original_file_name: base.original_file_name ?? null,
+        original_docx_path: base.original_docx_path ?? null,
         style_profile: base.style_profile ?? null,
         has_user_edits: base.has_user_edits ?? false,
         created_at: base.created_at ?? now,
@@ -1061,6 +1066,19 @@ export class InMemoryQueryBuilder<
       const conflictCols = this.upsertOptions.onConflict
         ? this.upsertOptions.onConflict.split(",").map((c) => c.trim()).filter(Boolean)
         : ["id"];
+      if (
+        this.operation === "upsert" &&
+        table === "job_postings" &&
+        (conflictCols.length !== 1 || conflictCols[0] !== "id")
+      ) {
+        return {
+          data: null,
+          error: makeError(
+            "42P10",
+            "there is no unique or exclusion constraint matching the ON CONFLICT specification"
+          ),
+        };
+      }
       const uniqueKeys = getUniqueKeys(table);
       const affected: AnyRow[] = [];
 

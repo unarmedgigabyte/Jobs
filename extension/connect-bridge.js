@@ -54,23 +54,35 @@
       label: typeof detail.label === "string" ? detail.label : "",
     };
 
+    const extApi =
+      (typeof globalThis !== "undefined" && (globalThis.browser || globalThis.chrome)) ||
+      (typeof chrome !== "undefined" ? chrome : null);
+    if (!extApi || !extApi.runtime || typeof extApi.runtime.sendMessage !== "function") {
+      return;
+    }
+
+    const handleAck = (response) => {
+      if (extApi.runtime.lastError) return;
+      if (response && response.ok === true && response.ack === true) {
+        window.postMessage(
+          {
+            type: CONNECT_ACK_TYPE,
+            version: 1,
+            connected: true,
+          },
+          window.location.origin
+        );
+      }
+    };
+
     try {
-      chrome.runtime.sendMessage(
+      const maybePromise = extApi.runtime.sendMessage(
         { type: "CONNECT_HANDOFF", payload },
-        (response) => {
-          if (chrome.runtime.lastError) return;
-          if (response && response.ok === true && response.ack === true) {
-            window.postMessage(
-              {
-                type: CONNECT_ACK_TYPE,
-                version: 1,
-                connected: true,
-              },
-              window.location.origin
-            );
-          }
-        }
+        handleAck
       );
+      if (maybePromise && typeof maybePromise.then === "function") {
+        maybePromise.then(handleAck).catch(() => {});
+      }
     } catch {
       // Extension context may be reloaded; user still has manual copy fallback.
     }

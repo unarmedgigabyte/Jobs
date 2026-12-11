@@ -10,9 +10,17 @@ import {
   applyMexicoRegionalCountryFilter,
   mapJobPostingRow,
   mapJobPostingSummaryRow,
-  MAX_PUBLIC_JOBS_LIMIT,
   PUBLIC_JOBS_CACHE_TAG,
 } from "@/lib/public-jobs";
+import {
+  computePaginationRange,
+  computeTotalPages,
+  DEFAULT_FEED_PAGE,
+  DEFAULT_FEED_PAGE_SIZE,
+  normalizeFeedPage,
+  normalizeFeedPageSize,
+  type FeedPageSize,
+} from "@/lib/feed-pagination";
 import {
   listResumeProfiles,
   type ResumeProfilesSupabaseClient,
@@ -35,6 +43,12 @@ import {
 
 export interface DashboardPageData {
   jobs: JobPosting[];
+  /** All Liked and Applied Job Postings hydrated directly from user_job_states across the full catalog. */
+  savedJobs: JobPosting[];
+  page: number;
+  pageSize: FeedPageSize;
+  totalCount: number;
+  totalPages: number;
   totalPublicJobs: number;
   hasMorePublicJobs: boolean;
   fullName: string | null;
@@ -51,6 +65,10 @@ export interface LoadDashboardOptions {
   location?: string | null;
   /** Explicitly override whether global middleman remote boards are included in the DB query. */
   includeGlobalRemoteBoards?: boolean;
+  /** 1-based page number (defaults to 1). */
+  page?: string | number | null;
+  /** Selectable page size (25 or 50; defaults to 25). */
+  pageSize?: string | number | null;
 }
 
 type ProfileDashboardRow = Pick<
@@ -126,18 +144,23 @@ export interface DashboardSupabaseClient {
 interface CachedPublicDashboardJobsResult {
   jobs: JobPosting[];
   total: number;
+  totalCount: number;
+  page: number;
+  pageSize: FeedPageSize;
+  totalPages: number;
 }
 
 async function fetchActiveJobPostingRows(
   client: Pick<DashboardSupabaseClient, "from">,
   includeGlobalRemoteBoards: boolean,
-  offset = 0,
-  limit = MAX_PUBLIC_JOBS_LIMIT
+  page = DEFAULT_FEED_PAGE,
+  pageSize: FeedPageSize = DEFAULT_FEED_PAGE_SIZE
 ): Promise<{
   data: TableRow<"job_postings">[] | null;
   error: { message: string } | null;
   count?: number | null;
 }> {
+  const { from, to } = computePaginationRange(page, pageSize);
   let query = client
     .from("job_postings")
     .select("*", { count: "exact" })
@@ -153,33 +176,49 @@ async function fetchActiveJobPostingRows(
   return query
     .order("posted_at", { ascending: false, nullsFirst: false })
     .order("first_seen_at", { ascending: false })
-    .range(offset, offset + limit - 1);
+    .range(from, to);
 }
 
 const getCachedPublicDashboardJobs = unstable_cache(
   async (
-    includeGlobalRemoteBoards: boolean
+    includeGlobalRemoteBoards: boolean,
+    page: number,
+    pageSize: FeedPageSize
   ): Promise<CachedPublicDashboardJobsResult> => {
     const publicClient =
       createPublicAnonClient() as unknown as Pick<DashboardSupabaseClient, "from">;
     const { data, error, count } = await fetchActiveJobPostingRows(
       publicClient,
-      includeGlobalRemoteBoards
+      includeGlobalRemoteBoards,
+      page,
+      pageSize
     );
     if (error) {
       console.warn(
         "Could not load cached active job_postings from Supabase:",
         error.message
       );
-      return { jobs: [], total: 0 };
+      return {
+        jobs: [],
+        total: 0,
+        totalCount: 0,
+        page,
+        pageSize,
+        totalPages: 0,
+      };
     }
     const jobs = (data ?? []).map(mapJobPostingSummaryRow);
+    const totalCount = typeof count === "number" ? count : jobs.length;
     return {
       jobs,
-      total: typeof count === "number" ? count : jobs.length,
+      total: totalCount,
+      totalCount,
+      page,
+      pageSize,
+      totalPages: computeTotalPages(totalCount, pageSize),
     };
   },
-  ["dashboard-public-job-postings-v2"],
+  ["dashboard-public-job-postings-v3"],
   {
     revalidate: 300,
     tags: [PUBLIC_JOBS_CACHE_TAG],
@@ -189,11 +228,17 @@ const getCachedPublicDashboardJobs = unstable_cache(
 async function loadPublicDashboardJobs(
   supabase: DashboardSupabaseClient,
   useCache: boolean,
-  includeGlobalRemoteBoards: boolean
+  includeGlobalRemoteBoards: boolean,
+  page: number,
+  pageSize: FeedPageSize
 ): Promise<CachedPublicDashboardJobsResult> {
   if (useCache) {
     try {
-      return await getCachedPublicDashboardJobs(includeGlobalRemoteBoards);
+      return await getCachedPublicDashboardJobs(
+        includeGlobalRemoteBoards,
+        page,
+        pageSize
+      );
     } catch {
       // Fallback gracefully when running outside a Next.js incremental cache context
     }
@@ -201,7 +246,9 @@ async function loadPublicDashboardJobs(
 
   const jobsRes = await fetchActiveJobPostingRows(
     supabase,
-    includeGlobalRemoteBoards
+    includeGlobalRemoteBoards,
+    page,
+    pageSize
   );
   if (jobsRes.error) {
     console.warn(
@@ -210,17 +257,23 @@ async function loadPublicDashboardJobs(
     );
   }
   const jobs = (jobsRes.data ?? []).map(mapJobPostingSummaryRow);
+  const totalCount = typeof jobsRes.count === "number" ? jobsRes.count : jobs.length;
   return {
     jobs,
-    total: typeof jobsRes.count === "number" ? jobsRes.count : jobs.length,
+    total: totalCount,
+    totalCount,
+    page,
+    pageSize,
+    totalPages: computeTotalPages(totalCount, pageSize),
   };
 }
 
 /**
  * Loads active Job Postings (filtering out global middleman remote boards inside
- * Supabase before applying page limits for default Mexico/local queries, with
- * Next.js Data Cache invalidated on sync), user preferences (never touching
- * eeo_responses), and cloud Resume Profiles directly from Supabase.
+ * Supabase before applying server-side numbered page limits for default
+ * Mexico/local queries, with Next.js Data Cache invalidated on sync), user
+ * preferences (never touching eeo_responses), and cloud Resume Profiles
+ * directly from Supabase.
  */
 export async function loadDashboardData(
   supabaseClient?: DashboardSupabaseClient,
@@ -229,6 +282,8 @@ export async function loadDashboardData(
   const supabase =
     supabaseClient ?? ((await createClient()) as unknown as DashboardSupabaseClient);
 
+  const page = normalizeFeedPage(options.page);
+  const pageSize = normalizeFeedPageSize(options.pageSize);
   const includeGlobalRemoteBoards =
     options.includeGlobalRemoteBoards ??
     isWorldwideLocationQuery(options.location);
@@ -237,13 +292,18 @@ export async function loadDashboardData(
     loadPublicDashboardJobs(
       supabase,
       !supabaseClient,
-      includeGlobalRemoteBoards
+      includeGlobalRemoteBoards,
+      page,
+      pageSize
     ),
     getRequestAuthUser(supabase),
   ]);
   const jobs = [...publicJobsResult.jobs];
-  const totalPublicJobs = publicJobsResult.total;
-  const hasMorePublicJobs = totalPublicJobs > jobs.length;
+  let savedJobs: JobPosting[] = [];
+  const totalCount = publicJobsResult.totalCount;
+  const totalPages = publicJobsResult.totalPages;
+  const totalPublicJobs = totalCount;
+  const hasMorePublicJobs = page < totalPages;
 
   const user = authRes.data.user;
   const isGuest = !user;
@@ -407,6 +467,79 @@ export async function loadDashboardData(
           job.appliedAt = st?.appliedAt ?? null;
         }
       }
+
+      // Hydrate all Liked and Applied Job Postings across the full catalog
+      // (including roles beyond page 1 or outside the default regional slice)
+      const activeStateEntries = Array.from(jobStateMap.values()).filter(
+        (st) => st.isLiked || st.isApplied
+      );
+      if (activeStateEntries.length > 0) {
+        const loadedById = new Map(jobs.map((job) => [job.id, job]));
+        const missingIds = activeStateEntries
+          .map((st) => st.jobPostingId)
+          .filter((id) => !loadedById.has(id));
+
+        const fetchedSavedById = new Map<string, JobPosting>();
+        if (missingIds.length > 0) {
+          try {
+            const clientAny = supabase as unknown as {
+              from?: (table: string) => {
+                select?: (cols?: string) => {
+                  in?: (
+                    col: string,
+                    vals: string[]
+                  ) => PromiseLike<{
+                    data: TableRow<"job_postings">[] | null;
+                    error: { message: string } | null;
+                  }>;
+                };
+              };
+            };
+            const chunkSize = 100;
+            for (let i = 0; i < missingIds.length; i += chunkSize) {
+              const chunk = missingIds.slice(i, i + chunkSize);
+              const query = clientAny.from?.("job_postings")?.select?.("*");
+              if (!query || typeof query.in !== "function") break;
+              const { data: stateJobRows, error: stateJobsErr } =
+                await query.in("id", chunk);
+              if (stateJobsErr || !Array.isArray(stateJobRows)) continue;
+              for (const row of stateJobRows) {
+                const st = jobStateMap.get(row.id);
+                const mapped =
+                  row.status === "closed"
+                    ? mapJobPostingRow(row)
+                    : mapJobPostingSummaryRow(row);
+                fetchedSavedById.set(row.id, {
+                  ...mapped,
+                  isLiked: st?.isLiked ?? false,
+                  likedAt: st?.likedAt ?? null,
+                  isApplied: st?.isApplied ?? false,
+                  appliedAt: st?.appliedAt ?? null,
+                });
+              }
+            }
+          } catch {
+            // Non-fatal fallback: keep whatever saved jobs were already loaded
+          }
+        }
+
+        savedJobs = activeStateEntries
+          .map((st) => loadedById.get(st.jobPostingId) ?? fetchedSavedById.get(st.jobPostingId))
+          .filter((job): job is JobPosting => Boolean(job))
+          .sort((a, b) => {
+            const aTime = Math.max(
+              Date.parse(a.appliedAt ?? "") || 0,
+              Date.parse(a.likedAt ?? "") || 0,
+              Date.parse(a.postedAt ?? a.firstSeenAt ?? "") || 0
+            );
+            const bTime = Math.max(
+              Date.parse(b.appliedAt ?? "") || 0,
+              Date.parse(b.likedAt ?? "") || 0,
+              Date.parse(b.postedAt ?? b.firstSeenAt ?? "") || 0
+            );
+            return bTime - aTime;
+          });
+      }
     } catch (err) {
       console.warn(
         "Could not load user profile or cloud Resume Profiles for Dashboard:",
@@ -418,6 +551,11 @@ export async function loadDashboardData(
 
   return {
     jobs,
+    savedJobs,
+    page,
+    pageSize,
+    totalCount,
+    totalPages,
     totalPublicJobs,
     hasMorePublicJobs,
     fullName,

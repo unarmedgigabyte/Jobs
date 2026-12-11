@@ -2,8 +2,16 @@ import type { SupabaseWriteErrorLike } from "./user-row-fallback";
 
 export const OPTIONAL_WAVE3_RESUME_PROFILE_COLUMNS = [
   "original_file_path",
+  "original_file_mime",
+  "original_file_name",
+  "original_docx_path",
   "style_profile",
   "has_user_edits",
+] as const;
+
+export const OPTIONAL_JOB_POSTING_EMAIL_COLUMNS = [
+  "apply_method",
+  "recruiter_email",
 ] as const;
 
 export function isMissingColumnSchemaCacheError(
@@ -16,6 +24,38 @@ export function isMissingColumnSchemaCacheError(
     msg.includes("schema cache") &&
     (msg.includes("column") || msg.includes("could not find"))
   );
+}
+
+/**
+ * Returns true when PostgREST (PGRST204) or Postgres (42703) reports that one of
+ * `optionalColumns` does not exist on the target table (older schema or stale cache).
+ */
+export function isMissingOptionalColumnError(
+  error: SupabaseWriteErrorLike | null | undefined,
+  optionalColumns: readonly string[]
+): boolean {
+  if (!error || optionalColumns.length === 0) return false;
+  const msg = (error.message ?? "").toLowerCase();
+  const isMissingColErr =
+    error.code === "PGRST204" ||
+    error.code === "42703" ||
+    (msg.includes("schema cache") &&
+      (msg.includes("column") || msg.includes("could not find"))) ||
+    (msg.includes("column") && msg.includes("does not exist"));
+  if (!isMissingColErr) return false;
+
+  const lowerOptional = optionalColumns.map((col) => col.toLowerCase());
+  if (lowerOptional.some((col) => msg.includes(col))) {
+    return true;
+  }
+
+  // If the error names a specific column that is NOT in optionalColumns, do not match.
+  const quotedCol = msg.match(/(?:column\s+["']|find the ["'])([a-z0-9_]+)["']/i);
+  if (quotedCol && !lowerOptional.includes(quotedCol[1].toLowerCase())) {
+    return false;
+  }
+
+  return true;
 }
 
 export function stripOptionalColumns<TPayload extends Record<string, unknown>>(

@@ -24,6 +24,11 @@ import {
   mergeExtractedJobFrames,
 } from "./lib/clipper.js";
 import { normalizeAppBaseUrl } from "./lib/storage.js";
+import {
+  buildExtensionWebAiReviewUrl,
+  detectWebAiProvider,
+  extractWebAiOutputFromPage,
+} from "./lib/web-ai-capture.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -85,6 +90,16 @@ const clipResultBadge = $("clip-result-badge");
 const clipResultText = $("clip-result-text");
 const btnOpenTailor = $("btn-open-tailor");
 
+// Human-in-the-Loop Web AI Capture controls (Gemini / ChatGPT / Claude)
+const panelWebAi = $("panel-web-ai");
+const webAiProviderBadge = $("web-ai-provider-badge");
+const webAiError = $("web-ai-error");
+const btnCaptureWebAi = $("btn-capture-web-ai");
+const webAiResult = $("web-ai-result");
+const webAiResultBadge = $("web-ai-result-badge");
+const webAiResultText = $("web-ai-result-text");
+const btnReviewWebAi = $("btn-review-web-ai");
+
 const AUTOFILL_RUNTIME_FILES = [
   "lib/normalize.js",
   "lib/ats-adapters.js",
@@ -96,6 +111,7 @@ const AUTOFILL_RUNTIME_FILES = [
 let currentStatus = null;
 let lastExtractedJob = null;
 let lastSavedDashboardUrl = "";
+let lastWebAiReviewUrl = "";
 let activeTabId = null;
 let activeTabFrameIds = [];
 let activeAtsFrameId = null;
@@ -142,7 +158,9 @@ function isRestrictedUrl(url) {
     url.startsWith("chrome://") ||
     url.startsWith("edge://") ||
     url.startsWith("about:") ||
-    url.startsWith("chrome-extension://")
+    url.startsWith("chrome-extension://") ||
+    url.startsWith("moz-extension://") ||
+    url.startsWith("view-source:")
   );
 }
 
@@ -248,6 +266,17 @@ async function getActiveWebTab() {
 
 async function ensureAutofillRuntimeInjected(tabId) {
   try {
+    // Inject clean-room MAIN-world ATS framework bridge (best-effort across Chrome & Firefox MV3)
+    try {
+      await chrome.scripting.executeScript({
+        target: { tabId, allFrames: true },
+        world: "MAIN",
+        files: ["lib/main-world-bridge.js"],
+      });
+    } catch {
+      // Fall back gracefully if browser version restricts MAIN world injection
+    }
+
     const results = await chrome.scripting.executeScript({
       target: { tabId, allFrames: true },
       files: AUTOFILL_RUNTIME_FILES,
@@ -645,6 +674,38 @@ async function scanActiveTabJobPosting() {
   return extracted;
 }
 
+// ─── Human-in-the-Loop Web AI Active-Tab Panel (URL-Only Detection) ──────────
+
+async function syncActiveWebAiPanel() {
+  hide(webAiError);
+  hide(webAiResult);
+  lastWebAiReviewUrl = "";
+
+  const tab = await getActiveWebTab();
+  const provider = tab ? detectWebAiProvider(tab.url || "") : null;
+  if (!provider) {
+    hide(panelWebAi);
+    return null;
+  }
+
+  webAiProviderBadge.textContent = `${provider.label} (${provider.host})`;
+  show(panelWebAi);
+  return provider;
+}
+
+async function refreshActiveTabWorkspace() {
+  // On Web AI tabs (Gemini / ChatGPT / Claude), NEVER inject scripts or scrape
+  // automatically — wait strictly for explicit user click on "Capture to FlowFRU".
+  const webAiProvider = await syncActiveWebAiPanel();
+  if (webAiProvider) {
+    return;
+  }
+  await Promise.all([
+    scanActiveTabJobPosting(),
+    scanActiveTabAutofill({ autoSwitchTab: true }),
+  ]);
+}
+
 async function renderByStatus(status) {
   currentStatus = status;
 
@@ -671,10 +732,7 @@ async function renderByStatus(status) {
 
   renderConnectedStatus(status);
   showView(viewMain);
-  await Promise.all([
-    scanActiveTabJobPosting(),
-    scanActiveTabAutofill({ autoSwitchTab: true }),
-  ]);
+  await refreshActiveTabWorkspace();
 }
 
 // ─── Event Listeners ─────────────────────────────────────────────────────────
@@ -748,6 +806,7 @@ btnFillStep.addEventListener("click", async () => {
       {
         profileData: profileRes.data,
         onlyEmpty: false,
+        company: liveScan?.jobContext?.company || lastExtractedJob?.company || "",
       },
       activeAtsFrameId
     );
@@ -1093,6 +1152,86 @@ btnOpenTailor.addEventListener("click", () => {
   chrome.tabs.create({ url: lastSavedDashboardUrl });
 });
 
+if (btnCaptureWebAi) {
+  btnCaptureWebAi.addEventListener("click", async () => {
+    hide(webAiError);
+    hide(webAiResult);
+
+    const tab = await getActiveWebTab();
+    const provider = tab ? detectWebAiProvider(tab.url || "") : null;
+    if (!tab || !provider) {
+      webAiError.textContent =
+        "Switch to an active Gemini, ChatGPT, or Claude chat tab first.";
+      show(webAiError);
+      return;
+    }
+
+    btnCaptureWebAi.disabled = true;
+    btnCaptureWebAi.textContent = "Capturing…";
+
+    let extracted = null;
+    try {
+      const results = await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        func: extractWebAiOutputFromPage,
+      });
+      extracted = Array.isArray(results) && results[0] ? results[0].result : null;
+    } catch {
+      extracted = null;
+    }
+
+    if (!extracted || !extracted.ok) {
+      btnCaptureWebAi.disabled = false;
+      btnCaptureWebAi.textContent = "Capture to FlowFRU";
+      webAiError.textContent =
+        (extracted && extracted.error) ||
+        "Could not find a FlowFRU JSON block in the active Web AI response.";
+      show(webAiError);
+      return;
+    }
+
+    const importRes = await sendBackgroundMessage("IMPORT_WEB_AI_CAPTURE", {
+      rawOutput: extracted.rawJson,
+      sourceProvider: provider.id,
+      sourceUrl: tab.url || "",
+      saveMemories: true,
+    });
+
+    btnCaptureWebAi.disabled = false;
+    btnCaptureWebAi.textContent = "Capture to FlowFRU";
+
+    if (!importRes.ok) {
+      webAiError.textContent =
+        importRes.error || "Could not import captured Web AI output into FlowFRU.";
+      show(webAiError);
+      return;
+    }
+
+    const baseReviewUrl =
+      importRes.reviewUrl ||
+      `${currentStatus?.appBaseUrl || "http://localhost:3000"}/memory?review=extension`;
+    const reviewHandoff = buildExtensionWebAiReviewUrl(baseReviewUrl, {
+      ...importRes,
+      sourceProvider: importRes.sourceProvider || provider.id,
+      providerLabel: provider.label,
+    });
+    lastWebAiReviewUrl = reviewHandoff.url;
+
+    webAiResultBadge.textContent = reviewHandoff.tooLarge
+      ? "Paste Needed"
+      : "Ready for Review";
+    webAiResultText.textContent = reviewHandoff.previewSummary;
+    show(webAiResult);
+  });
+}
+
+if (btnReviewWebAi) {
+  btnReviewWebAi.addEventListener("click", () => {
+    if (!lastWebAiReviewUrl) return;
+    chrome.tabs.create({ url: lastWebAiReviewUrl });
+  });
+}
+
 // Listen for multi-step ATS wizard transitions reported by the active tab runtime
 if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage) {
   chrome.runtime.onMessage.addListener((message) => {
@@ -1108,10 +1247,7 @@ if (typeof chrome !== "undefined" && chrome.tabs) {
     chrome.tabs.onActivated.addListener((activeInfo) => {
       activeTabId = activeInfo.tabId;
       if (currentStatus?.connected) {
-        void Promise.all([
-          scanActiveTabJobPosting(),
-          scanActiveTabAutofill({ autoSwitchTab: true }),
-        ]);
+        void refreshActiveTabWorkspace();
       }
     });
   }
@@ -1122,10 +1258,7 @@ if (typeof chrome !== "undefined" && chrome.tabs) {
         currentStatus?.connected &&
         (changeInfo.status === "complete" || typeof changeInfo.url === "string")
       ) {
-        void Promise.all([
-          scanActiveTabJobPosting(),
-          scanActiveTabAutofill({ autoSwitchTab: true }),
-        ]);
+        void refreshActiveTabWorkspace();
       }
     });
   }

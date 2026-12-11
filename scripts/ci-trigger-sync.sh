@@ -8,7 +8,7 @@
 #        MAX_Q (optional; integer 1..5, only sent when set)
 set -euo pipefail
 
-CADENCE="${1:?cadence argument required (direct|quota)}"
+CADENCE="${1:?cadence argument required (fast|full|direct|quota)}"
 
 if [ -z "${APP_URL:-}" ] || [ -z "${CRON_SECRET:-}" ]; then
   echo "ERROR: Configure NEXT_PUBLIC_SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY (recommended) or APP_URL + CRON_SECRET." >&2

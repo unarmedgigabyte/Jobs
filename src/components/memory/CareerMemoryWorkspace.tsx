@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { FIELD, SELECT_FIELD } from "@/lib/field-styles";
 import {
   filterCareerMemories,
@@ -16,17 +16,34 @@ import {
   type CareerMemoryFormValues,
 } from "./CareerMemoryModal";
 import { CareerInterviewModal } from "./CareerInterviewModal";
+import { GuidedQuestionCardsModal } from "./GuidedQuestionCardsModal";
+import { WebAiPromptModal } from "@/components/ai/WebAiPromptModal";
+import {
+  parseExtensionCaptureHash,
+  serializeExtensionCaptureForImporter,
+  type ExtensionWebAiCapturePayload,
+  type WebAiActiveResumeInput,
+} from "@/lib/web-ai-prompt";
 import {
   CAREER_INTERVIEW_PHASE_LABELS,
   type CareerInterviewSessionRecord,
 } from "@/lib/career-interview-types";
+
+export interface ExtensionReviewBannerState {
+  active: boolean;
+  sourceProvider?: string | null;
+  captureTooLarge?: boolean;
+}
 
 export interface CareerMemoryWorkspaceProps {
   initialMemories: CareerMemoryRecord[];
   initialInterviewSessions?: CareerInterviewSessionRecord[];
   roleOptions: LinkedRoleOption[];
   activeResumeName?: string | null;
+  activeResume?: (WebAiActiveResumeInput & { id?: string }) | null;
   initialLoadError?: string | null;
+  initialExtensionReview?: ExtensionReviewBannerState | null;
+  initialExtensionCaptureHash?: string | null;
 }
 
 const PROVENANCE_LABELS: Record<CareerMemoryProvenance, string> = {
@@ -40,19 +57,44 @@ export function CareerMemoryWorkspace({
   initialInterviewSessions = [],
   roleOptions,
   activeResumeName = null,
+  activeResume = null,
   initialLoadError = null,
+  initialExtensionReview = null,
+  initialExtensionCaptureHash = null,
 }: CareerMemoryWorkspaceProps) {
+  const initialParsedCapture = useMemo<ExtensionWebAiCapturePayload | null>(
+    () => parseExtensionCaptureHash(initialExtensionCaptureHash),
+    [initialExtensionCaptureHash]
+  );
+
   const [memories, setMemories] = useState<CareerMemoryRecord[]>(initialMemories);
   const [interviewSessions, setInterviewSessions] = useState<
     CareerInterviewSessionRecord[]
   >(initialInterviewSessions);
   const [interviewModalOpen, setInterviewModalOpen] = useState(false);
+  const [guidedCardsOpen, setGuidedCardsOpen] = useState(false);
+  const [extensionReview, setExtensionReview] =
+    useState<ExtensionReviewBannerState | null>(
+      initialExtensionReview?.active ? initialExtensionReview : null
+    );
+  const [capturedTailoredPayload, setCapturedTailoredPayload] =
+    useState<ExtensionWebAiCapturePayload | null>(
+      initialParsedCapture?.tailoredResume ? initialParsedCapture : null
+    );
+  const [extensionImportRaw, setExtensionImportRaw] = useState<string>(() =>
+    initialParsedCapture?.tailoredResume
+      ? serializeExtensionCaptureForImporter(initialParsedCapture)
+      : ""
+  );
+  const [extensionImporterOpen, setExtensionImporterOpen] = useState<boolean>(
+    Boolean(initialParsedCapture?.tailoredResume)
+  );
   const [activeInterviewSessionId, setActiveInterviewSessionId] = useState<
     string | null
   >(null);
   const [kindFilter, setKindFilter] = useState<"all" | CareerMemoryKind>("all");
   const [statusFilter, setStatusFilter] = useState<"all" | CareerMemoryStatus>(
-    "all"
+    initialExtensionReview?.active ? "draft" : "all"
   );
   const [skillFilter, setSkillFilter] = useState<string>("");
   const [searchQuery, setSearchQuery] = useState<string>("");
@@ -79,6 +121,51 @@ export function CareerMemoryWorkspace({
     initialLoadError
   );
   const [bannerSuccess, setBannerSuccess] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const isExtensionReview = params.get("review") === "extension";
+    const sourceProvider = params.get("source")?.trim() || null;
+    const captureTooLarge =
+      params.get("captureTooLarge") === "1" ||
+      params.get("captureTooLarge") === "true";
+
+    if (isExtensionReview) {
+      setExtensionReview({
+        active: true,
+        sourceProvider,
+        captureTooLarge,
+      });
+      setStatusFilter("draft");
+    }
+
+    const rawHash = window.location.hash;
+    if (rawHash) {
+      const parsed = parseExtensionCaptureHash(rawHash);
+      if (parsed) {
+        if (typeof window.history?.replaceState === "function") {
+          window.history.replaceState(
+            null,
+            "",
+            `${window.location.pathname}${window.location.search}`
+          );
+        }
+        if (!isExtensionReview) {
+          setExtensionReview({
+            active: true,
+            sourceProvider: parsed.sourceProvider,
+            captureTooLarge: false,
+          });
+        }
+        if (parsed.tailoredResume) {
+          setCapturedTailoredPayload(parsed);
+          setExtensionImportRaw(serializeExtensionCaptureForImporter(parsed));
+          setExtensionImporterOpen(true);
+        }
+      }
+    }
+  }, []);
 
   const allSkills = useMemo(() => {
     const map = new Map<string, string>();
@@ -407,6 +494,14 @@ export function CareerMemoryWorkspace({
 
           <button
             type="button"
+            onClick={() => setGuidedCardsOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-semibold text-emerald-800 shadow-2xs transition-colors hover:bg-emerald-100"
+          >
+            <span>Guided Question Cards ($0)</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => openCareerInterview(null)}
             className="inline-flex items-center gap-1.5 rounded-full border border-sky-deep/30 bg-sky-soft/70 px-4 py-2.5 text-sm font-semibold text-sky-deep shadow-2xs transition-colors hover:bg-sky-soft"
           >
@@ -423,6 +518,80 @@ export function CareerMemoryWorkspace({
           </button>
         </div>
       </div>
+
+      {/* Browser Extension Web AI Capture Review Banner */}
+      {extensionReview?.active && (
+        <section
+          data-testid="extension-review-banner"
+          aria-label="Browser Extension capture review"
+          className="rounded-3xl border border-amber-300 bg-amber-50/80 p-4 shadow-2xs"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="rounded-full border border-amber-300 bg-white px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-800">
+                  Browser Extension Capture
+                </span>
+                {extensionReview.sourceProvider && (
+                  <span className="text-xs font-semibold text-amber-900">
+                    Source: {extensionReview.sourceProvider}
+                  </span>
+                )}
+              </div>
+              <h2 className="font-display text-sm font-bold text-ink">
+                Review {counts.draft} draft Career Memory{" "}
+                {counts.draft === 1 ? "card" : "cards"} before verifying
+              </h2>
+              <p className="text-xs text-slate">
+                Extension captures always land as Draft cards and never modify
+                your Resume Profiles directly. Verify the draft cards below
+                {capturedTailoredPayload?.tailoredResume
+                  ? " and inspect your captured tailored Resume Profile updates."
+                  : "."}
+              </p>
+              {extensionReview.captureTooLarge && (
+                <p className="text-xs font-semibold text-amber-900">
+                  The captured tailored resume exceeded the 16KB link limit —
+                  open the Paste-Back Importer and paste the JSON block directly
+                  to review and apply resume updates.
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {statusFilter !== "draft" && counts.draft > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setStatusFilter("draft")}
+                  className="rounded-full border border-amber-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-100"
+                >
+                  Show Drafts ({counts.draft})
+                </button>
+              )}
+              {(capturedTailoredPayload?.tailoredResume ||
+                extensionReview.captureTooLarge) && (
+                <button
+                  type="button"
+                  onClick={() => setExtensionImporterOpen(true)}
+                  className="rounded-full bg-sky-deep px-4 py-1.5 text-xs font-semibold text-white shadow-2xs transition-colors hover:bg-sky"
+                >
+                  {capturedTailoredPayload?.tailoredResume
+                    ? "Review Tailored Resume"
+                    : "Open Paste-Back Importer"}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setExtensionReview(null)}
+                aria-label="Dismiss extension review banner"
+                className="rounded-full border border-line bg-white px-3 py-1.5 text-xs font-semibold text-slate hover:text-ink"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* Resumable Career Interviews Strip */}
       {resumableInterviewSessions.length > 0 && (
@@ -853,6 +1022,28 @@ export function CareerMemoryWorkspace({
         </div>
       )}
 
+      {/* Browser Extension Web AI Capture Tailored Resume Review Modal */}
+      <WebAiPromptModal
+        isOpen={extensionImporterOpen}
+        mode="tailor"
+        initialTab="import"
+        initialImportRaw={extensionImportRaw}
+        activeResume={activeResume}
+        careerMemories={memories}
+        resumeApplyBehavior="save"
+        onClose={() => setExtensionImporterOpen(false)}
+        onMemoriesImported={(saved) => {
+          if (saved.length > 0) {
+            setMemories((prev) => mergeCareerMemories(prev, saved));
+          }
+        }}
+        onTailoredResumeImported={() => {
+          setBannerSuccess(
+            "Saved tailored Resume Profile as your Active Resume."
+          );
+        }}
+      />
+
       {/* Career Interview Modal */}
       <CareerInterviewModal
         open={interviewModalOpen}
@@ -862,10 +1053,23 @@ export function CareerMemoryWorkspace({
         }}
         roleOptions={roleOptions}
         activeResumeName={activeResumeName}
+        activeResume={activeResume}
+        careerMemories={memories}
         initialSessionId={activeInterviewSessionId}
         existingSessions={interviewSessions}
         onSessionChanged={handleInterviewSessionChanged}
         onMemoriesChanged={handleInterviewMemoriesChanged}
+      />
+
+      {/* $0 Built-In Guided Question Cards Modal */}
+      <GuidedQuestionCardsModal
+        open={guidedCardsOpen}
+        onClose={() => setGuidedCardsOpen(false)}
+        roleOptions={roleOptions}
+        onMemoryCreated={(saved) => {
+          setMemories((prev) => mergeCareerMemories(prev, [saved]));
+          setBannerSuccess("Saved verified Career Memory card via Guided Question Cards.");
+        }}
       />
 
       {/* Create / Edit Modal */}

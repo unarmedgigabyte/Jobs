@@ -410,7 +410,7 @@ test("Slice 3: unified Tailoring Harness client enforces BYOK auth (401/422), se
       (err: unknown) =>
         err instanceof LlmClientError &&
         err.status === 422 &&
-        /BYOK/i.test(err.message)
+        /AI Connection|BYOK/i.test(err.message)
     );
     assert.equal(upstreamCalledWithoutKey, false);
 

@@ -357,6 +357,109 @@
     },
   };
 
+  // ─── 5b. Oracle Cloud HCM Adapter ────────────────────────────────────────
+
+  const oracle = {
+    name: "Oracle Cloud HCM",
+    key: "oracle",
+
+    match(url, doc) {
+      if (/oraclecloud\.com/i.test(String(url || ""))) return true;
+      return (
+        safeQuery(doc, ".oj-select-single, [data-oj-context], .apply-flow-content") !== null
+      );
+    },
+
+    getFormRoot(doc) {
+      return (
+        safeQuery(doc, ".apply-flow-content") ||
+        safeQuery(doc, "form") ||
+        doc
+      );
+    },
+
+    getFieldMap() {
+      return {
+        '[data-qa*="firstName"], input[name*="firstName"]': "first_name",
+        '[data-qa*="lastName"], input[name*="lastName"]': "last_name",
+        '[data-qa*="email"], input[name*="email"]': "email",
+        '[data-qa*="phone"], input[name*="phone"]': "phone",
+        '[data-qa*="addressLine1"]': "address_line_1",
+        '[data-qa*="city"]': "city",
+        '[data-qa*="postalCode"]': "postal_code",
+        '[data-qa*="country"]': "country",
+        'input[type="file"][id*="resume"], input[type="file"][name*="resume"]': "resume",
+      };
+    },
+
+    getNextStepIndicator(doc) {
+      return (
+        safeQuery(doc, 'button[data-qa*="next"], button[id*="next-step"]') ||
+        null
+      );
+    },
+
+    getResumeUploadContainers(doc) {
+      return safeQueryAll(
+        doc,
+        '[data-qa*="resume"], [class*="resume-upload"], [class*="attachment"]'
+      );
+    },
+
+    enhanceField(field) {
+      return field;
+    },
+  };
+
+  // ─── 5c. SAP SuccessFactors Adapter ───────────────────────────────────────
+
+  const successfactors = {
+    name: "SAP SuccessFactors",
+    key: "successfactors",
+
+    match(url, doc) {
+      if (/successfactors\.(?:com|eu)/i.test(String(url || ""))) return true;
+      return (
+        safeQuery(doc, ".sapMSelect, .sapMComboBox, [id*='rcmCandidate']") !== null
+      );
+    },
+
+    getFormRoot(doc) {
+      return (
+        safeQuery(doc, "#rcmApplyForm") ||
+        safeQuery(doc, "form") ||
+        doc
+      );
+    },
+
+    getFieldMap() {
+      return {
+        'input[id*="firstName"], input[name="firstName"]': "first_name",
+        'input[id*="lastName"], input[name="lastName"]': "last_name",
+        'input[id*="contactEmail"], input[name="contactEmail"]': "email",
+        'input[id*="cellPhone"], input[name="cellPhone"]': "phone",
+        'input[id*="city"], input[name="city"]': "city",
+        'input[id*="zip"], input[name="zip"]': "postal_code",
+        'input[type="file"][id*="resume"], input[type="file"][name*="resume"]': "resume",
+      };
+    },
+
+    getNextStepIndicator(doc) {
+      return safeQuery(doc, 'button[id*="next"], button[title*="Next"]') || null;
+    },
+
+    getResumeUploadContainers(doc) {
+      return safeQueryAll(
+        doc,
+        '[id*="resume"], .sapMUploadCollection, [class*="attachment"]'
+      );
+    },
+
+    enhanceField(field) {
+      return field;
+    },
+  };
+
   // ─── 6. Generic Heuristic Fallback Adapter ────────────────────────────────
 
   const GENERIC_ADAPTER = {
@@ -398,9 +501,10 @@
   };
 
   const ATS_ADAPTERS = [workday, greenhouse, lever, ashby, workable];
+  const EXTENDED_ATS_ADAPTERS = [oracle, successfactors];
 
   function detectAtsAdapter(url, doc) {
-    for (const adapter of ATS_ADAPTERS) {
+    for (const adapter of [...ATS_ADAPTERS, ...EXTENDED_ATS_ADAPTERS]) {
       try {
         if (adapter.match(url, doc)) return adapter;
       } catch {
@@ -416,12 +520,15 @@
 
   return {
     ATS_ADAPTERS,
+    EXTENDED_ATS_ADAPTERS,
     GENERIC_ADAPTER,
     workday,
     greenhouse,
     lever,
     ashby,
     workable,
+    oracle,
+    successfactors,
     detectAtsAdapter,
     listAtsAdapters,
   };

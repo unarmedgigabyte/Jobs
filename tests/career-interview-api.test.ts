@@ -142,8 +142,8 @@ test("Slice 2: Standalone and job-contextual session creation, pause/reload/resu
 
   await saveByokCredentials(
     {
-      provider: "openrouter",
-      apiKey: "sk-or-test-alice-key",
+      provider: "openai",
+      apiKey: "sk-proj-test-alice-key-1234",
     },
     { supabase: aliceClient }
   );
@@ -672,16 +672,12 @@ test("Ticket #90: streamProviderCompletion streams tokens across all 5 AI Connec
     "gemini-2.5-flash"
   );
   assert.equal(
-    resolveFastNonReasoningModel("openrouter", "deepseek/deepseek-r1:free"),
-    "openrouter/free"
-  );
-  assert.equal(
     resolveFastNonReasoningModel("custom_openai", "local-llama-3"),
     "local-llama-3"
   );
 
-  // OpenAI / OpenRouter / Custom OpenAI SSE format
-  for (const provider of ["openai", "openrouter", "custom_openai"] as const) {
+  // OpenAI / Custom OpenAI SSE format
+  for (const provider of ["openai", "custom_openai"] as const) {
     const tokens: string[] = [];
     const res = await streamProviderCompletion({
       provider,

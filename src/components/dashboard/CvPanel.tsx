@@ -27,28 +27,42 @@ export function CvPanel({
   const hasCv = activeProfile !== null || fullName !== null;
 
   return (
-    <div className="flex h-full flex-col">
-      <div className="flex items-center justify-between">
+    <div className="flex h-full min-w-0 flex-col">
+      <div className="flex items-center justify-between gap-2">
         <h2 className="font-display text-lg text-ink">Active Resume</h2>
         <Link
           href="/cv-customizer"
-          className="text-xs font-medium text-sky-deep hover:underline"
+          className="shrink-0 text-xs font-medium text-sky-deep hover:underline"
         >
           Manage ({profiles.length}/5)
         </Link>
       </div>
 
-      <div className="mt-4 rounded-2xl bg-white p-5 shadow-md shadow-ink/5">
+      <div className="mt-4 min-w-0 overflow-hidden rounded-2xl bg-white p-5 shadow-md shadow-ink/5">
         <WindLines className="mb-3 h-6 w-full text-sky" />
         {activeProfile ? (
           <>
-            <div className="flex items-center justify-between gap-2">
-              <p className="font-display text-base text-ink">{activeProfile.name}</p>
-              <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+            <div className="flex min-w-0 items-center justify-between gap-2">
+              <p
+                data-testid="active-resume-name"
+                title={activeProfile.name}
+                className="min-w-0 flex-1 truncate font-display text-base text-ink"
+              >
+                {activeProfile.name}
+              </p>
+              <span
+                data-testid="active-resume-badge"
+                className="shrink-0 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700"
+              >
                 Active
               </span>
             </div>
-            <p className="mt-0.5 text-xs text-slate">{activeProfile.targetRole}</p>
+            <p
+              title={activeProfile.targetRole}
+              className="mt-0.5 truncate text-xs text-slate"
+            >
+              {activeProfile.targetRole}
+            </p>
 
             {profiles.length > 1 && onSelectActiveProfile && (
               <div className="mt-3">
@@ -99,7 +113,7 @@ export function CvPanel({
           </>
         ) : hasCv ? (
           <>
-            <p className="font-display text-base text-ink">{fullName}</p>
+            <p className="truncate font-display text-base text-ink">{fullName}</p>
             <p className="mt-1 text-xs text-slate">
               Create or upload a Resume Profile to unlock live Match Scores.
             </p>

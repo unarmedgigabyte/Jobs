@@ -62,7 +62,13 @@ export function JourneyScene() {
             Join for free
           </Link>
           <div className="mt-12 w-full max-w-md border-t border-white/20 pt-6 text-xs text-white/60">
-            hello@4u.app · FlowFRU, built for Phase 1
+            hello@4u.app · FlowFRU, built for Phase 1 ·{" "}
+            <Link
+              href="/privacy"
+              className="underline decoration-white/40 underline-offset-4 transition-colors hover:text-white"
+            >
+              Privacy Policy
+            </Link>
           </div>
         </div>
       </section>

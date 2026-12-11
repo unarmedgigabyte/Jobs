@@ -292,7 +292,7 @@ test("Slice 3: handleExportAccountData enforces auth and returns complete JSON e
   await serviceClient.from("users").insert({
     id: userId,
     email: "export-user@flowfru.test",
-    byok_credentials_encrypted: { openrouter: { ciphertext: "secret" } },
+    byok_credentials_encrypted: { gemini: { ciphertext: "secret" } },
   });
   await serviceClient.from("profiles").insert({
     user_id: userId,
@@ -587,8 +587,8 @@ test("Slice 3b: handleDeleteAccount fallback buckets include resume-originals wh
   ]);
 });
 
-test("Slice 4: SettingsWorkspace renders Account & Security, AI Connection, Browser Extension, and Privacy & Data sections", () => {
-  const html = renderToStaticMarkup(
+test("Slice 4: SettingsWorkspace hides Browser Extension card, links Privacy Policy to /privacy, and shows discreet revoke action only when active tokens exist", () => {
+  const htmlWithActiveToken = renderToStaticMarkup(
     React.createElement(SettingsWorkspace, {
       account: {
         email: "ada@flowfru.test",
@@ -609,27 +609,71 @@ test("Slice 4: SettingsWorkspace renders Account & Security, AI Connection, Brow
     })
   );
 
-  assert.match(html, /Account &amp; Security/);
-  assert.match(html, /ada@flowfru\.test/);
-  assert.match(html, /Google/);
-  assert.match(html, /Sign Out of All Devices/);
-  assert.match(html, /AI Connection/);
-  assert.match(html, /OpenRouter/);
-  assert.match(html, /Google AI Studio/);
-  assert.match(html, /Browser Extension/);
-  assert.match(html, /Personal Chrome/);
-  assert.match(html, /Privacy &amp; Data/);
-  assert.match(html, /Privacy Policy/);
-  assert.match(html, /Export My Data/);
-  assert.match(html, /\/api\/account\/export/);
-  assert.match(html, /Clear Voluntary EEO/);
-  assert.match(html, /Delete Account/);
-  assert.match(html, /placeholder="DELETE"/);
+  assert.match(htmlWithActiveToken, /Account &amp; Security/);
+  assert.match(htmlWithActiveToken, /ada@flowfru\.test/);
+  assert.match(htmlWithActiveToken, /Google/);
+  assert.match(htmlWithActiveToken, /Sign Out of All Devices/);
+  assert.match(htmlWithActiveToken, /AI Connection/);
+  assert.match(htmlWithActiveToken, /Google Gemini/);
+  assert.match(htmlWithActiveToken, /Anthropic/);
+  assert.match(htmlWithActiveToken, /OpenAI/);
+  assert.equal(/OpenRouter/i.test(htmlWithActiveToken), false);
+  assert.match(htmlWithActiveToken, /Privacy &amp; Data/);
+  assert.match(htmlWithActiveToken, /Privacy Policy/);
+  assert.match(htmlWithActiveToken, /href="\/privacy"/);
+  assert.match(htmlWithActiveToken, /Export My Data/);
+  assert.match(htmlWithActiveToken, /\/api\/account\/export/);
+  assert.match(htmlWithActiveToken, /Clear Voluntary EEO/);
+  assert.match(htmlWithActiveToken, /Delete Account/);
+  assert.match(htmlWithActiveToken, /placeholder="DELETE"/);
+
+  // Browser Extension management card must be removed from Settings
+  assert.ok(!htmlWithActiveToken.includes('id="extension-connection"'));
+  assert.ok(!htmlWithActiveToken.includes("Connect Extension"));
+  assert.ok(!htmlWithActiveToken.includes("Extension Connection"));
+  assert.ok(!htmlWithActiveToken.includes("Personal Chrome"));
+
+  // Discreet revoke action appears inside Privacy & Data when active tokens exist
+  assert.match(htmlWithActiveToken, /Revoke Browser Extension access/);
+
+  // When no active tokens exist (empty or only revoked), no revoke link appears
+  const htmlNoTokens = renderToStaticMarkup(
+    React.createElement(SettingsWorkspace, {
+      account: {
+        email: "ada@flowfru.test",
+        provider: "google",
+        providerLabel: "Google",
+        hasPasswordAuth: false,
+      },
+      initialExtensionTokens: [
+        {
+          id: "tok-revoked-1",
+          label: "Old Chrome",
+          tokenPrefix: "ffru_ext_00001111",
+          lastUsedAt: null,
+          revokedAt: "2026-12-02T10:00:00.000Z",
+          createdAt: "2026-12-01T10:00:00.000Z",
+        },
+      ],
+    })
+  );
+  assert.ok(!htmlNoTokens.includes("Revoke Browser Extension"));
+  assert.ok(!htmlNoTokens.includes("active Browser Extension"));
+  assert.ok(!htmlNoTokens.includes('id="extension-connection"'));
 
   const loadingHtml = renderToStaticMarkup(React.createElement(SettingsLoading));
   assert.match(loadingHtml, /role="status"/);
   assert.match(loadingHtml, /aria-busy="true"/);
   assert.match(loadingHtml, /animate-pulse/);
+
+  const settingsWorkspaceSource = readFileSync(
+    join(process.cwd(), "src/components/settings/SettingsWorkspace.tsx"),
+    "utf8"
+  );
+  assert.ok(
+    !settingsWorkspaceSource.includes("ExtensionConnectionCard"),
+    "SettingsWorkspace must no longer render ExtensionConnectionCard"
+  );
 
   const profileWorkspaceSource = readFileSync(
     join(process.cwd(), "src/components/profile/ProfileWorkspace.tsx"),

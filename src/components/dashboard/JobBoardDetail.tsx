@@ -20,7 +20,7 @@ import {
   fetchResumeProfiles,
   type ResumeProfilesPayload,
 } from "@/lib/resume-profiles-client";
-import { computeMultidimensionalMatchScore } from "@/lib/scoring";
+import { evaluateUnifiedJobMatch } from "@/lib/scoring";
 import { getSectorById } from "@/lib/sectors";
 import type { CandidateDashboardContext } from "@/lib/dashboard-jobs";
 import { buildJobTailorPath, buildGuestAuthHref } from "@/lib/redirect-next";
@@ -135,13 +135,15 @@ export function JobBoardDetail({
       ? propActiveProfile
       : profiles.find((p) => p.isActive) ?? profiles[0] ?? null;
 
-  const matchBreakdown: MultidimensionalScoreBreakdown | null =
+  const unifiedMatch =
     !isGuest && selectedProfile
-      ? computeMultidimensionalMatchScore(selectedProfile, job, {
+      ? evaluateUnifiedJobMatch(selectedProfile, job, {
           candidateCitizenship: candidate?.primaryCitizenship,
           secondaryCitizenship: candidate?.secondaryCitizenship,
         })
       : null;
+  const matchBreakdown: MultidimensionalScoreBreakdown | null =
+    unifiedMatch?.breakdown ?? null;
 
   const tailoringPotential = useMemo(() => {
     if (isGuest || !selectedProfile || !matchBreakdown) {
@@ -181,12 +183,12 @@ export function JobBoardDetail({
     [tailoringPotential]
   );
 
-  const displayScore = matchBreakdown ? matchBreakdown.overall : job.matchScore;
-  const matchedSkills = matchBreakdown
-    ? matchBreakdown.technicalSkills.matched
+  const displayScore = unifiedMatch ? unifiedMatch.matchScore : job.matchScore;
+  const matchedSkills = unifiedMatch
+    ? unifiedMatch.checklist.presentKeywords
     : job.keySkillsMatched;
-  const missingSkills = matchBreakdown
-    ? matchBreakdown.technicalSkills.missing
+  const missingSkills = unifiedMatch
+    ? unifiedMatch.checklist.missingKeywords
     : job.requiredSkills ?? job.keySkillsMissing;
 
   const isClosed = job.status === "closed";
@@ -253,14 +255,18 @@ export function JobBoardDetail({
     <>
       <motion.div
         key={job.id}
+        data-testid="job-detail-card"
         initial={{ opacity: 0, y: 6 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.16, ease: "easeOut" }}
-        className="flex max-h-full min-w-0 flex-col overflow-hidden rounded-2xl border border-line bg-white shadow-md shadow-ink/5"
+        className="flex max-h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-line bg-white shadow-md shadow-ink/5"
       >
-        {/* Top Utility Bar: Original Employer Link + Back/Close */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-surface-raised/45 px-5 py-3">
-          <div className="flex items-center gap-2">
+        {/* Top Utility Bar: Back/Close + Direct Employer + Mark Applied + Original Employer Link */}
+        <div
+          data-testid="job-detail-top-bar"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-surface-raised/45 px-5 py-3"
+        >
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={onBack}
@@ -274,6 +280,21 @@ export function JobBoardDetail({
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                 Direct employer
               </span>
+            )}
+            {!isGuest && (
+              <button
+                type="button"
+                data-testid="job-detail-applied-btn"
+                aria-pressed={isApplied}
+                onClick={() => onToggleApplied?.(job.id, !isApplied)}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
+                  isApplied
+                    ? "border-emerald-600 bg-emerald-600 text-white shadow-2xs hover:bg-emerald-700"
+                    : "border-line bg-white text-slate hover:border-sky-deep/35 hover:text-ink"
+                }`}
+              >
+                {isApplied ? "Applied" : "Mark Applied"}
+              </button>
             )}
           </div>
 
@@ -293,7 +314,7 @@ export function JobBoardDetail({
         </div>
 
         {/* Jobright-Style Header */}
-        <div className="border-b border-line px-5 py-5 sm:px-6">
+        <div className="shrink-0 border-b border-line px-5 py-5 sm:px-6">
           <div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
             <div className="flex min-w-0 flex-1 items-start gap-3.5">
               <CompanyBadge company={job.company} sourceUrl={job.url} size="lg" />
@@ -493,7 +514,10 @@ export function JobBoardDetail({
         </div>
 
         {/* Scrollable Tab Body */}
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5 sm:px-6">
+        <div
+          data-testid="job-detail-body-scroll"
+          className="min-h-0 flex-1 overflow-y-auto px-5 py-5 sm:px-6"
+        >
           {tailorSuccess && (
             <div className="mb-4 flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-800">
               <span>✓ {tailorSuccess}</span>
@@ -558,8 +582,14 @@ export function JobBoardDetail({
                         : "Skills & Keyword Highlights"}
                     </h3>
                     {!isGuest && selectedProfile && (
-                      <span className="text-[11px] font-medium text-slate">
-                        vs. <strong className="text-ink">{selectedProfile.name}</strong>
+                      <span className="inline-flex min-w-0 max-w-[55%] items-center gap-1 text-[11px] font-medium text-slate">
+                        <span className="shrink-0">vs.</span>
+                        <strong
+                          title={selectedProfile.name}
+                          className="min-w-0 truncate text-ink"
+                        >
+                          {selectedProfile.name}
+                        </strong>
                       </span>
                     )}
                   </div>
@@ -1010,22 +1040,6 @@ export function JobBoardDetail({
               ) : job.applyMethod === "email" && job.recruiterEmail ? null : (
                 <span className="text-xs text-slate">via {job.source}</span>
               )}
-
-              {!isGuest && (
-                <button
-                  type="button"
-                  data-testid="job-detail-applied-btn"
-                  aria-pressed={isApplied}
-                  onClick={() => onToggleApplied?.(job.id, !isApplied)}
-                  className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-2 text-xs font-semibold transition-colors ${
-                    isApplied
-                      ? "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
-                      : "border-line bg-white text-slate hover:border-sky-deep/35 hover:text-ink"
-                  }`}
-                >
-                  {isApplied ? "Applied ✓" : "Mark Applied"}
-                </button>
-              )}
             </div>
 
             {isGuest ? (
@@ -1055,6 +1069,7 @@ export function JobBoardDetail({
           onClose={() => setIsFallbackModalOpen(false)}
           job={job}
           profiles={profiles}
+          careerMemories={careerMemories}
           initialProfileId={selectedProfile?.id ?? ""}
           onProfileSaved={(saved) => {
             void handleProfileSaved(saved);

@@ -510,3 +510,130 @@ export function classifyCertificationPair(
     ? { name: b, issuer: a }
     : { name: a, issuer: b };
 }
+
+const ISSUER_INFERENCE_RULES: ReadonlyArray<{ pattern: RegExp; issuer: string }> = [
+  // Microsoft & Azure / Power BI / Fabric exam families
+  {
+    pattern:
+      /\b(?:microsoft|azure|power\s+bi|dynamics\s+365|microsoft\s+365|office\s+365|(?:pl|az|dp|ai|sc|ms|mb)-\d{3})\b/i,
+    issuer: "Microsoft",
+  },
+  // AWS & Amazon Web Services exam families
+  {
+    pattern:
+      /\b(?:amazon\s+web\s+services|aws|(?:saa|clf|dva|soa|dea|mls|sap|dop|ans|scs|dbs|pas)-c\d{2})\b/i,
+    issuer: "Amazon Web Services",
+  },
+  // Google Cloud / GCP vs Google Career Certificates
+  { pattern: /\b(?:google\s+cloud|gcp)\b/i, issuer: "Google Cloud" },
+  { pattern: /\bgoogle\b/i, issuer: "Google" },
+  // Data & Analytics platforms
+  { pattern: /\b(?:snowflake|snowpro)\b/i, issuer: "Snowflake" },
+  { pattern: /\bdatabricks\b/i, issuer: "Databricks" },
+  { pattern: /\b(?:dbt\s+labs|dbt)\b/i, issuer: "dbt Labs" },
+  { pattern: /\btableau\b/i, issuer: "Tableau" },
+  { pattern: /\b(?:salesforce|trailhead)\b/i, issuer: "Salesforce" },
+  { pattern: /\bconfluent\b/i, issuer: "Confluent" },
+  { pattern: /\bmongodb\b/i, issuer: "MongoDB" },
+  { pattern: /\belastic\b/i, issuer: "Elastic" },
+  { pattern: /\bneo4j\b/i, issuer: "Neo4j" },
+  { pattern: /\b(?:alteryx|qlik|looker|informatica|cloudera|splunk|datadog)\b/i, issuer: "" }, // handled by curated fallback
+  // DevOps, Cloud Native & Infrastructure
+  { pattern: /\b(?:hashicorp|terraform|vault\s+associate|consul\s+associate)\b/i, issuer: "HashiCorp" },
+  {
+    pattern: /\b(?:cncf|cloud\s+native\s+computing\s+foundation|kubernetes|cka|ckad|cks|kcna|kcsa)\b/i,
+    issuer: "CNCF",
+  },
+  { pattern: /\b(?:linux\s+foundation|lfcs|lfce)\b/i, issuer: "Linux Foundation" },
+  { pattern: /\b(?:red\s+hat|rhcsa|rhce|ansible)\b/i, issuer: "Red Hat" },
+  { pattern: /\b(?:oracle|oci|1z0-\d{3,4})\b/i, issuer: "Oracle" },
+  { pattern: /\b(?:cisco|ccna|ccnp|ccie)\b/i, issuer: "Cisco" },
+  {
+    pattern: /\b(?:comptia|security\+|network\+|cloud\+|linux\+|cysa\+|pentest\+|casp\+)\b/i,
+    issuer: "CompTIA",
+  },
+  // Security & Governance
+  { pattern: /\b(?:isc2|cissp|ccsp|sscp)\b/i, issuer: "(ISC)2" },
+  { pattern: /\b(?:isaca|cisa|cism|crisc|cgeit)\b/i, issuer: "ISACA" },
+  { pattern: /\b(?:offensive\s+security|offsec|oscp|osce|oswe)\b/i, issuer: "Offensive Security" },
+  { pattern: /\b(?:ec-council|ceh|certified\s+ethical\s+hacker)\b/i, issuer: "EC-Council" },
+  // Agile, PM, IT Service Management & Enterprise
+  {
+    pattern: /\b(?:pmi|project\s+management\s+institute|pmp|capm|pmi-acp|project\s+management\s+professional)\b/i,
+    issuer: "PMI",
+  },
+  { pattern: /\b(?:scrum\.org|professional\s+scrum|psm\s*[i1-3]?|pspo\s*[i1-3]?)\b/i, issuer: "Scrum.org" },
+  {
+    pattern: /\b(?:scrum\s+alliance|certified\s+scrum\s*master|certified\s+scrum|csm|cspo)\b/i,
+    issuer: "Scrum Alliance",
+  },
+  { pattern: /\b(?:scaled\s+agile|safe\s+\d|safe\s+agilist)\b/i, issuer: "Scaled Agile" },
+  { pattern: /\btogaf\b/i, issuer: "The Open Group" },
+  { pattern: /\b(?:itil|prince2|axelos)\b/i, issuer: "AXELOS" },
+  { pattern: /\b(?:cfa\s+level|cfa\s+charterholder|cfa\s+institute)\b/i, issuer: "CFA Institute" },
+  { pattern: /\bistqb\b/i, issuer: "ISTQB" },
+  { pattern: /\bsap\b/i, issuer: "SAP" },
+  { pattern: /\bibm\b/i, issuer: "IBM" },
+  { pattern: /\bmeta\b/i, issuer: "Meta" },
+  { pattern: /\bnvidia\b/i, issuer: "NVIDIA" },
+  { pattern: /\bdeeplearning\.ai\b/i, issuer: "DeepLearning.AI" },
+];
+
+const INFERENCE_SKIP_ISSUERS = new Set([
+  "up",
+  "2u",
+  "ine",
+  "java",
+  "azure",
+  "terraform",
+  "ansible",
+  "henry",
+  "iso",
+  "safe",
+  "prince2",
+  "itil",
+  "togaf",
+  "pmi",
+  "aws",
+  "gcp",
+]);
+
+const SORTED_CURATED_ISSUERS_FOR_INFERENCE = CURATED_CERTIFICATION_ISSUERS.map((display) => ({
+  display,
+  norm: normalizeCertToken(display),
+}))
+  .filter((item) => item.norm.length >= 3 && !INFERENCE_SKIP_ISSUERS.has(item.norm))
+  .sort((a, b) => b.norm.length - a.norm.length);
+
+function escapeRegexLiteral(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Infers the issuing organization embedded inside a certification name when no
+ * explicit issuer column or separator is present.
+ */
+export function inferCertificationIssuerFromName(certName: string): string {
+  const trimmed = certName.trim();
+  if (!trimmed) return "";
+
+  const folded = trimmed.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+
+  for (const rule of ISSUER_INFERENCE_RULES) {
+    if (rule.issuer && rule.pattern.test(folded)) {
+      return rule.issuer;
+    }
+  }
+
+  const normName = normalizeCertToken(trimmed);
+  if (!normName) return "";
+
+  for (const candidate of SORTED_CURATED_ISSUERS_FOR_INFERENCE) {
+    const re = new RegExp(`(?<![a-z0-9])${escapeRegexLiteral(candidate.norm)}(?![a-z0-9])`, "i");
+    if (re.test(normName)) {
+      return candidate.display;
+    }
+  }
+
+  return "";
+}

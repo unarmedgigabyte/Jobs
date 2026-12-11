@@ -54,6 +54,11 @@ import {
   resolveStructuredResumeContent,
 } from "@/lib/structured-resume";
 import { normalizeScreeningDefaults } from "@/lib/screening-defaults";
+import {
+  extractRawWebAiImportInput,
+  parseAndValidateWebAiImport,
+  WebAiImportValidationError,
+} from "@/lib/web-ai-prompt";
 
 const MAX_CLIP_REQUEST_BYTES = 1024 * 1024;
 const MAX_TITLE_LENGTH = 200;
@@ -1319,5 +1324,175 @@ export async function handlePostExtensionLearnAnswer(
     request,
     { memory: mapCareerMemoryRow(savedRow) },
     201
+  );
+}
+
+function buildAppUrl(request: NextRequest, path: string): string {
+  const configuredOrigin = (process.env.NEXT_PUBLIC_APP_URL ?? "").trim().replace(/\/+$/, "");
+  if (configuredOrigin && isHttpUrl(configuredOrigin)) {
+    return `${configuredOrigin}${path}`;
+  }
+  const requestOrigin = request.nextUrl?.origin;
+  if (requestOrigin && requestOrigin !== "null" && isHttpUrl(requestOrigin)) {
+    return `${requestOrigin}${path}`;
+  }
+  return path;
+}
+
+const ALLOWED_WEB_AI_SOURCE_PROVIDERS = new Set(["gemini", "chatgpt", "claude"]);
+
+/**
+ * Authenticated extension endpoint (`POST /api/extension/web-ai-import`) for
+ * explicit user-triggered Human-in-the-Loop Web AI active-tab capture.
+ *
+ * - Validates `newCareerMemories[]` and/or `tailoredResume` strictly against
+ *   FlowFRU's schema and locked biographical field guard before any DB write.
+ * - Persists captured Career Memory cards as `draft` by default for user review
+ *   in FlowFRU `/memory` (scoped strictly to `auth.userId`).
+ * - NEVER mutates `resume_profiles` directly from the Browser Extension
+ *   (ADR-0007 / GLOSSARY web-only tailoring boundary): returns validated
+ *   `tailoredResume`, `tailoredMarkdown`, `resumeChanges`, and `reviewUrl`.
+ */
+export async function handlePostExtensionWebAiImport(
+  request: NextRequest,
+  deps: ExtensionApiDeps = {}
+): Promise<NextResponse> {
+  const authResult = await authenticateExtensionRequest(request, deps);
+  if (!authResult.ok) return authResult.response;
+
+  const { auth, supabase } = authResult;
+
+  if (Number(request.headers.get("content-length") || 0) > MAX_CLIP_REQUEST_BYTES) {
+    return extensionJson(request, { error: "Captured Web AI payload is too large." }, 413);
+  }
+
+  let body: Record<string, unknown>;
+  try {
+    const parsed: unknown = await request.json();
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("Invalid JSON");
+    }
+    body = parsed as Record<string, unknown>;
+  } catch {
+    return extensionJson(
+      request,
+      { error: "Request body must be a JSON object." },
+      400
+    );
+  }
+
+  const rawProvider =
+    typeof body.sourceProvider === "string"
+      ? body.sourceProvider.trim().toLowerCase()
+      : "";
+  const sourceProvider = ALLOWED_WEB_AI_SOURCE_PROVIDERS.has(rawProvider)
+    ? rawProvider
+    : null;
+
+  const [activeResume, memoriesRes] = await Promise.all([
+    loadActiveResumeRow(supabase, auth.userId),
+    supabase
+      .from("career_memories")
+      .select("*")
+      .eq("user_id", auth.userId)
+      .eq("status", "verified") as Promise<{
+      data: TableRow<"career_memories">[] | null;
+      error: { message: string } | null;
+    }>,
+  ]);
+
+  const baseStructured = activeResume
+    ? resolveStructuredResumeContent({
+        content: activeResume.content,
+        structuredContent: activeResume.structured_content,
+        parsedSkills: activeResume.parsed_skills,
+      })
+    : null;
+
+  const verifiedMemories = !memoriesRes.error && Array.isArray(memoriesRes.data)
+    ? memoriesRes.data.map(mapCareerMemoryRow).filter((m) => m.status === "verified")
+    : [];
+
+  const rawInput = extractRawWebAiImportInput(body);
+
+  let validated;
+  try {
+    validated = parseAndValidateWebAiImport(rawInput, {
+      baseStructured,
+      verifiedMemories,
+    });
+  } catch (err) {
+    if (
+      err instanceof WebAiImportValidationError ||
+      err instanceof CareerMemoryValidationError
+    ) {
+      return extensionJson(request, { error: err.message }, 400);
+    }
+    return extensionJson(request, { error: "Invalid Web AI capture payload." }, 400);
+  }
+
+  const saveMemories = body.saveMemories !== false;
+  // ADR-0006 & ADR-0007: Every extension-captured Career Memory card must enter as "draft"
+  // and pass through the FlowFRU web review gate before becoming "verified".
+  const targetStatus = "draft" as const;
+
+  const savedMemories: CareerMemoryRecord[] = [];
+  if (saveMemories && validated.newCareerMemories.length > 0) {
+    for (const payload of validated.newCareerMemories) {
+      const insertRow: TableInsert<"career_memories"> = {
+        user_id: auth.userId,
+        kind: payload.kind,
+        title: payload.title,
+        linked_company: payload.linkedCompany,
+        linked_role: payload.linkedRole,
+        context: payload.context,
+        actions_and_decisions: payload.actionsAndDecisions,
+        question_prompt: payload.questionPrompt,
+        answer: payload.answer,
+        verified_metrics: payload.verifiedMetrics as unknown as Json,
+        skills: payload.skills,
+        provenance: payload.provenance,
+        status: targetStatus,
+      };
+      const { data: savedRow, error: insertError } = (await supabase
+        .from("career_memories")
+        .insert(insertRow)
+        .select("*")
+        .single()) as {
+        data: TableRow<"career_memories"> | null;
+        error: { message: string } | null;
+      };
+      if (insertError || !savedRow) {
+        return extensionJson(
+          request,
+          { error: "Unable to save captured Career Memory cards for review." },
+          500
+        );
+      }
+      savedMemories.push(mapCareerMemoryRow(savedRow));
+    }
+  }
+
+  const reviewPath =
+    savedMemories.length > 0 || Boolean(validated.tailoredResume)
+      ? `/memory?review=extension${sourceProvider ? `&source=${encodeURIComponent(sourceProvider)}` : ""}`
+      : "/dashboard";
+
+  return extensionJson(
+    request,
+    {
+      ok: true,
+      sourceProvider,
+      memoryCount: savedMemories.length,
+      savedMemories,
+      tailoredResume: validated.tailoredResume,
+      tailoredMarkdown: validated.tailoredMarkdown,
+      resumeChanges: validated.resumeChanges,
+      assistantReply: validated.assistantReply,
+      warnings: validated.warnings,
+      lockedFieldViolations: validated.lockedFieldViolations,
+      reviewUrl: buildAppUrl(request, reviewPath),
+    },
+    savedMemories.length > 0 ? 201 : 200
   );
 }

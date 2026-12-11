@@ -466,12 +466,30 @@ test("job_postings enforces public active reads, write boundaries, unique source
   });
   assert.equal(dupUrl.error?.code, "23505");
 
-  // Upsert on source_url deduplicates, updates last_seen_at, and preserves first_seen_at
+  // Partial unique index on source_url rejects ON CONFLICT (source_url) with 42P10
+  const invalidConflict = await serviceClient
+    .from("job_postings")
+    .upsert(
+      {
+        source: "open-jobs",
+        source_url: "https://careers.acme.mx/jobs/data-analyst-1",
+        title: "Should fail 42P10",
+        company: "Acme MX",
+        location: "CDMX, Mexico",
+        raw_text: "SQL",
+      },
+      { onConflict: "source_url" }
+    )
+    .select();
+  assert.equal(invalidConflict.error?.code, "42P10");
+
+  // Upsert on primary key id updates last_seen_at and preserves first_seen_at
   const laterSeen = "2026-10-15T12:00:00.000Z";
   const upserted = await serviceClient
     .from("job_postings")
     .upsert(
       {
+        id: "openjobs_1",
         source: "open-jobs",
         source_url: "https://careers.acme.mx/jobs/data-analyst-1",
         title: "Senior Data Analyst (Updated)",
@@ -481,7 +499,7 @@ test("job_postings enforces public active reads, write boundaries, unique source
         last_seen_at: laterSeen,
         freshness_verdict: "restamped",
       },
-      { onConflict: "source_url" }
+      { onConflict: "id" }
     )
     .select()
     .single();
@@ -771,15 +789,17 @@ test("in-memory store handles undefined fields cleanly on upsert/update, unique 
     .from("job_postings")
     .upsert(
       {
+        id: "u1",
         source: "manual",
         source_url: "https://jobs.test/u1",
         title: "Role 1 Updated",
         company: "Co",
         location: "CDMX",
         raw_text: "desc",
+        submitted_by_user_id: alice.id,
         first_seen_at: undefined,
       },
-      { onConflict: "source_url" }
+      { onConflict: "id" }
     )
     .select()
     .single();

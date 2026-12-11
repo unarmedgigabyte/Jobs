@@ -3,6 +3,7 @@ import { ISO_COUNTRIES, POPULAR_LOCATIONS } from "./countries";
 import {
   classifyCertificationPair,
   hasCertificationTitleCues,
+  inferCertificationIssuerFromName,
   isKnownCertificationIssuer,
 } from "./certification-issuers";
 
@@ -242,7 +243,16 @@ const SEASON_NAMES_ALT =
 
 const PRESENT_ALT = "present|presente|current|now|actual|actualidad|hoy|ongoing";
 
-const DATE_TOKEN = `(?:(?:${MONTH_NAMES_ALT}|${SEASON_NAMES_ALT})\\.?(?:\\s+de)?\\s+(?:19|20)\\d{2}|(?:0?[1-9]|1[0-2])\\/(?:19|20)\\d{2}|(?:19|20)\\d{2}\\/(?:0?[1-9]|1[0-2])|(?:19|20)\\d{2}-(?:0?[1-9]|1[0-2])|(?:19|20)\\d{2})`;
+const DATE_TOKEN = [
+  `(?:${MONTH_NAMES_ALT}|${SEASON_NAMES_ALT})\\.?(?:\\s+de)?\\s*(?:(?:19|20)\\d{2}|['’]\\d{2})`,
+  `(?:0?[1-9]|[12]\\d|3[01])[./-](?:0?[1-9]|1[0-2])[./-](?:19|20)\\d{2}`,
+  `(?:0?[1-9]|1[0-2])[./-](?:0?[1-9]|[12]\\d|3[01])[./-](?:19|20)\\d{2}`,
+  `(?:19|20)\\d{2}-(?:0?[1-9]|1[0-2])-(?:0?[1-9]|[12]\\d|3[01])`,
+  `(?:0?[1-9]|1[0-2])[./-](?:(?:19|20)\\d{2}|['’]\\d{2})`,
+  `(?:19|20)\\d{2}[./-](?:0?[1-9]|1[0-2])`,
+  `(?:19|20)\\d{2}`,
+  `['’]\\d{2}`,
+].join("|");
 const EXPECTED_DATE_TOKEN = `(?:(?:expected|esperad[oa])(?:\\s+${DATE_TOKEN})?)`;
 const END_DATE_TOKEN = `(?:${EXPECTED_DATE_TOKEN}|${DATE_TOKEN}|${PRESENT_ALT})`;
 
@@ -1063,6 +1073,38 @@ function detectSectionHeader(rawLine: string): SectionKind | null {
   return null;
 }
 
+function spliceDateFromText(text: string, startIndex: number, matchLength: number): string {
+  const rawBefore = text.slice(0, startIndex);
+  const rawAfter = text.slice(startIndex + matchLength);
+  const hadColumnDelimiter =
+    /(?:[|•·—–,\t(\[]\s*|\s+-\s*|\s{2,})$/.test(rawBefore) ||
+    /^(?:\s*[|•·—–,\t)\]]|\s*-\s+|\s{2,})/.test(rawAfter);
+
+  const before = rawBefore
+    .replace(/\(\s*$/, "")
+    .replace(/\[\s*$/, "")
+    .replace(/[\s|•·—–,-]+$/, "");
+  const after = rawAfter
+    .replace(/^\s*\)/, "")
+    .replace(/^\s*\]/, "")
+    .replace(/^[\s|•·—–,-]+/, "");
+
+  const afterStartsWithPreposition = /^(?:at|@|en|by|por|from|de)\s+/i.test(after);
+  const joiner =
+    before && after
+      ? hadColumnDelimiter && !afterStartsWithPreposition
+        ? " | "
+        : " "
+      : "";
+
+  return (before && after ? `${before}${joiner}${after}` : before || after)
+    .replace(/\(\s*\)/g, "")
+    .replace(/\[\s*\]/g, "")
+    .replace(/^[\s|•·—–,-]+|[\s|•·—–,-]+$/g, "")
+    .replace(/\s*\|\s*\|\s*/g, " | ")
+    .trim();
+}
+
 function extractDateRangeFromText(text: string): {
   startDate: string;
   endDate: string;
@@ -1074,29 +1116,10 @@ function extractDateRangeFromText(text: string): {
   const rangeMatch = DATE_RANGE_RE.exec(folded);
   if (rangeMatch && rangeMatch.index !== undefined) {
     const rawStart = text.slice(rangeMatch.index, rangeMatch.index + rangeMatch[1].length).trim();
-    const rawEndMatchStart = text.indexOf(rangeMatch[2], rangeMatch.index + rangeMatch[1].length);
-    const rawEnd =
-      rawEndMatchStart >= 0
-        ? text.slice(rawEndMatchStart, rawEndMatchStart + rangeMatch[2].length).trim()
-        : rangeMatch[2].trim();
+    const rawEndStart = rangeMatch.index + rangeMatch[0].length - rangeMatch[2].length;
+    const rawEnd = text.slice(rawEndStart, rawEndStart + rangeMatch[2].length).trim();
     const current = PRESENT_TOKENS_RE.test(stripDiacritics(rawEnd));
-
-    const before = text
-      .slice(0, rangeMatch.index)
-      .replace(/\(\s*$/, "")
-      .replace(/\[\s*$/, "")
-      .replace(/[\s|•·—–,-]+$/, "");
-    const after = text
-      .slice(rangeMatch.index + rangeMatch[0].length)
-      .replace(/^\s*\)/, "")
-      .replace(/^\s*\]/, "")
-      .replace(/^[\s|•·—–,-]+/, "");
-    const remainder = (before && after ? `${before} ${after}` : before || after)
-      .replace(/\(\s*\)/g, "")
-      .replace(/\[\s*\]/g, "")
-      .replace(/^[\s|•·—–,-]+|[\s|•·—–,-]+$/g, "")
-      .replace(/\s*\|\s*\|\s*/g, " | ")
-      .trim();
+    const remainder = spliceDateFromText(text, rangeMatch.index, rangeMatch[0].length);
 
     return {
       startDate: rawStart,
@@ -1124,22 +1147,7 @@ function extractSingleDateFromText(text: string): {
   const m = SINGLE_DATE_RE.exec(folded);
   if (m && m.index !== undefined) {
     const rawDate = text.slice(m.index, m.index + m[1].length).trim();
-    const before = text
-      .slice(0, m.index)
-      .replace(/\(\s*$/, "")
-      .replace(/\[\s*$/, "")
-      .replace(/[\s|•·—–,-]+$/, "");
-    const after = text
-      .slice(m.index + m[0].length)
-      .replace(/^\s*\)/, "")
-      .replace(/^\s*\]/, "")
-      .replace(/^[\s|•·—–,-]+/, "");
-    const remainder = (before && after ? `${before} ${after}` : before || after)
-      .replace(/\(\s*\)/g, "")
-      .replace(/\[\s*\]/g, "")
-      .replace(/^[\s|•·—–,-]+|[\s|•·—–,-]+$/g, "")
-      .replace(/\s*\|\s*\|\s*/g, " | ")
-      .trim();
+    const remainder = spliceDateFromText(text, m.index, m[0].length);
     return { date: rawDate, remainder };
   }
   return { date: "", remainder: text.trim() };
@@ -1148,7 +1156,7 @@ function extractSingleDateFromText(text: string): {
 const HEADER_COLUMN_SPLIT_RE = /\s*(?:\||•|·|—|–|\t)\s*|\s+-\s*|\s*-\s+|\s{2,}/;
 
 const BILINGUAL_ROLE_NOUN_RE =
-  /\b(?:engineer|developer|scientist|analyst|architect|manager|director|lead|leader|head|vp|vice\s+president|chief|officer|consultant|specialist|coordinator|administrator|admin|designer|researcher|intern|trainee|fellow|associate|assistant|technician|operator|supervisor|superintendent|planner|strategist|owner|scrum\s+master|product\s+owner|ingenier[oa]|desarrollador(?:a)?|cientific[oa]|analista|arquitect[oa]|gerente|director(?:a)?|jef[ea]|lider|especialista|consultor(?:a)?|coordinador(?:a)?|administrador(?:a)?|disenador(?:a)?|investigador(?:a)?|becari[oa]|practicante|pasante|tecnic[oa]|supervisor(?:a)?|programador(?:a)?)\b/i;
+  /\b(?:engineer|developer|scientist|analyst|architect|manager|director|lead|leader|head|vp|vice\s+president|evp|svp|avp|chief|officer|founder|co-?founder|cofounder|ceo|cto|cfo|coo|cio|ciso|cpo|cmo|cdo|cro|president|presidente|partner|principal|consultant|specialist|coordinator|administrator|admin|designer|researcher|intern|trainee|fellow|associate|assistant|technician|operator|supervisor|superintendent|planner|strategist|owner|scrum\s+master|product\s+owner|devops|devsecops|mlops|sre|qa|sdet|tester|programmer|sysadmin|dba|recruiter|sourcer|auditor|accountant|controller|treasurer|actuary|broker|underwriter|trader|banker|attorney|lawyer|counsel|paralegal|buyer|estimator|inspector|instructor|professor|teacher|lecturer|tutor|mentor|coach|trainer|editor|writer|copywriter|translator|marketer|evangelist|advocate|representative|executive|agent|advisor|sdr|bdr|csm|tpm|ingenier[oa]|desarrollador(?:a)?|cientific[oa]|analista|arquitect[oa]|gerente|director(?:a)?|jef[ea]|lider|fundador(?:a)?|cofundador(?:a)?|socio|especialista|consultor(?:a)?|coordinador(?:a)?|administrador(?:a)?|disenador(?:a)?|investigador(?:a)?|becari[oa]|practicante|pasante|tecnic[oa]|supervisor(?:a)?|programador(?:a)?|reclutador(?:a)?|auditor(?:a)?|contador(?:a)?|contralor(?:a)?|actuari[oa]|abogad[oa]|comprador(?:a)?|inspector(?:a)?|instructor(?:a)?|profesor(?:a)?|capacitador(?:a)?|redactor(?:a)?|traductor(?:a)?|representante|ejecutiv[oa]|agente|asesor(?:a)?)\b/i;
 
 const BILINGUAL_ROLE_MODIFIER_RE =
   /\b(?:senior|sr\.?|junior|jr\.?|staff|principal|lead|chief|full\s*stack|fullstack|front\s*-?\s*end|back\s*-?\s*end|devops|mlops|data|datos|software|systems|sistemas|cloud|nube|business\s+intelligence|product|producto|project|proyecto|qa|quality|calidad|security|seguridad|machine\s+learning|analytics|analitica)\b/i;
@@ -1233,7 +1241,7 @@ function splitTitleAndCompany(raw: string): { title: string; company: string; lo
   const parts = cleaned
     .split(HEADER_COLUMN_SPLIT_RE)
     .map((p) => p.trim())
-    .filter((p) => Boolean(p) && !/^(?:19|20)\d{2}$/.test(p));
+    .filter((p) => Boolean(p) && !/^(?:(?:19|20)\d{2}|['’]\d{2})$/.test(p));
   if (parts.length >= 3) {
     const last = parts[parts.length - 1];
     const hasTrailingLocation = isLikelyLocationSegment(last);
@@ -1245,6 +1253,12 @@ function splitTitleAndCompany(raw: string): { title: string; company: string; lo
     return { title: classified.title, company: classified.company, location: parts.slice(2).join(", ") };
   }
   if (parts.length === 2) {
+    if (isPureLocationSegment(parts[1]) && !isPureLocationSegment(parts[0])) {
+      return { title: parts[0], company: "", location: parts[1] };
+    }
+    if (isPureLocationSegment(parts[0]) && !isPureLocationSegment(parts[1])) {
+      return { title: parts[1], company: "", location: parts[0] };
+    }
     const classified = classifyRoleAndCompanyPair(parts[0], parts[1]);
     return { title: classified.title, company: classified.company, location: "" };
   }
@@ -1263,8 +1277,15 @@ function splitTitleAndCompany(raw: string): { title: string; company: string; lo
   const commaParts = cleaned
     .split(/\s*,\s*/)
     .map((p) => p.trim())
-    .filter((p) => Boolean(p) && !/^(?:19|20)\d{2}$/.test(p));
+    .filter((p) => Boolean(p) && !/^(?:(?:19|20)\d{2}|['’]\d{2})$/.test(p));
   if (commaParts.length >= 2 && commaParts[0].length <= 60) {
+    if (
+      commaParts.length === 2 &&
+      isPureLocationSegment(commaParts[1]) &&
+      !isPureLocationSegment(commaParts[0])
+    ) {
+      return { title: commaParts[0], company: "", location: commaParts[1] };
+    }
     const classified = classifyRoleAndCompanyPair(commaParts[0], commaParts[1]);
     return {
       title: classified.title,
@@ -1274,6 +1295,68 @@ function splitTitleAndCompany(raw: string): { title: string; company: string; lo
   }
 
   return { title: cleaned, company: "", location: "" };
+}
+
+const KNOWN_PURE_LOCATION_TERMS = new Set<string>([
+  "remote",
+  "remoto",
+  "hybrid",
+  "hibrido",
+  "cdmx",
+  "mexico",
+  "mexico city",
+  "ciudad de mexico",
+  "monterrey",
+  "guadalajara",
+  "queretaro",
+  "puebla",
+  "tijuana",
+  "cancun",
+  "nuevo leon",
+  "jalisco",
+  "estado de mexico",
+  "bogota",
+  "lima",
+  "santiago",
+  "buenos aires",
+  "madrid",
+  "barcelona",
+  "usa",
+  "us",
+  "uk",
+  "united states",
+  "united kingdom",
+  "canada",
+  "latam",
+  "mx",
+  "nl",
+  "ca",
+  "ny",
+  "tx",
+  "wa",
+  "ma",
+  "il",
+  "fl",
+  "co",
+  ...POPULAR_LOCATIONS.flatMap((loc) => [
+    stripDiacritics(loc.city).toLowerCase(),
+    stripDiacritics(loc.region).toLowerCase(),
+    stripDiacritics(loc.countryName).toLowerCase(),
+  ]),
+  ...ISO_COUNTRIES.map((c) => stripDiacritics(c.name).toLowerCase()),
+]);
+
+function isPureLocationSegment(segment: string): boolean {
+  const trimmed = segment.trim();
+  if (!trimmed || scoreRoleTitle(trimmed) > 0 || scoreCompanyName(trimmed) > 0) {
+    return false;
+  }
+  const subParts = trimmed
+    .split(/\s*,\s*/)
+    .map((p) => stripDiacritics(p).toLowerCase().trim())
+    .filter(Boolean);
+  if (subParts.length === 0) return false;
+  return subParts.every((part) => KNOWN_PURE_LOCATION_TERMS.has(part));
 }
 
 function isLikelyLocationSegment(segment: string): boolean {
@@ -1333,7 +1416,10 @@ function isMetadataLine(rawLine: string): boolean {
   if (dateInfo.foundRange || dateInfo.foundSingle) {
     // Pure date range / single year or "Location | Date"
     if (!dateInfo.remainder) return true;
-    if (isLikelyLocationSegment(dateInfo.remainder) && !/\b(engineer|analyst|developer|scientist|manager|lead|architect|director|consultant|intern|specialist|analista|ingeniero|desarrollador|gerente)\b/i.test(dateInfo.remainder)) {
+    if (
+      isLikelyLocationSegment(dateInfo.remainder) &&
+      !BILINGUAL_ROLE_NOUN_RE.test(stripDiacritics(dateInfo.remainder))
+    ) {
       return true;
     }
   }
@@ -1455,8 +1541,17 @@ function parseExperienceSection(rawLines: string[]): StructuredExperienceEntry[]
         if (dateInfo.remainder) {
           const metaParts = dateInfo.remainder.split(HEADER_COLUMN_SPLIT_RE).map((p) => p.trim()).filter(Boolean);
           if (!current.company && metaParts.length >= 2) {
-            current.company = metaParts[0];
-            current.location = current.location || metaParts.slice(1).join(", ");
+            const firstPartIsLoc = isPureLocationSegment(metaParts[0]) && !isPureLocationSegment(metaParts[1]);
+            const secondCandidate = firstPartIsLoc ? metaParts[1] : metaParts[0];
+            const locPart = firstPartIsLoc ? metaParts[0] : metaParts.slice(1).join(", ");
+            const classified = classifyRoleAndCompanyPair(current.title, secondCandidate);
+            current.title = classified.title;
+            current.company = classified.company;
+            current.location = current.location || locPart;
+          } else if (!current.company && !isPureLocationSegment(dateInfo.remainder) && scoreRoleTitle(dateInfo.remainder) >= 3) {
+            const classified = classifyRoleAndCompanyPair(current.title, dateInfo.remainder);
+            current.title = classified.title;
+            current.company = classified.company;
           } else if (!current.location) {
             current.location = dateInfo.remainder;
           }
@@ -1496,16 +1591,37 @@ function parseExperienceSection(rawLines: string[]): StructuredExperienceEntry[]
         current.endDate = dateInfo.endDate;
         current.current = dateInfo.current;
       }
-      const companyText = hasValidDate ? dateInfo.remainder : cleaned;
-      if (companyText) {
-        const parts = companyText.split(HEADER_COLUMN_SPLIT_RE).map((p) => p.trim()).filter(Boolean);
+      const secondLineText = hasValidDate ? dateInfo.remainder : cleaned;
+      if (secondLineText) {
+        const parts = secondLineText.split(HEADER_COLUMN_SPLIT_RE).map((p) => p.trim()).filter(Boolean);
+        let secondCandidate = "";
+        let extraLocation = "";
         if (parts.length >= 2) {
-          current.company = parts[0];
-          current.location = current.location || parts.slice(1).join(", ");
-        } else if (isLikelyLocationSegment(companyText)) {
-          current.location = current.location || companyText;
+          if (isPureLocationSegment(parts[0]) && !isPureLocationSegment(parts[1])) {
+            extraLocation = parts[0];
+            secondCandidate = parts.slice(1).join(", ");
+          } else {
+            secondCandidate = parts[0];
+            extraLocation = parts.slice(1).join(", ");
+          }
+        } else if (
+          isPureLocationSegment(secondLineText) ||
+          (isLikelyLocationSegment(secondLineText) &&
+            scoreRoleTitle(secondLineText) === 0 &&
+            scoreCompanyName(secondLineText) === 0)
+        ) {
+          extraLocation = secondLineText;
         } else {
-          current.company = companyText;
+          secondCandidate = secondLineText;
+        }
+
+        if (secondCandidate) {
+          const classified = classifyRoleAndCompanyPair(current.title, secondCandidate);
+          current.title = classified.title;
+          current.company = classified.company;
+        }
+        if (extraLocation && !current.location) {
+          current.location = extraLocation;
         }
       }
       continue;
@@ -2104,6 +2220,20 @@ const CREDENTIAL_ID_RE =
 const KNOWN_CERT_ISSUER_RE =
   /\b(amazon\s+web\s+services|aws|microsoft|google(?:\s+cloud)?|gcp|azure|coursera|databricks|snowflake|udemy|platzi|pmi|scrum\.org|scrum\s+alliance|cisco|oracle|meta|ibm|comptia|linux\s+foundation|cncf|hashicorp|tableau|salesforce|dbt\s+labs|asq|tecnol[oó]gico\s+de\s+monterrey|unam|itam|ipn|mit|stanford|harvard)\b/i;
 
+function isCertificationExamCode(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 24) return false;
+  if (isKnownCertificationIssuer(trimmed)) return false;
+  return (
+    /^(?:exam\s+)?[A-Z]{1,6}[-_]\d{2,4}(?:[-_]?[A-Z0-9]{1,5})?$/i.test(trimmed) ||
+    /^(?:exam\s+)?\d{2,4}[-_]\d{2,4}$/i.test(trimmed) ||
+    /^(?:exam\s+)?[A-Z]{1,4}\d{2,4}[A-Z0-9-]*$/i.test(trimmed) ||
+    /^(?:exam\s+)?\d[A-Z]\d[-_]\d{2,4}$/i.test(trimmed) ||
+    /^(?:exam\s+)?[A-Z]{2,5}[-_][A-Z]\d{2,3}$/i.test(trimmed) ||
+    /^(?:exam\s+)?[A-Z0-9]{2,5}[-_][A-Z0-9]{2,5}$/i.test(trimmed)
+  );
+}
+
 function parseCertificationLine(rawLine: string): {
   name: string;
   issuer: string;
@@ -2148,7 +2278,6 @@ function parseCertificationLine(rawLine: string): {
     .replace(/\[\s*\]/g, "")
     .replace(/^[\s|•·—–,-]+|[\s|•·—–,-]+$/g, "")
     .replace(/\s*\|\s*\|\s*/g, " | ")
-    .replace(/\s{2,}/g, " ")
     .trim();
 
   let name = "";
@@ -2157,13 +2286,15 @@ function parseCertificationLine(rawLine: string): {
   if (working) {
     // Primary column delimiters (pipes, bullets, tabs, 2+ space column gaps) take precedence over dashes
     // so titles like "AWS Certified Data Engineer – Associate | Amazon Web Services" stay intact.
+    // Split BEFORE collapsing multi-space gaps so space-aligned columns stay separated.
     let parts = working
       .split(/\s*(?:\||•|·|\t)\s*|\s{2,}/)
-      .map((p) => p.trim())
+      .map((p) => p.replace(/\s{2,}/g, " ").trim())
       .filter(Boolean);
 
     if (parts.length < 2) {
-      const dashParts = working
+      const normalizedWorking = working.replace(/\s{2,}/g, " ").trim();
+      const dashParts = normalizedWorking
         .split(/\s*(?:—|–)\s*|\s+-\s*|\s*-\s+/)
         .map((p) => p.trim())
         .filter(Boolean);
@@ -2174,6 +2305,8 @@ function parseCertificationLine(rawLine: string): {
         );
       if (dashParts.length >= 2 && !isCertTierOnly) {
         parts = dashParts;
+      } else {
+        parts = normalizedWorking ? [normalizedWorking] : [];
       }
     }
 
@@ -2186,7 +2319,7 @@ function parseCertificationLine(rawLine: string): {
       name = classified.name;
       issuer = classified.issuer;
     } else {
-      const single = parts[0] ?? working;
+      const single = (parts[0] ?? working).replace(/\s{2,}/g, " ").trim();
 
       // 1. Prepositions: "Cert by Issuer", "Cert por Issuer", "Cert from Issuer", "Cert de Issuer"
       const prepMatch = single.match(
@@ -2206,14 +2339,24 @@ function parseCertificationLine(rawLine: string): {
         issuer = deMatch[2].trim();
       } else if (single.includes(":")) {
         // 2. Colon: "Issuer: Certification Name" or "Certification Name: Issuer"
+        // Preserve official prefixes like "Microsoft Certified: Power BI Data Analyst Associate (PL-300)"
         const colonIdx = single.indexOf(":");
         const left = single.slice(0, colonIdx).trim();
         const right = single.slice(colonIdx + 1).trim();
         const leftIsSectionLabel =
           /^(?:certifications?|certificaciones?|certificates?|licenses?|licencias?|diplomado)$/i.test(left);
+        const leftIsCertifiedPrefix =
+          /\b(?:certified|certificad[oa]|certificate|certification)\b/i.test(stripDiacritics(left)) &&
+          !isKnownCertificationIssuer(right);
         const rightIsTierOnly =
           /^(?:associate|professional|fundamentals|foundations|expert|specialty|specialist)$/i.test(right);
-        if (left.length >= 2 && right.length >= 3 && !leftIsSectionLabel && !rightIsTierOnly) {
+        if (
+          left.length >= 2 &&
+          right.length >= 3 &&
+          !leftIsSectionLabel &&
+          !leftIsCertifiedPrefix &&
+          !rightIsTierOnly
+        ) {
           const classified = classifyCertificationPair(left, right, "issuer-first");
           name = classified.name;
           issuer = classified.issuer;
@@ -2221,6 +2364,7 @@ function parseCertificationLine(rawLine: string): {
       }
 
       // 3. Parentheses: "Certification Name (Issuer)" or "Issuer (Certification Name)"
+      // Never treat parenthesized exam codes like "(PL-300)" or "(SAA-C03)" as issuing organizations.
       if (!name) {
         const parenMatch = single.match(/^(.+?)\s*\(([^()]{2,80})\)\s*$/);
         if (parenMatch) {
@@ -2241,7 +2385,10 @@ function parseCertificationLine(rawLine: string): {
           ) {
             issuer = prefix;
             name = parenContent;
-          } else if (isKnownCertificationIssuer(parenContent) || KNOWN_CERT_ISSUER_RE.test(parenContent) || !isAcronymOfPrefix) {
+          } else if (
+            !isCertificationExamCode(parenContent) &&
+            (isKnownCertificationIssuer(parenContent) || KNOWN_CERT_ISSUER_RE.test(parenContent) || !isAcronymOfPrefix)
+          ) {
             name = prefix;
             issuer = parenContent;
           }
@@ -2287,6 +2434,12 @@ function parseCertificationsSection(rawLines: string[]): StructuredCertification
 
   const flush = () => {
     if (!current) return;
+    if (current.name && !current.issuer) {
+      const inferred = inferCertificationIssuerFromName(current.name);
+      if (inferred) {
+        current.issuer = inferred;
+      }
+    }
     if (current.name || current.issuer) {
       entries.push(current);
     }
@@ -2323,29 +2476,56 @@ function parseCertificationsSection(rawLines: string[]): StructuredCertification
       continue;
     }
 
-    // Second line with issuer (+ optional date metadata) when current cert has no issuer or dates yet
     const looksLikeCertTitleLine =
       /\b(?:certified|certificate|certification|certificado|certificacion|diploma|diplomado|specialization|especializacion|nanodegree|bootcamp|course|curso)\b/i.test(
         stripDiacritics(parsed.name)
-      );
+      ) || hasCertificationTitleCues(parsed.name);
+
+    // Reversed 2-line block: Line 1 was a known issuer (+ optional date), Line 2 is the certification title
     if (
       current &&
       !isH3 &&
       !BULLET_LINE_RE.test(trimmed) &&
       !current.issuer &&
-      !current.issueDate &&
       parsed.name &&
       !parsed.issuer &&
-      (parsed.issueDate ||
-        parsed.credentialId ||
-        KNOWN_CERT_ISSUER_RE.test(parsed.name) ||
-        (parsed.name.length <= 60 && !looksLikeCertTitleLine))
+      !(current.issueDate && parsed.issueDate) &&
+      isKnownCertificationIssuer(current.name) &&
+      !hasCertificationTitleCues(current.name) &&
+      looksLikeCertTitleLine
+    ) {
+      current.issuer = current.name;
+      current.name = parsed.name;
+      if (parsed.issueDate && !current.issueDate) current.issueDate = parsed.issueDate;
+      if (parsed.expirationDate && !current.expirationDate) current.expirationDate = parsed.expirationDate;
+      if (parsed.credentialId && !current.credentialId) current.credentialId = parsed.credentialId;
+      if (parsed.url && !current.url) current.url = parsed.url;
+      continue;
+    }
+
+    // Second line with issuer (+ optional date/credential metadata) for 2-line dated or dateless cert blocks
+    const secondLineIsIssuerCandidate =
+      isKnownCertificationIssuer(parsed.name) ||
+      (KNOWN_CERT_ISSUER_RE.test(parsed.name) && !looksLikeCertTitleLine) ||
+      (!looksLikeCertTitleLine &&
+        (Boolean(!current?.issueDate && (parsed.issueDate || parsed.credentialId)) ||
+          parsed.name.length <= 60));
+
+    if (
+      current &&
+      !isH3 &&
+      !BULLET_LINE_RE.test(trimmed) &&
+      !current.issuer &&
+      parsed.name &&
+      !parsed.issuer &&
+      !(current.issueDate && parsed.issueDate) &&
+      secondLineIsIssuerCandidate
     ) {
       current.issuer = parsed.name;
-      if (parsed.issueDate) current.issueDate = parsed.issueDate;
-      if (parsed.expirationDate) current.expirationDate = parsed.expirationDate;
-      if (parsed.credentialId) current.credentialId = parsed.credentialId;
-      if (parsed.url) current.url = parsed.url;
+      if (parsed.issueDate && !current.issueDate) current.issueDate = parsed.issueDate;
+      if (parsed.expirationDate && !current.expirationDate) current.expirationDate = parsed.expirationDate;
+      if (parsed.credentialId && !current.credentialId) current.credentialId = parsed.credentialId;
+      if (parsed.url && !current.url) current.url = parsed.url;
       continue;
     }
 
@@ -2605,6 +2785,160 @@ const SKILL_PROSE_STARTER_RE =
 const SKILL_PROSE_CONNECTOR_RE =
   /\b(?:that|which|where|when|while|because|although|however|therefore|in\s+order\s+to|such\s+as\s+the|used\s+for|resulting\s+in|for\s+enterprise|para\s+el|para\s+la|con\s+el\s+fin\s+de|mediante\s+el)\b/i;
 
+const SKILL_CATEGORY_LINE_RE = /^[^:,;|•·]{2,52}:\s+/;
+const LEADING_SKILL_CONNECTOR_RE = /^(?:and\/or|and|or|y|e|&)\s+/i;
+const TRAILING_SKILL_CONNECTOR_RE = /\s+(?:and\/or|and|or|y|e|&)$/i;
+const MID_SKILL_CONNECTOR_RE = /^\s+(?:and\/or|and|or|y|e|&)\s+/i;
+const PROTECTED_COMPOUND_SKILL_RE =
+  /^(?:r\s*&\s*d|p\s*&\s*l(?:\s+management)?|m\s*&\s*a|q\s*&\s*a|s\s*&\s*op|fp\s*&\s*a|at\s*&\s*t|weights\s*&\s*biases|a\/b\s+testing|ci\/cd)$/i;
+
+function getBracketDepth(text: string): { paren: number; bracket: number } {
+  let paren = 0;
+  let bracket = 0;
+  for (const ch of text) {
+    if (ch === "(") paren += 1;
+    else if (ch === ")") paren = Math.max(0, paren - 1);
+    else if (ch === "[") bracket += 1;
+    else if (ch === "]") bracket = Math.max(0, bracket - 1);
+  }
+  return { paren, bracket };
+}
+
+function joinWrappedSkillLines(skillLines: string[]): string[] {
+  const mergedBullets = mergeLoneBulletLines(skillLines);
+  const joined: string[] = [];
+
+  for (const rawLine of mergedBullets) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || HORIZONTAL_RULE_RE.test(trimmed) || PAGE_MARKER_RE.test(trimmed)) {
+      continue;
+    }
+
+    const isBullet = BULLET_LINE_RE.test(trimmed);
+    const cleaned = stripBulletPrefix(stripMarkdownDecorators(trimmed));
+    if (!cleaned) continue;
+
+    if (joined.length === 0) {
+      joined.push(cleaned);
+      continue;
+    }
+
+    const prev = joined[joined.length - 1];
+    const { paren, bracket } = getBracketDepth(prev);
+    const hasUnclosedGroup = paren > 0 || bracket > 0;
+    const isCategoryLine = SKILL_CATEGORY_LINE_RE.test(cleaned);
+    const prevEndsWithColon = /:\s*$/.test(prev);
+    const prevEndsWithDelimiterOrConnector =
+      /[,;|•·&/]\s*$/.test(prev) || /\b(?:and\/or|and|or|y|e)\s*$/i.test(prev);
+    const prevEndsWithHyphenBreak = /\p{L}-$/u.test(prev) && /^\p{Ll}/u.test(cleaned);
+    const nextStartsWithConnectorOrGroup =
+      LEADING_SKILL_CONNECTOR_RE.test(cleaned) || /^[([)\]]/.test(cleaned);
+    const prevEndsSentence = /[.!?]$/.test(prev);
+
+    const shouldJoin =
+      hasUnclosedGroup ||
+      prevEndsWithHyphenBreak ||
+      (!isBullet &&
+        !isCategoryLine &&
+        (prevEndsWithColon ||
+          prevEndsWithDelimiterOrConnector ||
+          (!prevEndsSentence && nextStartsWithConnectorOrGroup)));
+
+    if (shouldJoin) {
+      joined[joined.length - 1] = prevEndsWithHyphenBreak
+        ? `${prev}${cleaned}`
+        : `${prev} ${cleaned}`;
+    } else {
+      joined.push(cleaned);
+    }
+  }
+
+  return joined;
+}
+
+function splitSkillTokenOnConnectors(rawToken: string): string[] {
+  const initial = rawToken.trim();
+  if (!initial) return [];
+
+  // Keep prose sentences intact so isProseSkillFragment rejects them whole
+  const foldedInitial = stripDiacritics(initial);
+  if (
+    SKILL_PROSE_STARTER_RE.test(foldedInitial) ||
+    SKILL_PROSE_CONNECTOR_RE.test(foldedInitial)
+  ) {
+    return [initial];
+  }
+
+  const trimmed = initial
+    .replace(LEADING_SKILL_CONNECTOR_RE, "")
+    .replace(TRAILING_SKILL_CONNECTOR_RE, "")
+    .trim();
+  if (!trimmed) return [];
+
+  if (PROTECTED_COMPOUND_SKILL_RE.test(trimmed)) {
+    return [trimmed];
+  }
+
+  const parts: string[] = [];
+  let current = "";
+  let parenDepth = 0;
+  let bracketDepth = 0;
+
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (ch === "(") {
+      parenDepth += 1;
+      current += ch;
+      continue;
+    }
+    if (ch === ")") {
+      parenDepth = Math.max(0, parenDepth - 1);
+      current += ch;
+      continue;
+    }
+    if (ch === "[") {
+      bracketDepth += 1;
+      current += ch;
+      continue;
+    }
+    if (ch === "]") {
+      bracketDepth = Math.max(0, bracketDepth - 1);
+      current += ch;
+      continue;
+    }
+
+    if (parenDepth === 0 && bracketDepth === 0 && /\s/.test(ch)) {
+      const rest = trimmed.slice(i);
+      const connMatch = rest.match(MID_SKILL_CONNECTOR_RE);
+      if (connMatch) {
+        const candidateLeft = current.trim();
+        const candidateRight = rest.slice(connMatch[0].length).trim();
+        const combined = `${candidateLeft}${connMatch[0]}${candidateRight.split(/\s+/)[0] ?? ""}`;
+        if (!PROTECTED_COMPOUND_SKILL_RE.test(combined.trim())) {
+          if (candidateLeft) parts.push(candidateLeft);
+          current = "";
+          i += connMatch[0].length - 1;
+          continue;
+        }
+      }
+    }
+
+    current += ch;
+  }
+
+  const tail = current.trim();
+  if (tail) parts.push(tail);
+
+  return parts
+    .map((p) =>
+      p
+        .replace(LEADING_SKILL_CONNECTOR_RE, "")
+        .replace(TRAILING_SKILL_CONNECTOR_RE, "")
+        .trim()
+    )
+    .filter(Boolean);
+}
+
 function splitSkillTokensRespectingParens(text: string): string[] {
   const tokens: string[] = [];
   let current = "";
@@ -2675,12 +3009,11 @@ function isProseSkillFragment(token: string): boolean {
 
 function extractExplicitSkillsFromSection(skillLines: string[]): string[] {
   const extracted: string[] = [];
-  for (const rawLine of skillLines) {
-    const cleaned = stripBulletPrefix(stripMarkdownDecorators(rawLine));
-    if (!cleaned || HORIZONTAL_RULE_RE.test(cleaned)) continue;
+  for (const cleaned of joinWrappedSkillLines(skillLines)) {
     // Strip leading category label like "Programming Languages & Data Frameworks: Python (Pandas, NumPy), SQL"
     const withoutCategory = cleaned.replace(/^[^:,;|•·]{2,52}:\s+/, "");
     const tokens = splitSkillTokensRespectingParens(withoutCategory)
+      .flatMap((t) => splitSkillTokenOnConnectors(t))
       .map((t) => t.trim())
       .filter((t) => !isProseSkillFragment(t) && !parseSingleLanguageToken(t));
     extracted.push(...tokens);

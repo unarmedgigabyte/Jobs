@@ -30,6 +30,8 @@ const CANONICAL_TABLES = [
   "career_memories",
   "career_interview_sessions",
   "extension_tokens",
+  "user_job_states",
+  "company_watchlist",
 ] as const;
 
 async function withRole<T>(
@@ -449,7 +451,7 @@ export async function verifyPostgresMigration(
       }>(
         `INSERT INTO job_postings (source, source_url, title, company, location, raw_text, last_seen_at, freshness_verdict)
          VALUES ('open-jobs', 'https://verify.test/active-1', 'Senior Data Analyst', 'Acme MX', 'CDMX', 'SQL Python dbt', $1, 'restamped')
-         ON CONFLICT (source_url) DO UPDATE
+         ON CONFLICT (source_url) WHERE submitted_by_user_id IS NULL DO UPDATE
            SET title = EXCLUDED.title,
                raw_text = EXCLUDED.raw_text,
                last_seen_at = EXCLUDED.last_seen_at,

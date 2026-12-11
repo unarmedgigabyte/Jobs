@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import {
+  DOCX_MIME_TYPE,
   MAX_RESUME_PROFILES,
   ResumeProfileAuthError,
   ResumeProfileCapError,
@@ -27,7 +28,20 @@ import {
   mergePdfStyleProfile,
   type PdfStyleProfile,
 } from "@/lib/pdf/style-dna";
-import type { StructuredResumeContent } from "@/lib/structured-resume";
+import {
+  extractDocxStyleProfile,
+  patchDocxInPlace,
+  renderPatchedDocxToAtsVectorPdf,
+} from "@/lib/pdf/docx-patcher";
+import {
+  buildStyledResumeHtmlClone,
+  renderHtmlCloneToAtsVectorPdf,
+} from "@/lib/pdf/html-layout-clone";
+import { formatPdfFilename } from "@/lib/pdf/vector-pdf";
+import {
+  resolveStructuredResumeContent,
+  type StructuredResumeContent,
+} from "@/lib/structured-resume";
 
 function mapResumeProfileErrorToResponse(error: unknown): NextResponse {
   if (error instanceof ResumeProfileAuthError) {
@@ -154,26 +168,30 @@ export async function handleCreateResumeProfile(
     const syncToProfile = body.syncToProfile === true;
 
     const isOverride = Boolean(overrideProfileId);
+    const sharedProfileInput = {
+      name: typeof body.name === "string" ? body.name : "",
+      targetRole: typeof body.targetRole === "string" ? body.targetRole : undefined,
+      content: typeof body.content === "string" ? body.content : undefined,
+      structuredContent: readStructuredContent(body),
+      parsedSkills: Array.isArray(body.parsedSkills)
+        ? (body.parsedSkills as string[])
+        : undefined,
+      isActive: typeof body.isActive === "boolean" ? body.isActive : undefined,
+      isMaster: typeof body.isMaster === "boolean" ? body.isMaster : undefined,
+      originalFilePath:
+        typeof body.originalFilePath === "string" ? body.originalFilePath : undefined,
+      originalFileMime:
+        typeof body.originalFileMime === "string" ? body.originalFileMime : undefined,
+      originalFileName:
+        typeof body.originalFileName === "string" ? body.originalFileName : undefined,
+      originalDocxPath:
+        typeof body.originalDocxPath === "string" ? body.originalDocxPath : undefined,
+      styleProfile: readStyleProfile(body.styleProfile),
+      hasUserEdits: typeof body.hasUserEdits === "boolean" ? body.hasUserEdits : undefined,
+    };
+
     const profile = isOverride
-      ? await overrideResumeProfileRecord(
-          overrideProfileId,
-          {
-            name: typeof body.name === "string" ? body.name : "",
-            targetRole: typeof body.targetRole === "string" ? body.targetRole : undefined,
-            content: typeof body.content === "string" ? body.content : undefined,
-            structuredContent: readStructuredContent(body),
-            parsedSkills: Array.isArray(body.parsedSkills)
-              ? (body.parsedSkills as string[])
-              : undefined,
-            isActive: typeof body.isActive === "boolean" ? body.isActive : undefined,
-            isMaster: typeof body.isMaster === "boolean" ? body.isMaster : undefined,
-            originalFilePath:
-              typeof body.originalFilePath === "string" ? body.originalFilePath : undefined,
-            styleProfile: readStyleProfile(body.styleProfile),
-            hasUserEdits: typeof body.hasUserEdits === "boolean" ? body.hasUserEdits : undefined,
-          },
-          { supabase }
-        )
+      ? await overrideResumeProfileRecord(overrideProfileId, sharedProfileInput, { supabase })
       : duplicateFromId
         ? await duplicateResumeProfileRecord(
             duplicateFromId,
@@ -183,24 +201,7 @@ export async function handleCreateResumeProfile(
             },
             { supabase }
           )
-        : await createResumeProfileRecord(
-            {
-              name: typeof body.name === "string" ? body.name : "",
-              targetRole: typeof body.targetRole === "string" ? body.targetRole : undefined,
-              content: typeof body.content === "string" ? body.content : undefined,
-              structuredContent: readStructuredContent(body),
-              parsedSkills: Array.isArray(body.parsedSkills)
-                ? (body.parsedSkills as string[])
-                : undefined,
-              isActive: typeof body.isActive === "boolean" ? body.isActive : undefined,
-              isMaster: typeof body.isMaster === "boolean" ? body.isMaster : undefined,
-              originalFilePath:
-                typeof body.originalFilePath === "string" ? body.originalFilePath : undefined,
-              styleProfile: readStyleProfile(body.styleProfile),
-              hasUserEdits: typeof body.hasUserEdits === "boolean" ? body.hasUserEdits : undefined,
-            },
-            { supabase }
-          );
+        : await createResumeProfileRecord(sharedProfileInput, { supabase });
 
     return await respondWithProfileList(
       supabase,
@@ -323,27 +324,40 @@ export async function handleUploadResumeOriginal(
 
     const entry = formData.get("file");
     if (!(entry instanceof File)) {
-      throw new ResumeProfileValidationError("No original PDF file provided.");
+      throw new ResumeProfileValidationError("No original resume file provided.");
     }
     if (entry.size === 0) {
-      throw new ResumeProfileValidationError("Uploaded PDF file is empty.");
+      throw new ResumeProfileValidationError("Uploaded resume file is empty.");
     }
     if (entry.size > MAX_RESUME_FILE_BYTES) {
       return NextResponse.json(
-        { error: "PDF file exceeds the 10 MB size limit." },
+        { error: "Resume file exceeds the 10 MB size limit." },
         { status: 413 }
       );
     }
-    if (!entry.name.trim().toLowerCase().endsWith(".pdf")) {
-      throw new ResumeProfileValidationError("Only .pdf files can be stored as original PDFs.");
+    const lowerName = entry.name.trim().toLowerCase();
+    const isPdf = lowerName.endsWith(".pdf");
+    const isDocx = lowerName.endsWith(".docx");
+    if (!isPdf && !isDocx) {
+      throw new ResumeProfileValidationError(
+        "Only .pdf and .docx files can be stored as original resumes."
+      );
     }
 
-    const pdfBytes = Buffer.from(await entry.arrayBuffer());
-    const styleProfile = extractPdfStyleProfile(pdfBytes);
-    const profile = await uploadResumeOriginalRecord(id, pdfBytes, styleProfile, {
-      supabase,
-      user,
-    });
+    const fileBytes = Buffer.from(await entry.arrayBuffer());
+    const styleProfile = isPdf
+      ? extractPdfStyleProfile(fileBytes)
+      : extractDocxStyleProfile(fileBytes);
+    const profile = await uploadResumeOriginalRecord(
+      id,
+      fileBytes,
+      styleProfile,
+      { supabase, user },
+      {
+        fileKind: isDocx ? "docx" : "pdf",
+        fileName: entry.name.trim(),
+      }
+    );
 
     const list = await listResumeProfiles({ supabase, user });
     return NextResponse.json(
@@ -378,6 +392,7 @@ export async function handleDownloadResumePdf(
       templateFormatParam === "custom"
         ? templateFormatParam
         : undefined;
+    const candidateName = url.searchParams.get("candidateName") ?? undefined;
     const company = url.searchParams.get("company") ?? undefined;
     const jobTitle = url.searchParams.get("jobTitle") ?? profile.targetRole;
     const fileNameParam = url.searchParams.get("fileName") ?? undefined;
@@ -387,6 +402,7 @@ export async function handleDownloadResumePdf(
     const fontFamily = url.searchParams.get("fontFamily");
     const layout = url.searchParams.get("layout");
     const headingStyle = url.searchParams.get("headingStyle");
+    const pageSizeParam = url.searchParams.get("pageSize");
     if (accentColor) styleOverrides.accentColor = accentColor;
     if (fontFamily === "sans" || fontFamily === "serif" || fontFamily === "mono") {
       styleOverrides.fontFamily = fontFamily;
@@ -402,22 +418,49 @@ export async function handleDownloadResumePdf(
     ) {
       styleOverrides.headingStyle = headingStyle;
     }
+    if (pageSizeParam === "letter" || pageSizeParam === "a4") {
+      styleOverrides.pageSize = pageSizeParam;
+    }
 
-    const { doc, fileName } = buildCvPdfExport(profile, {
+    const formatParam = url.searchParams.get("format")?.toLowerCase();
+    const requestedFormat =
+      formatParam === "docx" || formatParam === "html" ? formatParam : "pdf";
+    const editableParam = url.searchParams.get("editable")?.toLowerCase();
+    const editableHtml = editableParam === "1" || editableParam === "true";
+    const hasStyleOverrides = Object.keys(styleOverrides).length > 0;
+
+    const resolvedFileName = formatPdfFilename({
+      candidateName: candidateName || profile.structuredContent?.contact?.fullName || profile.name,
       company,
       jobTitle,
-      templateFormat,
+      templateFormat: templateFormat ?? (company ? "name-company-role" : "name-role"),
       fileName: fileNameParam,
-      styleOverrides: Object.keys(styleOverrides).length > 0 ? styleOverrides : undefined,
     });
+    const encodedFileName = encodeURIComponent(resolvedFileName);
+    const safeDispositionName = resolvedFileName.replace(/"/g, "");
 
-    const encodedFileName = encodeURIComponent(fileName);
+    const docxStoragePath =
+      profile.originalDocxPath ||
+      (profile.originalFilePath?.toLowerCase().endsWith(".docx")
+        ? profile.originalFilePath
+        : null) ||
+      (profile.originalFileMime === DOCX_MIME_TYPE ? profile.originalFilePath ?? null : null);
 
-    // Stream exact original PDF binary untouched when unedited and no style override requested
-    if (
-      !profile.hasUserEdits &&
+    const isOriginalPdf = Boolean(
       profile.originalFilePath &&
-      Object.keys(styleOverrides).length === 0
+        !docxStoragePath &&
+        (profile.originalFilePath.toLowerCase().endsWith(".pdf") ||
+          profile.originalFileMime === "application/pdf" ||
+          !profile.originalFileMime)
+    );
+
+    // Tier 1: Unedited .pdf passthrough — returns stored original .pdf binary byte-for-byte unchanged
+    if (
+      requestedFormat === "pdf" &&
+      !profile.hasUserEdits &&
+      isOriginalPdf &&
+      profile.originalFilePath &&
+      !hasStyleOverrides
     ) {
       const originalBytes = await downloadResumeOriginalBytes(profile.originalFilePath, {
         supabase,
@@ -428,22 +471,138 @@ export async function handleDownloadResumePdf(
           status: 200,
           headers: {
             "Content-Type": "application/pdf",
-            "Content-Disposition": `attachment; filename="${fileName.replace(/"/g, "")}"; filename*=UTF-8''${encodedFileName}`,
+            "Content-Disposition": `attachment; filename="${safeDispositionName}"; filename*=UTF-8''${encodedFileName}`,
             "Cache-Control": "no-store",
             "X-FlowFRU-Pdf-Source": "original",
+            "X-FlowFRU-Export-Tier": "tier1-pdf-passthrough",
           },
         });
       }
     }
 
-    const vectorBytes = new Uint8Array(doc.output("arraybuffer"));
+    const resolvedStructured = resolveStructuredResumeContent({
+      content: profile.content,
+      structuredContent: profile.structuredContent,
+      parsedSkills: profile.parsedSkills,
+    });
+
+    // Tier 2: Original .docx template — patch XML archive in place and render cleanly for PDF (or direct .docx)
+    if (docxStoragePath && requestedFormat !== "html") {
+      const originalDocxBytes = await downloadResumeOriginalBytes(docxStoragePath, {
+        supabase,
+        user,
+      });
+      if (originalDocxBytes && originalDocxBytes.byteLength > 0) {
+        const patchedDocxBytes = profile.hasUserEdits
+          ? patchDocxInPlace(originalDocxBytes, resolvedStructured).buffer
+          : originalDocxBytes;
+
+        if (requestedFormat === "docx") {
+          const docxFileName = resolvedFileName.replace(/\.pdf$/i, ".docx");
+          const encodedDocxName = encodeURIComponent(docxFileName);
+          return new NextResponse(new Uint8Array(patchedDocxBytes), {
+            status: 200,
+            headers: {
+              "Content-Type": DOCX_MIME_TYPE,
+              "Content-Disposition": `attachment; filename="${docxFileName.replace(/"/g, "")}"; filename*=UTF-8''${encodedDocxName}`,
+              "Cache-Control": "no-store",
+              "X-FlowFRU-Export-Tier": "tier2-docx-patched",
+            },
+          });
+        }
+
+        const docxPdfDoc = renderPatchedDocxToAtsVectorPdf(patchedDocxBytes, {
+          candidateName: candidateName || resolvedStructured.contact.fullName || profile.name,
+          company,
+          jobTitle,
+          templateFormat,
+          fileName: fileNameParam,
+          styleOverrides: hasStyleOverrides ? styleOverrides : undefined,
+        });
+        const docxPdfBytes = new Uint8Array(docxPdfDoc.output("arraybuffer"));
+        return new NextResponse(docxPdfBytes, {
+          status: 200,
+          headers: {
+            "Content-Type": "application/pdf",
+            "Content-Disposition": `attachment; filename="${safeDispositionName}"; filename*=UTF-8''${encodedFileName}`,
+            "Cache-Control": "no-store",
+            "X-FlowFRU-Pdf-Source": "docx-patched",
+            "X-FlowFRU-Export-Tier": "tier2-docx-patched",
+          },
+        });
+      }
+    }
+
+    // Tier 3: Edited .pdf (or manual Resume Profile) — style-matched HTML/CSS layout clone + ATS Vector PDF
+    let effectiveStyleProfile = profile.styleProfile ?? null;
+    if (!effectiveStyleProfile && isOriginalPdf && profile.originalFilePath) {
+      const originalPdfBytes = await downloadResumeOriginalBytes(profile.originalFilePath, {
+        supabase,
+        user,
+      });
+      if (originalPdfBytes && originalPdfBytes.byteLength > 0) {
+        effectiveStyleProfile = extractPdfStyleProfile(originalPdfBytes);
+      }
+    }
+
+    if (requestedFormat === "html") {
+      const htmlClone = buildStyledResumeHtmlClone(resolvedStructured, {
+        styleProfile: effectiveStyleProfile,
+        styleOverrides: hasStyleOverrides ? styleOverrides : undefined,
+        candidateName: candidateName || resolvedStructured.contact.fullName || profile.name,
+        editable: editableHtml,
+      });
+      return new NextResponse(htmlClone.html, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "no-store",
+          "X-FlowFRU-Export-Tier": "tier3-html-clone",
+        },
+      });
+    }
+
+    const hasStructuredFields =
+      Boolean(resolvedStructured.contact.fullName) ||
+      Boolean(resolvedStructured.summary) ||
+      resolvedStructured.skills.length > 0 ||
+      resolvedStructured.experience.length > 0 ||
+      resolvedStructured.education.length > 0 ||
+      resolvedStructured.projects.length > 0 ||
+      (resolvedStructured.certifications?.length ?? 0) > 0 ||
+      (resolvedStructured.languages?.length ?? 0) > 0;
+
+    const pdfDoc = hasStructuredFields
+      ? renderHtmlCloneToAtsVectorPdf(resolvedStructured, {
+          candidateName: candidateName || resolvedStructured.contact.fullName || profile.name,
+          company,
+          jobTitle,
+          templateFormat,
+          fileName: fileNameParam,
+          styleProfile: effectiveStyleProfile,
+          styleOverrides: hasStyleOverrides ? styleOverrides : undefined,
+        }).doc
+      : buildCvPdfExport(
+          { ...profile, styleProfile: effectiveStyleProfile },
+          {
+            candidateName,
+            company,
+            jobTitle,
+            templateFormat,
+            fileName: fileNameParam,
+            styleOverrides: hasStyleOverrides ? styleOverrides : undefined,
+          }
+        ).doc;
+
+    const vectorBytes = new Uint8Array(pdfDoc.output("arraybuffer"));
     return new NextResponse(vectorBytes, {
       status: 200,
       headers: {
         "Content-Type": "application/pdf",
-        "Content-Disposition": `attachment; filename="${fileName.replace(/"/g, "")}"; filename*=UTF-8''${encodedFileName}`,
+        "Content-Disposition": `attachment; filename="${safeDispositionName}"; filename*=UTF-8''${encodedFileName}`,
         "Cache-Control": "no-store",
         "X-FlowFRU-Pdf-Source": "vector-styled",
+        "X-FlowFRU-Export-Tier": "tier3-html-clone",
       },
     });
   } catch (error) {

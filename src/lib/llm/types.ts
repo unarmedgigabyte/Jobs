@@ -1,12 +1,254 @@
+export const DIRECT_API_PROVIDERS = ["gemini", "anthropic", "openai"] as const;
+
+export type DirectLLMProvider = (typeof DIRECT_API_PROVIDERS)[number];
+
 export const ALLOWED_LLM_PROVIDERS = [
-  "openrouter",
   "gemini",
-  "custom_openai",
   "anthropic",
   "openai",
+  "custom_openai",
 ] as const;
 
 export type LLMProvider = (typeof ALLOWED_LLM_PROVIDERS)[number];
+
+export const DIRECT_PROVIDER_LABELS: Record<DirectLLMProvider, string> = {
+  gemini: "Google Gemini",
+  anthropic: "Anthropic",
+  openai: "OpenAI",
+};
+
+export const PROVIDER_DISPLAY_LABELS: Record<LLMProvider, string> = {
+  ...DIRECT_PROVIDER_LABELS,
+  custom_openai: "Custom Gateway",
+};
+
+export function getProviderDisplayLabel(provider: LLMProvider): string {
+  return PROVIDER_DISPLAY_LABELS[provider];
+}
+
+export function isDirectProvider(value: unknown): value is DirectLLMProvider {
+  return (
+    typeof value === "string" &&
+    (DIRECT_API_PROVIDERS as readonly string[]).includes(value)
+  );
+}
+
+export type DirectKeyDetectionErrorCode =
+  | "empty"
+  | "invalid_format"
+  | "unsupported_openrouter"
+  | "unrecognized_prefix";
+
+export type DetectApiKeyProviderResult =
+  | {
+      ok: true;
+      provider: DirectLLMProvider;
+      providerLabel: string;
+    }
+  | {
+      ok: false;
+      code: DirectKeyDetectionErrorCode;
+      error: string;
+    };
+
+/**
+ * Classifies a pasted direct provider API key strictly by prefix and format.
+ * Supports Google Gemini (`AIza...`), Anthropic (`sk-ant-...`), and OpenAI
+ * (`sk-proj-...` / `sk-...`), while explicitly rejecting OpenRouter (`sk-or-...`)
+ * and malformed or unrecognized keys with actionable errors.
+ */
+export function detectDirectProviderFromApiKey(
+  rawApiKey: unknown
+): DetectApiKeyProviderResult {
+  if (typeof rawApiKey !== "string" || !rawApiKey.trim()) {
+    return {
+      ok: false,
+      code: "empty",
+      error:
+        "Paste an API key from Google Gemini (AIza...), Anthropic (sk-ant-...), or OpenAI (sk-proj-... / sk-...).",
+    };
+  }
+
+  const trimmed = rawApiKey.trim();
+
+  if (/\s/.test(trimmed) || !/^[\x21-\x7e]+$/.test(trimmed)) {
+    return {
+      ok: false,
+      code: "invalid_format",
+      error:
+        "API key contains invalid whitespace or characters. Paste only the raw key value.",
+    };
+  }
+
+  if (/^sk-or-/i.test(trimmed)) {
+    return {
+      ok: false,
+      code: "unsupported_openrouter",
+      error:
+        "OpenRouter keys (sk-or-...) are no longer supported. Paste a direct API key from Google Gemini (AIza...), Anthropic (sk-ant-...), or OpenAI (sk-proj-... / sk-...).",
+    };
+  }
+
+  if (trimmed.startsWith("sk-ant-")) {
+    if (trimmed.length < 12) {
+      return {
+        ok: false,
+        code: "invalid_format",
+        error:
+          "That Anthropic API key looks incomplete. Paste the full sk-ant-... key from console.anthropic.com.",
+      };
+    }
+    return {
+      ok: true,
+      provider: "anthropic",
+      providerLabel: DIRECT_PROVIDER_LABELS.anthropic,
+    };
+  }
+
+  if (trimmed.startsWith("AIza")) {
+    if (trimmed.length < 12) {
+      return {
+        ok: false,
+        code: "invalid_format",
+        error:
+          "That Google Gemini API key looks incomplete. Paste the full AIza... key from Google AI Studio.",
+      };
+    }
+    return {
+      ok: true,
+      provider: "gemini",
+      providerLabel: DIRECT_PROVIDER_LABELS.gemini,
+    };
+  }
+
+  if (trimmed.startsWith("sk-")) {
+    if (trimmed.length < 12 || !/^sk-[A-Za-z0-9._-]+$/.test(trimmed)) {
+      return {
+        ok: false,
+        code: "invalid_format",
+        error:
+          "That OpenAI API key looks incomplete or malformed. Paste the full sk-proj-... or sk-... key from platform.openai.com.",
+      };
+    }
+    return {
+      ok: true,
+      provider: "openai",
+      providerLabel: DIRECT_PROVIDER_LABELS.openai,
+    };
+  }
+
+  return {
+    ok: false,
+    code: "unrecognized_prefix",
+    error:
+      "Unrecognized API key format. Paste a direct key from Google Gemini (AIza...), Anthropic (sk-ant-...), or OpenAI (sk-proj-... / sk-...).",
+  };
+}
+
+export interface ResolveDirectProviderInputOptions {
+  provider?: unknown;
+  apiKey?: string | null;
+  storedActiveProvider?: LLMProvider | null;
+  missingConnectionError?: string;
+  missingConnectionStatus?: 400 | 422;
+}
+
+export type DirectProviderResolutionResult =
+  | {
+      ok: true;
+      provider: LLMProvider;
+      autoDetected: boolean;
+    }
+  | {
+      ok: false;
+      error: string;
+      code?: DirectKeyDetectionErrorCode;
+      status: 400 | 422;
+    };
+
+/**
+ * Shared provider resolution cascade used across BYOK save, test, and model
+ * discovery endpoints. Single-box auto-detection (no explicit `provider`)
+ * strictly classifies Google Gemini, Anthropic, and OpenAI keys only; legacy
+ * `custom_openai` stays gated behind an explicit `provider: "custom_openai"`.
+ */
+export function resolveDirectProviderInput(
+  options: ResolveDirectProviderInputOptions
+): DirectProviderResolutionResult {
+  const trimmedKey = typeof options.apiKey === "string" ? options.apiKey.trim() : "";
+  const hasExplicitProvider =
+    options.provider !== undefined &&
+    options.provider !== null &&
+    !(typeof options.provider === "string" && !options.provider.trim());
+
+  if (hasExplicitProvider) {
+    const explicit =
+      typeof options.provider === "string" ? options.provider.trim() : options.provider;
+    if (explicit === "openrouter") {
+      return {
+        ok: false,
+        status: 400,
+        error:
+          "OpenRouter is no longer supported. Paste a direct API key from Google Gemini (AIza...), Anthropic (sk-ant-...), or OpenAI (sk-proj-... / sk-...).",
+      };
+    }
+    if (!isAllowedProvider(explicit)) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Invalid LLM provider. Supported providers: ${ALLOWED_LLM_PROVIDERS.join(", ")}.`,
+      };
+    }
+    if (isDirectProvider(explicit) && trimmedKey) {
+      const detected = detectDirectProviderFromApiKey(trimmedKey);
+      if (!detected.ok) {
+        return {
+          ok: false,
+          status: 400,
+          error: detected.error,
+          code: detected.code,
+        };
+      }
+      if (detected.provider !== explicit) {
+        return {
+          ok: false,
+          status: 400,
+          error: `This API key belongs to ${detected.providerLabel}, not ${DIRECT_PROVIDER_LABELS[explicit]}. Paste a matching key or let FlowFRU auto-detect the provider.`,
+        };
+      }
+    }
+    return { ok: true, provider: explicit, autoDetected: false };
+  }
+
+  if (trimmedKey) {
+    const detected = detectDirectProviderFromApiKey(trimmedKey);
+    if (!detected.ok) {
+      return {
+        ok: false,
+        status: 400,
+        error: detected.error,
+        code: detected.code,
+      };
+    }
+    return { ok: true, provider: detected.provider, autoDetected: true };
+  }
+
+  if (options.storedActiveProvider) {
+    return {
+      ok: true,
+      provider: options.storedActiveProvider,
+      autoDetected: false,
+    };
+  }
+
+  return {
+    ok: false,
+    status: options.missingConnectionStatus ?? 400,
+    error:
+      options.missingConnectionError ??
+      "Paste an API key from Google Gemini (AIza...), Anthropic (sk-ant-...), or OpenAI (sk-proj-... / sk-...).",
+  };
+}
 
 export interface LLMModelInfo {
   id: string;
@@ -15,7 +257,7 @@ export interface LLMModelInfo {
   description: string;
   contextWindow: string;
   recommended?: boolean;
-  /** True when the model is free to use (e.g. OpenRouter :free / openrouter/free or Google AI Studio free tier). */
+  /** True when the model has a free tier (e.g. Google AI Studio free tier). */
   isFree?: boolean;
   /** True when discovered dynamically from the provider API rather than only curated. */
   liveDiscovered?: boolean;
@@ -42,6 +284,7 @@ export interface ByokProviderStatus {
 export interface ByokStatusResponse {
   configured: boolean;
   activeProvider: LLMProvider | null;
+  activeProviderLabel?: string | null;
   activeModel: string | null;
   maskedKey: string | null;
   providers: Record<LLMProvider, ByokProviderStatus>;
@@ -49,6 +292,9 @@ export interface ByokStatusResponse {
 
 export interface ByokModelsResponse {
   provider: LLMProvider;
+  providerLabel?: string;
+  detected?: boolean;
+  verified?: boolean;
   source: "live" | "fallback";
   cached: boolean;
   models: LLMModelInfo[];
@@ -88,63 +334,6 @@ export interface LLMCompletionResponse {
 }
 
 export const SUPPORTED_MODELS: Record<LLMProvider, LLMModelInfo[]> = {
-  openrouter: [
-    {
-      id: "openrouter/free",
-      name: "OpenRouter Free Models Router",
-      provider: "openrouter",
-      description:
-        "Automatically routes to available free models on OpenRouter—ideal for zero-credit accounts.",
-      contextWindow: "Auto",
-      recommended: true,
-      isFree: true,
-    },
-    {
-      id: "google/gemini-2.0-flash-exp:free",
-      name: "Gemini 2.0 Flash Exp (Free)",
-      provider: "openrouter",
-      description:
-        "Fast Google Gemini model hosted free on OpenRouter for resume tailoring and Career Interviews.",
-      contextWindow: "1M tokens",
-      isFree: true,
-    },
-    {
-      id: "meta-llama/llama-3.3-70b-instruct:free",
-      name: "Llama 3.3 70B Instruct (Free)",
-      provider: "openrouter",
-      description:
-        "High-capability open-weights model available free via OpenRouter.",
-      contextWindow: "131k tokens",
-      isFree: true,
-    },
-    {
-      id: "anthropic/claude-sonnet-4",
-      name: "Claude Sonnet 4 (OpenRouter)",
-      provider: "openrouter",
-      description:
-        "Anthropic's Claude Sonnet 4 via OpenRouter (requires OpenRouter credits).",
-      contextWindow: "200k tokens",
-      isFree: false,
-    },
-    {
-      id: "openai/gpt-4o-mini",
-      name: "GPT-4o mini (OpenRouter)",
-      provider: "openrouter",
-      description:
-        "Fast, low-cost OpenAI GPT-4o mini via OpenRouter (requires OpenRouter credits).",
-      contextWindow: "128k tokens",
-      isFree: false,
-    },
-    {
-      id: "google/gemini-2.5-flash",
-      name: "Gemini 2.5 Flash (OpenRouter)",
-      provider: "openrouter",
-      description:
-        "Google Gemini 2.5 Flash via OpenRouter (requires OpenRouter credits).",
-      contextWindow: "1M tokens",
-      isFree: false,
-    },
-  ],
   gemini: [
     {
       id: "gemini-2.5-flash",
@@ -285,11 +474,10 @@ export const SUPPORTED_MODELS: Record<LLMProvider, LLMModelInfo[]> = {
 };
 
 export const ALLOWED_LLM_MODELS: Record<LLMProvider, readonly string[]> = {
-  openrouter: SUPPORTED_MODELS.openrouter.map((m) => m.id),
   gemini: SUPPORTED_MODELS.gemini.map((m) => m.id),
-  custom_openai: SUPPORTED_MODELS.custom_openai.map((m) => m.id),
   anthropic: SUPPORTED_MODELS.anthropic.map((m) => m.id),
   openai: SUPPORTED_MODELS.openai.map((m) => m.id),
+  custom_openai: SUPPORTED_MODELS.custom_openai.map((m) => m.id),
 };
 
 /**
@@ -300,7 +488,6 @@ export const LEGACY_MODEL_MIGRATIONS: Record<
   LLMProvider,
   Readonly<Record<string, string>>
 > = {
-  openrouter: {},
   custom_openai: {},
   anthropic: {
     "claude-sonnet-5-5": "claude-sonnet-4-5-20250929",
@@ -325,7 +512,6 @@ export const LEGACY_MODEL_MIGRATIONS: Record<
 };
 
 const LIVE_CHAT_MODEL_PATTERNS: Record<LLMProvider, RegExp> = {
-  openrouter: /^[a-z0-9][a-z0-9._-]{0,63}\/[a-z0-9][a-z0-9._:-]{0,127}$/i,
   custom_openai: /^[a-z0-9][a-z0-9._:/@-]{0,159}$/i,
   anthropic: /^claude-[a-z0-9][a-z0-9._-]{1,79}$/i,
   openai: /^(?:gpt-|o[1-9]|chatgpt-)[a-z0-9._-]{1,79}$/i,
@@ -407,24 +593,14 @@ export function createEmptyByokStatus(): ByokStatusResponse {
   return {
     configured: false,
     activeProvider: null,
+    activeProviderLabel: null,
     activeModel: null,
     maskedKey: null,
     providers: {
-      openrouter: {
-        configured: false,
-        model: getDefaultModelForProvider("openrouter"),
-        maskedKey: null,
-      },
       gemini: {
         configured: false,
         model: getDefaultModelForProvider("gemini"),
         maskedKey: null,
-      },
-      custom_openai: {
-        configured: false,
-        model: getDefaultModelForProvider("custom_openai"),
-        maskedKey: null,
-        baseUrl: null,
       },
       anthropic: {
         configured: false,
@@ -435,6 +611,12 @@ export function createEmptyByokStatus(): ByokStatusResponse {
         configured: false,
         model: getDefaultModelForProvider("openai"),
         maskedKey: null,
+      },
+      custom_openai: {
+        configured: false,
+        model: getDefaultModelForProvider("custom_openai"),
+        maskedKey: null,
+        baseUrl: null,
       },
     },
   };

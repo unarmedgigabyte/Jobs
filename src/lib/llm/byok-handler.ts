@@ -2,11 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { EncryptionConfigError } from "@/lib/encryption";
 import {
   ALLOWED_LLM_MODELS,
-  ALLOWED_LLM_PROVIDERS,
   getDefaultModelForProvider,
+  getProviderDisplayLabel,
   isAllowedModel,
-  isAllowedProvider,
-  type LLMProvider,
+  resolveDirectProviderInput,
 } from "./types";
 import {
   ByokAuthError,
@@ -156,32 +155,53 @@ export async function handleTestByok(
     }
 
     const body = parsed as Record<string, unknown>;
-    if (!isAllowedProvider(body.provider)) {
-      return NextResponse.json(
-        {
-          ok: false,
-          error: `Invalid LLM provider. Supported providers: ${ALLOWED_LLM_PROVIDERS.join(", ")}.`,
-        },
-        { status: 400 }
-      );
-    }
-
-    const provider: LLMProvider = body.provider;
     const candidateApiKey =
       typeof body.apiKey === "string" ? body.apiKey.trim() : "";
     const candidateBaseUrl =
       typeof body.baseUrl === "string" ? body.baseUrl.trim() : "";
 
+    const rawProviderProvided =
+      body.provider !== undefined &&
+      body.provider !== null &&
+      !(typeof body.provider === "string" && !body.provider.trim());
+
     let stored = null;
+    if (!rawProviderProvided && !candidateApiKey) {
+      stored = await loadDecryptedByokCredentialsForUser(supabase, user.id);
+    }
+
+    const resolvedProvider = resolveDirectProviderInput({
+      provider: body.provider,
+      apiKey: candidateApiKey,
+      storedActiveProvider: stored?.activeProvider ?? null,
+      missingConnectionStatus: 422,
+      missingConnectionError:
+        "No AI Connection configured yet. Paste a Google Gemini (AIza...), Anthropic (sk-ant-...), or OpenAI (sk-proj-... / sk-...) API key to test.",
+    });
+    if (!resolvedProvider.ok) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: resolvedProvider.error,
+          ...(resolvedProvider.code ? { code: resolvedProvider.code } : {}),
+        },
+        { status: resolvedProvider.status }
+      );
+    }
+    const provider = resolvedProvider.provider;
+
     if (
-      !candidateApiKey ||
-      (provider === "custom_openai" && !candidateBaseUrl) ||
-      body.model === undefined ||
-      body.model === null ||
-      body.model === ""
+      !stored &&
+      (!candidateApiKey ||
+        (provider === "custom_openai" && !candidateBaseUrl) ||
+        body.model === undefined ||
+        body.model === null ||
+        body.model === "")
     ) {
       stored = await loadDecryptedByokCredentialsForUser(supabase, user.id);
     }
+
+    const providerLabel = getProviderDisplayLabel(provider);
 
     const storedProviderCreds = stored?.providers[provider];
     const requestedModel =
@@ -266,10 +286,11 @@ export async function handleTestByok(
           {
             ok: false,
             provider,
+            providerLabel,
             model: requestedModel,
             error:
               result.error ||
-              `Connection to ${provider} (${requestedModel}) failed with status ${result.status}.`,
+              `Connection to ${providerLabel} (${requestedModel}) failed with status ${result.status}.`,
           },
           { status: mappedStatus }
         );
@@ -279,9 +300,10 @@ export async function handleTestByok(
         {
           ok: true,
           provider,
+          providerLabel,
           model: requestedModel,
           latencyMs,
-          message: `Connected successfully to ${requestedModel}.`,
+          message: `Connected successfully to ${providerLabel} (${requestedModel}).`,
         },
         { status: 200 }
       );
@@ -291,19 +313,21 @@ export async function handleTestByok(
           {
             ok: false,
             provider,
+            providerLabel,
             model: requestedModel,
-            error: `Connection test to ${provider} timed out after ${Math.round(timeoutMs / 1000)} seconds. Please check your key or try again.`,
+            error: `Connection test to ${providerLabel} timed out after ${Math.round(timeoutMs / 1000)} seconds. Please check your key or try again.`,
           },
           { status: 504 }
         );
       }
-      console.error("BYOK connection test error:", error);
+      console.error("AI Connection test error:", error);
       return NextResponse.json(
         {
           ok: false,
           provider,
+          providerLabel,
           model: requestedModel,
-          error: `Could not reach ${provider}. Please check your network and try again.`,
+          error: `Could not reach ${providerLabel}. Please check your network and try again.`,
         },
         { status: 502 }
       );

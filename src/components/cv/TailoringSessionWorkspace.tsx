@@ -7,10 +7,10 @@ import type {
   JobPosting,
   ResumeProfile,
 } from "@/lib/types";
+import { evaluateUnifiedJobMatch } from "@/lib/scoring";
 import {
   applyDiffsToResumeContent,
   areAllMissingKeywordsSelected,
-  buildKeywordChecklist,
   mergeAndSaveProfile,
   runTailoringSession,
   toggleAllMissingKeywords,
@@ -30,6 +30,8 @@ import {
   getProgressStageMessage,
 } from "@/lib/llm/tailoring-drawer-session";
 import { LLMSettingsModal } from "@/components/llm/LLMSettingsModal";
+import { WebAiPromptModal } from "@/components/ai/WebAiPromptModal";
+import type { CareerMemoryRecord } from "@/lib/career-memory-types";
 import { buildCvPdfExport } from "@/lib/cv-workspace";
 import { PaperResumeCanvas } from "./PaperResumeCanvas";
 
@@ -37,6 +39,7 @@ export interface TailoringSessionWorkspaceProps {
   job: Partial<JobPosting>;
   profiles?: CloudResumeProfile[];
   activeProfile?: ResumeProfile | null;
+  careerMemories?: CareerMemoryRecord[];
   initialProfileId?: string;
   initialDiffEntries?: CvDiffEntry[];
   onProfileSaved?: (updatedProfile: CloudResumeProfile) => void;
@@ -48,6 +51,7 @@ export function TailoringSessionWorkspace({
   job,
   profiles: propProfiles,
   activeProfile: propActiveProfile,
+  careerMemories = [],
   initialProfileId,
   initialDiffEntries = [],
   onProfileSaved,
@@ -70,6 +74,7 @@ export function TailoringSessionWorkspace({
   const [error, setError] = useState<string | null>(null);
   const [saveSuccess, setSaveSuccess] = useState<string | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isWebAiOpen, setIsWebAiOpen] = useState(false);
 
   // Per-bullet inline editing state
   const [editingDiffId, setEditingDiffId] = useState<string | null>(null);
@@ -155,34 +160,13 @@ export function TailoringSessionWorkspace({
     return propActiveProfile ?? null;
   }, [profiles, selectedProfileId, propActiveProfile]);
 
-  // Extract recommended missing keywords via token-boundary matcher (hasSkillToken)
-  const checklist = useMemo(() => {
-    const handleDownloadPdf = () => {
-    if (!currentProfile) return;
-    const cloudProfile = currentProfile as CloudResumeProfile;
-    const { doc, fileName } = buildCvPdfExport(
-      {
-        name: currentProfile.name,
-        targetRole: job.title || currentProfile.targetRole,
-        content: previewMarkdown,
-        structuredContent: cloudProfile.structuredContent,
-        parsedSkills: currentProfile.parsedSkills,
-        styleProfile: cloudProfile.styleProfile ?? undefined,
-      },
-      {
-        candidateName:
-          cloudProfile.structuredContent?.contact.fullName.trim() ||
-          currentProfile.name,
-        company: job.company,
-        jobTitle: job.title || currentProfile.targetRole,
-        templateFormat: job.company ? "name-company-role" : "name-role",
-        onePageTarget,
-      }
-    );
-    doc.save(fileName);
-  };
+  const unifiedMatch = useMemo(() => {
+    if (!currentProfile) return null;
+    return evaluateUnifiedJobMatch(currentProfile, job);
+  }, [currentProfile, job]);
 
-  if (!currentProfile) {
+  const checklist = useMemo(() => {
+    if (!unifiedMatch) {
       return {
         allKeywords: [],
         presentKeywords: [],
@@ -190,8 +174,8 @@ export function TailoringSessionWorkspace({
         coverageScore: 0,
       };
     }
-    return buildKeywordChecklist(currentProfile, job);
-  }, [currentProfile, job]);
+    return unifiedMatch.checklist;
+  }, [unifiedMatch]);
 
   // Reset unchecked Keyword Checklist and previous session diffs when profile or job changes
   useEffect(() => {
@@ -203,7 +187,7 @@ export function TailoringSessionWorkspace({
 
     if (initialDiffEntries.length > 0 && currentProfile) {
       setAnalysis({
-        matchScore: checklist.coverageScore,
+        matchScore: unifiedMatch?.matchScore ?? checklist.coverageScore,
         presentKeywords: checklist.presentKeywords,
         missingKeywords: checklist.missingKeywords,
         selectedKeywords: [],
@@ -685,6 +669,41 @@ export function TailoringSessionWorkspace({
             </button>
           </div>
 
+          {/* Dual-Path Choice: Use Web AI Prompt ($0) vs Connect API Key */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <button
+              type="button"
+              onClick={() => setIsWebAiOpen(true)}
+              className="flex flex-col items-start rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4 text-left transition-colors hover:bg-emerald-50"
+            >
+              <span className="rounded-full border border-emerald-200 bg-white px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-700">
+                Free · Zero API Key
+              </span>
+              <span className="mt-1.5 text-sm font-bold text-ink">
+                Use Web AI Prompt ($0)
+              </span>
+              <span className="mt-0.5 text-xs text-slate">
+                Copy a grounded single-chat prompt for Gemini, ChatGPT, or Claude and paste back JSON.
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsSettingsOpen(true)}
+              className="flex flex-col items-start rounded-2xl border border-sky-deep/25 bg-sky-soft/35 p-4 text-left transition-colors hover:bg-sky-soft/55"
+            >
+              <span className="rounded-full border border-sky-deep/20 bg-white px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-sky-deep">
+                {isByokConfigured ? "Connected · In-App Harness" : "Direct API Key"}
+              </span>
+              <span className="mt-1.5 text-sm font-bold text-ink">
+                Connect API Key
+              </span>
+              <span className="mt-0.5 text-xs text-slate">
+                Use your Gemini, Anthropic, or OpenAI key for the in-app Tailoring Harness.
+              </span>
+            </button>
+          </div>
+
           {/* Focus Note + Single "Tailor Resume" Action Bar */}
           <div className="flex flex-col gap-3 rounded-2xl border border-line bg-surface-raised/60 p-4 sm:flex-row sm:items-center">
             <div className="min-w-0 flex-1">
@@ -991,6 +1010,43 @@ export function TailoringSessionWorkspace({
           onClose={() => setIsSettingsOpen(false)}
         />
       )}
+
+      {isWebAiOpen && currentProfile && (
+        <WebAiPromptModal
+          isOpen={true}
+          mode="tailor"
+          activeResume={{
+            id: currentProfile.id,
+            name: currentProfile.name,
+            targetRole: currentProfile.targetRole,
+            content: currentProfile.content,
+            structuredContent: (currentProfile as CloudResumeProfile).structuredContent,
+            parsedSkills: currentProfile.parsedSkills,
+          }}
+          job={job}
+          selectedKeywords={selectedKeywords}
+          presentKeywords={checklist.presentKeywords}
+          missingKeywords={checklist.missingKeywords}
+          careerMemories={careerMemories}
+          additionalNotes={focusNotes}
+          onePageTarget={onePageTarget}
+          resumeApplyBehavior="save"
+          onClose={() => setIsWebAiOpen(false)}
+          onTailoredResumeImported={(imported) => {
+            if (imported.markdown) {
+              setCanvasContentOverride(imported.markdown);
+              setShowPaperPreview(true);
+            }
+            if (imported.savedProfile) {
+              setSaveSuccess(
+                `Imported and saved "${imported.savedProfile.name}" from Web AI.`
+              );
+              onProfileSaved?.(imported.savedProfile);
+            }
+            setIsWebAiOpen(false);
+          }}
+        />
+      )}
     </>
   );
 }
@@ -1000,6 +1056,7 @@ export interface TailoringSessionModalProps {
   onClose: () => void;
   job: Partial<JobPosting>;
   profiles?: CloudResumeProfile[];
+  careerMemories?: CareerMemoryRecord[];
   initialProfileId?: string;
   onProfileSaved?: (profile: CloudResumeProfile) => void;
 }
@@ -1009,6 +1066,7 @@ export function TailoringSessionModal({
   onClose,
   job,
   profiles,
+  careerMemories = [],
   initialProfileId,
   onProfileSaved,
 }: TailoringSessionModalProps) {
@@ -1035,6 +1093,7 @@ export function TailoringSessionModal({
         <TailoringSessionWorkspace
           job={job}
           profiles={profiles}
+          careerMemories={careerMemories}
           initialProfileId={initialProfileId}
           onProfileSaved={onProfileSaved}
           onClose={onClose}

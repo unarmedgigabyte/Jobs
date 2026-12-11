@@ -160,6 +160,37 @@
           </div>
         </div>
 
+        <!-- Conditional Human-in-the-Loop Web AI Capture Card (visible only on Gemini / ChatGPT / Claude tabs) -->
+        <section id="panel-web-ai" class="card hidden" aria-labelledby="web-ai-heading">
+          <div class="card-header">
+            <div>
+              <h2 id="web-ai-heading" class="section-title">Web AI Capture</h2>
+              <p id="web-ai-provider-badge" class="status-secondary">Active Web AI tab detected</p>
+            </div>
+            <span class="pill pill-sky">Click-Only</span>
+          </div>
+
+          <p class="body-text">
+            Capture structured Career Memory cards and tailored output from your active chat response on demand. FlowFRU never sends chat messages automatically.
+          </p>
+
+          <div id="web-ai-error" class="notice notice-error hidden" role="alert"></div>
+
+          <button id="btn-capture-web-ai" type="button" class="btn btn-primary btn-full">
+            Capture to FlowFRU
+          </button>
+
+          <div id="web-ai-result" class="result-card hidden" role="status">
+            <div class="result-header">
+              <span id="web-ai-result-badge" class="pill pill-emerald">Captured</span>
+              <span id="web-ai-result-text" class="result-title">Ready for review in FlowFRU</span>
+            </div>
+            <button id="btn-review-web-ai" type="button" class="btn btn-secondary btn-full">
+              Review in FlowFRU →
+            </button>
+          </div>
+        </section>
+
         <!-- Mode Switcher -->
         <nav class="tab-bar" role="tablist" aria-label="Extension workspace">
           <button

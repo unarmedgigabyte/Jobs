@@ -1,13 +1,30 @@
-# FlowFRU Browser Extension (Chrome & Edge Manifest V3)
+# FlowFRU Browser Extension (Chrome, Edge & Firefox Manifest V3)
 
-Zero-build Manifest V3 companion for FlowFRU that captures live **Job Postings** on demand (including logged-in and bot-protected job portals) with strict zero-leak storage isolation (ADR-0007).
+Cross-browser Manifest V3 companion for FlowFRU that captures live **Job Postings** on demand, runs privacy-hardened **Application Autofill** with clean-room MAIN-world **ATS** framework bridges and company-scoped **Screening Defaults**, and supports explicit click-only Web AI capture from `gemini.google.com`, `chatgpt.com`, and `claude.ai` (ADR-0007).
+
+## Build Chrome + Firefox MV3 Packages
+
+```bash
+npm run build:extension
+```
+
+Outputs target-specific MV3 directories from the shared `extension/` source:
+- `dist/extension-chrome/` — Chrome & Edge MV3 (`side_panel`, `background.service_worker`)
+- `dist/extension-firefox/` — Firefox MV3 (`sidebar_action`, `background.scripts`, `browser_specific_settings.gecko`)
 
 ## Load Unpacked in Chrome or Edge
 
 1. Open `chrome://extensions` (Chrome) or `edge://extensions` (Microsoft Edge).
 2. Turn on **Developer mode**.
-3. Click **Load unpacked** and select this `extension/` directory directly (no build step required).
+3. Click **Load unpacked** and select `extension/` (or `dist/extension-chrome/`).
 4. Pin **FlowFRU Browser Extension** to your toolbar.
+
+## Load Temporary Add-on in Firefox
+
+1. Run `npm run build:extension`.
+2. Open `about:debugging#/runtime/this-firefox`.
+3. Click **Load Temporary Add-on…** and select `dist/extension-firefox/manifest.json`.
+4. Open the FlowFRU sidebar from the toolbar icon or `Alt+Shift+J`.
 
 ## First-Open Privacy Consent & Connecting to FlowFRU
 

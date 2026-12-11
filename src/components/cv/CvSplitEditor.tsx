@@ -2,13 +2,12 @@
 
 import { useMemo, useState } from "react";
 import type { CloudResumeProfile, CvDiffEntry, StructuredResumeContent } from "@/lib/types";
+import type { PdfPageSize } from "@/lib/pdf/style-profile";
 import {
-  normalizeStructuredResume,
   projectLanguagesForResume,
   resolveStructuredResumeContent,
   type LanguageProficiencyEntry,
 } from "@/lib/structured-resume";
-import { useByokStatus } from "@/lib/llm/byok-client";
 import {
   syncPaperToStructured,
   syncStructuredToPaper,
@@ -58,10 +57,9 @@ export function CvSplitEditor({
   onOpenTailor,
   tailorLabel,
 }: CvSplitEditorProps) {
-  const { status: byokStatus } = useByokStatus();
-  const hasAiConnection = byokStatus.configured;
-  const [reParsingAi, setReParsingAi] = useState(false);
-  const [aiReparseError, setAiReparseError] = useState<string | null>(null);
+  const defaultPageSize: PdfPageSize =
+    profile.styleProfile?.pageSize === "a4" ? "a4" : "letter";
+  const [pageSize, setPageSize] = useState<PdfPageSize>(defaultPageSize);
 
   const structuredContent = useMemo(
     () =>
@@ -97,49 +95,18 @@ export function CvSplitEditor({
     });
   };
 
-  const handleSmartReparseWithAi = async () => {
-    const rawText = profile.content?.trim();
-    if (!rawText || !hasAiConnection || reParsingAi) return;
-    setAiReparseError(null);
-    setReParsingAi(true);
-    try {
-      const res = await fetch("/api/cv/reparse-ai", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ rawText }),
-      });
-      const data = await res.json().catch(() => null);
-      if (!res.ok || !data || typeof data !== "object" || typeof data.error === "string") {
-        setAiReparseError(
-          typeof data?.error === "string" && data.error.trim()
-            ? data.error
-            : `Smart Re-parse with AI failed (HTTP ${res.status}).`
-        );
-        return;
-      }
-      const nextStructured = normalizeStructuredResume(data.structuredContent);
-      if (nextStructured) {
-        onDocumentChange({
-          structuredContent: nextStructured,
-          content: syncStructuredToPaper(nextStructured),
-        });
-      }
-    } catch {
-      setAiReparseError("Network error during Smart Re-parse with AI.");
-    } finally {
-      setReParsingAi(false);
-    }
-  };
-
   const handleDownloadPdfFromBar = (options: {
     templateFormat: "name-company-role" | "name-role" | "name-resume" | "custom";
+    candidateName: string;
     fileName: string;
     resolvedFileName: string;
   }) => {
     const url = buildResumePdfDownloadUrl(profile.id, {
       templateFormat: options.templateFormat,
+      candidateName: options.candidateName,
       jobTitle: profile.targetRole,
       fileName: options.fileName,
+      ...(pageSize !== defaultPageSize ? { pageSize } : {}),
     });
     const link = document.createElement("a");
     link.href = url;
@@ -147,6 +114,46 @@ export function CvSplitEditor({
     document.body.appendChild(link);
     link.click();
     link.remove();
+  };
+
+  const handleDownloadDocxFromBar = (options: {
+    templateFormat: "name-company-role" | "name-role" | "name-resume" | "custom";
+    candidateName: string;
+    fileName: string;
+    resolvedFileName: string;
+  }) => {
+    const url = buildResumePdfDownloadUrl(profile.id, {
+      templateFormat: options.templateFormat,
+      candidateName: options.candidateName,
+      jobTitle: profile.targetRole,
+      fileName: options.fileName,
+      format: "docx",
+      ...(pageSize !== defaultPageSize ? { pageSize } : {}),
+    });
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = options.resolvedFileName.replace(/\.pdf$/i, ".docx");
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  };
+
+  const handlePreviewHtmlCloneFromBar = (options: {
+    templateFormat: "name-company-role" | "name-role" | "name-resume" | "custom";
+    candidateName: string;
+    fileName: string;
+    resolvedFileName: string;
+  }) => {
+    const url = buildResumePdfDownloadUrl(profile.id, {
+      templateFormat: options.templateFormat,
+      candidateName: options.candidateName,
+      jobTitle: profile.targetRole,
+      fileName: options.fileName,
+      format: "html",
+      editable: true,
+      ...(pageSize !== defaultPageSize ? { pageSize } : {}),
+    });
+    window.open(url, "_blank", "noopener,noreferrer");
   };
 
   const formattedUpdatedAt = new Date(profile.updatedAt).toLocaleDateString("en-US", {
@@ -210,20 +217,6 @@ export function CvSplitEditor({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            disabled={!hasAiConnection || !profile.content?.trim() || isMutating || reParsingAi}
-            onClick={handleSmartReparseWithAi}
-            title={
-              hasAiConnection
-                ? "Re-extract structured sections using your AI Connection"
-                : "Configure an AI Connection in Settings to enable Smart Re-parse with AI"
-            }
-            className="rounded-full border border-line bg-white px-3.5 py-1.5 text-xs font-semibold text-ink transition-colors hover:border-sky-deep/40 hover:bg-sky-soft/40 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {reParsingAi ? "Re-parsing with AI…" : "Smart Re-parse with AI"}
-          </button>
-
           {onOpenTailor && (
             <button
               type="button"
@@ -246,14 +239,6 @@ export function CvSplitEditor({
       </div>
 
       {/* Split-Screen Editor & Live Paper Preview */}
-      {aiReparseError && (
-        <div
-          role="alert"
-          className="no-print rounded-2xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-medium text-rose-800"
-        >
-          {aiReparseError}
-        </div>
-      )}
       <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(0,0.88fr)_minmax(0,1.12fr)]">
         {/* Left Pane: Structured Section Cards */}
         <div className="no-print space-y-4">
@@ -308,18 +293,53 @@ export function CvSplitEditor({
             data-testid="cv-details-header"
             className="no-print shrink-0 space-y-2.5 rounded-2xl border border-line bg-white p-4 shadow-sm"
           >
-            <div className="min-w-0">
-              <h2 className="truncate text-base font-semibold text-ink">{profile.name}</h2>
-              <p className="text-xs text-slate">
-                Click any line on the page below to edit directly, or edit structured sections on the left.
-              </p>
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0">
+                <h2 className="truncate text-base font-semibold text-ink">{profile.name}</h2>
+                <p className="text-xs text-slate">
+                  Click any line on the page below to edit directly, or edit structured sections on the left.
+                </p>
+              </div>
+              <div
+                role="radiogroup"
+                aria-label="Paper size"
+                className="inline-flex shrink-0 items-center rounded-lg border border-line bg-surface-raised/60 p-0.5 text-[11px]"
+              >
+                {(
+                  [
+                    { value: "letter", label: "Letter (8.5×11)" },
+                    { value: "a4", label: "A4" },
+                  ] as const
+                ).map((option) => {
+                  const selected = pageSize === option.value;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      onClick={() => setPageSize(option.value)}
+                      className={`rounded-md px-2 py-1 font-semibold transition-colors ${
+                        selected
+                          ? "bg-white text-sky-deep shadow-2xs"
+                          : "text-slate hover:text-ink"
+                      }`}
+                    >
+                      {option.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             <PdfExportBar
               profile={{ ...profile, structuredContent }}
               jobTitle={profile.targetRole}
+              pageSize={pageSize}
               candidateLanguages={candidateLanguages}
               onDownloadPdf={handleDownloadPdfFromBar}
+              onDownloadDocx={handleDownloadDocxFromBar}
+              onPreviewHtmlClone={handlePreviewHtmlCloneFromBar}
               compact
             />
           </div>
@@ -332,6 +352,8 @@ export function CvSplitEditor({
               content={profile.content}
               diffEntries={diffEntries}
               projectedLanguages={projectedLanguages}
+              pageSize={pageSize}
+              styleProfile={profile.styleProfile}
               onChange={handlePaperChange}
             />
           </div>

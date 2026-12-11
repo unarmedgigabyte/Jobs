@@ -16,6 +16,10 @@ export const SUPABASE_MIGRATION_FILES = [
   "supabase/migrations/20261203000002_private_external_jobs_rls.sql",
   "supabase/migrations/20261203000003_wave3_resume_pdf_fidelity.sql",
   "supabase/migrations/20261203000004_private_external_jobs_partial_unique.sql",
+  "supabase/migrations/20261207000001_screening_defaults.sql",
+  "supabase/migrations/20261207000002_high_volume_discovery_and_email_apply.sql",
+  "supabase/migrations/20261211000001_screening_defaults_company_exceptions.sql",
+  "supabase/migrations/20261211000002_resume_original_docx_metadata.sql",
 ] as const;
 
 const BOLD = "\x1b[1m";
