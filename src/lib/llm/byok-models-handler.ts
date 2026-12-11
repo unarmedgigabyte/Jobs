@@ -1,14 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { EncryptionConfigError } from "@/lib/encryption";
 import {
-  ALLOWED_LLM_PROVIDERS,
   DIRECT_PROVIDER_LABELS,
   SUPPORTED_MODELS,
-  detectDirectProviderFromApiKey,
   getProviderDisplayLabel,
   isAllowedModel,
-  isAllowedProvider,
-  isDirectProvider,
+  resolveDirectProviderInput,
   type ByokModelsResponse,
   type LLMModelInfo,
   type LLMProvider,
@@ -345,70 +342,27 @@ async function discoverModelsResponse(params: {
 
   const trimmedCandidate = candidateApiKey?.trim() || "";
   const trimmedCandidateBaseUrl = candidateBaseUrl?.trim() || "";
-  const hasExplicitProvider =
-    typeof providerRaw === "string" && providerRaw.trim().length > 0;
 
-  let provider: LLMProvider;
-  let autoDetected = false;
-
-  if (hasExplicitProvider) {
-    const explicit = (providerRaw as string).trim();
-    if (explicit === "openrouter") {
-      return NextResponse.json(
-        {
-          error:
-            "OpenRouter is no longer supported. Paste a direct API key from Google Gemini (AIza...), Anthropic (sk-ant-...), or OpenAI (sk-proj-... / sk-...).",
-        },
-        { status: 400 }
-      );
-    }
-    if (!isAllowedProvider(explicit)) {
-      return NextResponse.json(
-        {
-          error: `Invalid LLM provider. Supported providers: ${ALLOWED_LLM_PROVIDERS.join(", ")}.`,
-        },
-        { status: 400 }
-      );
-    }
-    provider = explicit;
-    if (isDirectProvider(provider) && trimmedCandidate) {
-      const detected = detectDirectProviderFromApiKey(trimmedCandidate);
-      if (!detected.ok) {
-        return NextResponse.json(
-          { error: detected.error, code: detected.code },
-          { status: 400 }
-        );
-      }
-      if (detected.provider !== provider) {
-        return NextResponse.json(
-          {
-            error: `This API key belongs to ${detected.providerLabel}, not ${DIRECT_PROVIDER_LABELS[provider]}. Paste a matching key or let FlowFRU auto-detect the provider.`,
-          },
-          { status: 400 }
-        );
-      }
-    }
-  } else if (trimmedCandidate) {
-    const detected = detectDirectProviderFromApiKey(trimmedCandidate);
-    if (!detected.ok) {
-      return NextResponse.json(
-        { error: detected.error, code: detected.code },
-        { status: 400 }
-      );
-    }
-    provider = detected.provider;
-    autoDetected = true;
-  } else if (stored?.activeProvider) {
-    provider = stored.activeProvider;
-  } else {
+  const resolvedProvider = resolveDirectProviderInput({
+    provider: providerRaw,
+    apiKey: trimmedCandidate,
+    storedActiveProvider: stored?.activeProvider ?? null,
+    missingConnectionStatus: 400,
+    missingConnectionError:
+      "Paste an API key from Google Gemini (AIza...), Anthropic (sk-ant-...), or OpenAI (sk-proj-... / sk-...) to discover live models.",
+  });
+  if (!resolvedProvider.ok) {
     return NextResponse.json(
       {
-        error:
-          "Paste an API key from Google Gemini (AIza...), Anthropic (sk-ant-...), or OpenAI (sk-proj-... / sk-...) to discover live models.",
+        error: resolvedProvider.error,
+        ...(resolvedProvider.code ? { code: resolvedProvider.code } : {}),
       },
-      { status: 400 }
+      { status: resolvedProvider.status }
     );
   }
+
+  const provider = resolvedProvider.provider;
+  const autoDetected = resolvedProvider.autoDetected;
 
   const providerLabel = getProviderDisplayLabel(provider);
   const curatedFallback = SUPPORTED_MODELS[provider].map((m) => ({ ...m }));

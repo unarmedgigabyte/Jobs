@@ -30,6 +30,7 @@ import {
   serializeStructuredResumeToMarkdown,
 } from "@/lib/structured-resume";
 import {
+  extractRawWebAiImportInput,
   parseAndValidateWebAiImport,
   WebAiImportValidationError,
 } from "@/lib/web-ai-prompt";
@@ -176,20 +177,7 @@ export async function handleImportWebAiOutput(
     const onePageTarget =
       typeof body.onePageTarget === "boolean" ? body.onePageTarget : false;
 
-    const rawInput: string | Record<string, unknown> =
-      typeof body.rawOutput === "string"
-        ? body.rawOutput
-        : {
-            ...(body.newCareerMemories !== undefined
-              ? { newCareerMemories: body.newCareerMemories }
-              : {}),
-            ...(body.tailoredResume !== undefined
-              ? { tailoredResume: body.tailoredResume }
-              : {}),
-            ...(typeof body.assistantReply === "string"
-              ? { assistantReply: body.assistantReply }
-              : {}),
-          };
+    const rawInput = extractRawWebAiImportInput(body);
 
     // Strict schema validation + locked-field gate BEFORE any database writes
     const validated = parseAndValidateWebAiImport(rawInput, {

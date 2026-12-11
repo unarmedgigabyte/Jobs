@@ -974,14 +974,22 @@
 
   function isCustomCombobox(el, doc) {
     if (!el || typeof el.getAttribute !== "function") return false;
+    if (isSubmitControl(el)) return false;
     const tag = String(el.tagName || "").toLowerCase();
     if (tag === "select") return false;
     const role = String(el.getAttribute("role") || "").toLowerCase();
-    if (role === "combobox") return true;
+    if (role === "combobox" || role === "listbox") return true;
     const hasPopup = String(el.getAttribute("aria-haspopup") || "").toLowerCase();
     if (hasPopup === "listbox" || hasPopup === "menu") return true;
     const cls = String(el.className || "");
-    if (/\b(?:oj-select-single|oj-combobox-one|sapMSelect|sapMComboBox)\b/.test(cls)) {
+    if (
+      /\b(?:oj-select-single|oj-combobox-one|oj-select|sapMSelect|sapMComboBox)\b/.test(cls) ||
+      (/\bashby/i.test(cls) && /(?:select|dropdown|combobox)/i.test(cls))
+    ) {
+      return true;
+    }
+    const autoId = String(el.getAttribute("data-automation-id") || "");
+    if (autoId && /(?:dropdown|select|prompt|listbox)/i.test(autoId) && tag !== "li") {
       return true;
     }
     const controls = String(el.getAttribute("aria-controls") || "").trim();
@@ -998,6 +1006,20 @@
       }
     }
     return false;
+  }
+
+  function tryMainWorldDropdownSelect(field, targetVal, activeDoc) {
+    if (!field || !field.el || !activeDoc || targetVal === "__FIRST_VALID_OPTION__") {
+      return { handled: false, bridgeAttempted: false };
+    }
+    const bridgeRes = callMainWorldBridge(activeDoc, field.el, "SELECT_DROPDOWN", {
+      value: targetVal,
+    });
+    if (bridgeRes && bridgeRes.ok) {
+      markFieldHighlighted(field.el);
+      return { handled: true, bridgeAttempted: true };
+    }
+    return { handled: false, bridgeAttempted: Boolean(bridgeRes) };
   }
 
   const CUSTOM_OPTION_SELECTOR =
@@ -1282,7 +1304,11 @@
     ]);
 
     if (isCustomCombobox(field.el, activeDoc)) {
-      if (!prepareCustomComboboxInteraction(field, targetVal)) return false;
+      const bridgeAttempt = tryMainWorldDropdownSelect(field, targetVal, activeDoc);
+      if (bridgeAttempt.handled) return true;
+      if (!bridgeAttempt.bridgeAttempted && !prepareCustomComboboxInteraction(field, targetVal)) {
+        return false;
+      }
       const options = collectComboboxOptions(field.el, activeDoc);
       if (selectMatchedComboboxOption(field, targetVal, options, hintTables)) {
         return true;
@@ -1315,7 +1341,11 @@
     ]);
 
     if (isCustomCombobox(field.el, activeDoc)) {
-      if (!prepareCustomComboboxInteraction(field, targetVal)) return false;
+      const bridgeAttempt = tryMainWorldDropdownSelect(field, targetVal, activeDoc);
+      if (bridgeAttempt.handled) return true;
+      if (!bridgeAttempt.bridgeAttempted && !prepareCustomComboboxInteraction(field, targetVal)) {
+        return false;
+      }
       const options = await waitForComboboxOptions(field.el, activeDoc);
       if (selectMatchedComboboxOption(field, targetVal, options, hintTables)) {
         return true;

@@ -168,32 +168,30 @@ export async function handleCreateResumeProfile(
     const syncToProfile = body.syncToProfile === true;
 
     const isOverride = Boolean(overrideProfileId);
+    const sharedProfileInput = {
+      name: typeof body.name === "string" ? body.name : "",
+      targetRole: typeof body.targetRole === "string" ? body.targetRole : undefined,
+      content: typeof body.content === "string" ? body.content : undefined,
+      structuredContent: readStructuredContent(body),
+      parsedSkills: Array.isArray(body.parsedSkills)
+        ? (body.parsedSkills as string[])
+        : undefined,
+      isActive: typeof body.isActive === "boolean" ? body.isActive : undefined,
+      isMaster: typeof body.isMaster === "boolean" ? body.isMaster : undefined,
+      originalFilePath:
+        typeof body.originalFilePath === "string" ? body.originalFilePath : undefined,
+      originalFileMime:
+        typeof body.originalFileMime === "string" ? body.originalFileMime : undefined,
+      originalFileName:
+        typeof body.originalFileName === "string" ? body.originalFileName : undefined,
+      originalDocxPath:
+        typeof body.originalDocxPath === "string" ? body.originalDocxPath : undefined,
+      styleProfile: readStyleProfile(body.styleProfile),
+      hasUserEdits: typeof body.hasUserEdits === "boolean" ? body.hasUserEdits : undefined,
+    };
+
     const profile = isOverride
-      ? await overrideResumeProfileRecord(
-          overrideProfileId,
-          {
-            name: typeof body.name === "string" ? body.name : "",
-            targetRole: typeof body.targetRole === "string" ? body.targetRole : undefined,
-            content: typeof body.content === "string" ? body.content : undefined,
-            structuredContent: readStructuredContent(body),
-            parsedSkills: Array.isArray(body.parsedSkills)
-              ? (body.parsedSkills as string[])
-              : undefined,
-            isActive: typeof body.isActive === "boolean" ? body.isActive : undefined,
-            isMaster: typeof body.isMaster === "boolean" ? body.isMaster : undefined,
-            originalFilePath:
-              typeof body.originalFilePath === "string" ? body.originalFilePath : undefined,
-            originalFileMime:
-              typeof body.originalFileMime === "string" ? body.originalFileMime : undefined,
-            originalFileName:
-              typeof body.originalFileName === "string" ? body.originalFileName : undefined,
-            originalDocxPath:
-              typeof body.originalDocxPath === "string" ? body.originalDocxPath : undefined,
-            styleProfile: readStyleProfile(body.styleProfile),
-            hasUserEdits: typeof body.hasUserEdits === "boolean" ? body.hasUserEdits : undefined,
-          },
-          { supabase }
-        )
+      ? await overrideResumeProfileRecord(overrideProfileId, sharedProfileInput, { supabase })
       : duplicateFromId
         ? await duplicateResumeProfileRecord(
             duplicateFromId,
@@ -203,24 +201,7 @@ export async function handleCreateResumeProfile(
             },
             { supabase }
           )
-        : await createResumeProfileRecord(
-            {
-              name: typeof body.name === "string" ? body.name : "",
-              targetRole: typeof body.targetRole === "string" ? body.targetRole : undefined,
-              content: typeof body.content === "string" ? body.content : undefined,
-              structuredContent: readStructuredContent(body),
-              parsedSkills: Array.isArray(body.parsedSkills)
-                ? (body.parsedSkills as string[])
-                : undefined,
-              isActive: typeof body.isActive === "boolean" ? body.isActive : undefined,
-              isMaster: typeof body.isMaster === "boolean" ? body.isMaster : undefined,
-              originalFilePath:
-                typeof body.originalFilePath === "string" ? body.originalFilePath : undefined,
-              styleProfile: readStyleProfile(body.styleProfile),
-              hasUserEdits: typeof body.hasUserEdits === "boolean" ? body.hasUserEdits : undefined,
-            },
-            { supabase }
-          );
+        : await createResumeProfileRecord(sharedProfileInput, { supabase });
 
     return await respondWithProfileList(
       supabase,
@@ -444,6 +425,8 @@ export async function handleDownloadResumePdf(
     const formatParam = url.searchParams.get("format")?.toLowerCase();
     const requestedFormat =
       formatParam === "docx" || formatParam === "html" ? formatParam : "pdf";
+    const editableParam = url.searchParams.get("editable")?.toLowerCase();
+    const editableHtml = editableParam === "1" || editableParam === "true";
     const hasStyleOverrides = Object.keys(styleOverrides).length > 0;
 
     const resolvedFileName = formatPdfFilename({
@@ -567,6 +550,7 @@ export async function handleDownloadResumePdf(
         styleProfile: effectiveStyleProfile,
         styleOverrides: hasStyleOverrides ? styleOverrides : undefined,
         candidateName: candidateName || resolvedStructured.contact.fullName || profile.name,
+        editable: editableHtml,
       });
       return new NextResponse(htmlClone.html, {
         status: 200,

@@ -33,6 +33,12 @@ export function isDirectProvider(value: unknown): value is DirectLLMProvider {
   );
 }
 
+export type DirectKeyDetectionErrorCode =
+  | "empty"
+  | "invalid_format"
+  | "unsupported_openrouter"
+  | "unrecognized_prefix";
+
 export type DetectApiKeyProviderResult =
   | {
       ok: true;
@@ -41,11 +47,7 @@ export type DetectApiKeyProviderResult =
     }
   | {
       ok: false;
-      code:
-        | "empty"
-        | "invalid_format"
-        | "unsupported_openrouter"
-        | "unrecognized_prefix";
+      code: DirectKeyDetectionErrorCode;
       error: string;
     };
 
@@ -140,6 +142,111 @@ export function detectDirectProviderFromApiKey(
     code: "unrecognized_prefix",
     error:
       "Unrecognized API key format. Paste a direct key from Google Gemini (AIza...), Anthropic (sk-ant-...), or OpenAI (sk-proj-... / sk-...).",
+  };
+}
+
+export interface ResolveDirectProviderInputOptions {
+  provider?: unknown;
+  apiKey?: string | null;
+  storedActiveProvider?: LLMProvider | null;
+  missingConnectionError?: string;
+  missingConnectionStatus?: 400 | 422;
+}
+
+export type DirectProviderResolutionResult =
+  | {
+      ok: true;
+      provider: LLMProvider;
+      autoDetected: boolean;
+    }
+  | {
+      ok: false;
+      error: string;
+      code?: DirectKeyDetectionErrorCode;
+      status: 400 | 422;
+    };
+
+/**
+ * Shared provider resolution cascade used across BYOK save, test, and model
+ * discovery endpoints. Single-box auto-detection (no explicit `provider`)
+ * strictly classifies Google Gemini, Anthropic, and OpenAI keys only; legacy
+ * `custom_openai` stays gated behind an explicit `provider: "custom_openai"`.
+ */
+export function resolveDirectProviderInput(
+  options: ResolveDirectProviderInputOptions
+): DirectProviderResolutionResult {
+  const trimmedKey = typeof options.apiKey === "string" ? options.apiKey.trim() : "";
+  const hasExplicitProvider =
+    options.provider !== undefined &&
+    options.provider !== null &&
+    !(typeof options.provider === "string" && !options.provider.trim());
+
+  if (hasExplicitProvider) {
+    const explicit =
+      typeof options.provider === "string" ? options.provider.trim() : options.provider;
+    if (explicit === "openrouter") {
+      return {
+        ok: false,
+        status: 400,
+        error:
+          "OpenRouter is no longer supported. Paste a direct API key from Google Gemini (AIza...), Anthropic (sk-ant-...), or OpenAI (sk-proj-... / sk-...).",
+      };
+    }
+    if (!isAllowedProvider(explicit)) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Invalid LLM provider. Supported providers: ${ALLOWED_LLM_PROVIDERS.join(", ")}.`,
+      };
+    }
+    if (isDirectProvider(explicit) && trimmedKey) {
+      const detected = detectDirectProviderFromApiKey(trimmedKey);
+      if (!detected.ok) {
+        return {
+          ok: false,
+          status: 400,
+          error: detected.error,
+          code: detected.code,
+        };
+      }
+      if (detected.provider !== explicit) {
+        return {
+          ok: false,
+          status: 400,
+          error: `This API key belongs to ${detected.providerLabel}, not ${DIRECT_PROVIDER_LABELS[explicit]}. Paste a matching key or let FlowFRU auto-detect the provider.`,
+        };
+      }
+    }
+    return { ok: true, provider: explicit, autoDetected: false };
+  }
+
+  if (trimmedKey) {
+    const detected = detectDirectProviderFromApiKey(trimmedKey);
+    if (!detected.ok) {
+      return {
+        ok: false,
+        status: 400,
+        error: detected.error,
+        code: detected.code,
+      };
+    }
+    return { ok: true, provider: detected.provider, autoDetected: true };
+  }
+
+  if (options.storedActiveProvider) {
+    return {
+      ok: true,
+      provider: options.storedActiveProvider,
+      autoDetected: false,
+    };
+  }
+
+  return {
+    ok: false,
+    status: options.missingConnectionStatus ?? 400,
+    error:
+      options.missingConnectionError ??
+      "Paste an API key from Google Gemini (AIza...), Anthropic (sk-ant-...), or OpenAI (sk-proj-... / sk-...).",
   };
 }
 

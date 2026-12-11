@@ -911,3 +911,164 @@ export function buildCareerMemoryFromGuidedCard(
 
   return validateCareerMemoryPayload(rawPayload);
 }
+
+/**
+ * Extracts either a raw Web AI output string or a structured import object
+ * from an HTTP JSON body shared between web paste-back and extension capture.
+ */
+export function extractRawWebAiImportInput(
+  body: Record<string, unknown>
+): string | Record<string, unknown> {
+  if (typeof body.rawOutput === "string") {
+    return body.rawOutput;
+  }
+  return {
+    ...(body.newCareerMemories !== undefined
+      ? { newCareerMemories: body.newCareerMemories }
+      : {}),
+    ...(body.tailoredResume !== undefined
+      ? { tailoredResume: body.tailoredResume }
+      : {}),
+    ...(typeof body.assistantReply === "string"
+      ? { assistantReply: body.assistantReply }
+      : {}),
+  };
+}
+
+export const EXTENSION_CAPTURE_HASH_PREFIX = "#flowfru-capture=";
+export const MAX_EXTENSION_CAPTURE_HASH_BYTES = 16 * 1024;
+
+export interface ExtensionWebAiCapturePayload {
+  sourceProvider: string | null;
+  memoryCount: number;
+  assistantReply: string | null;
+  tailoredResume: Partial<StructuredResumeContent> | null;
+}
+
+function encodeUtf8ToBase64Url(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let base64 = "";
+  if (typeof Buffer !== "undefined") {
+    base64 = Buffer.from(bytes).toString("base64");
+  } else if (typeof btoa === "function") {
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) {
+      bin += String.fromCharCode(bytes[i]);
+    }
+    base64 = btoa(bin);
+  }
+  return base64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function decodeBase64UrlToUtf8(encoded: string): string | null {
+  const cleaned = encoded.trim();
+  if (!cleaned || !/^[A-Za-z0-9_-]+$/.test(cleaned)) return null;
+  const padded = cleaned
+    .replace(/-/g, "+")
+    .replace(/_/g, "/")
+    .padEnd(Math.ceil(cleaned.length / 4) * 4, "=");
+  try {
+    if (typeof Buffer !== "undefined") {
+      return Buffer.from(padded, "base64").toString("utf8");
+    }
+    if (typeof atob === "function") {
+      const bin = atob(padded);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) {
+        bytes[i] = bin.charCodeAt(i);
+      }
+      return new TextDecoder().decode(bytes);
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function encodeExtensionCaptureHash(
+  payload: ExtensionWebAiCapturePayload
+): { hash: string | null; tooLarge: boolean; byteLength: number } {
+  const encoded = encodeUtf8ToBase64Url(JSON.stringify(payload));
+  const fullHash = `${EXTENSION_CAPTURE_HASH_PREFIX}${encoded}`;
+  const byteLength = new TextEncoder().encode(fullHash).length;
+  if (byteLength > MAX_EXTENSION_CAPTURE_HASH_BYTES) {
+    return { hash: null, tooLarge: true, byteLength };
+  }
+  return { hash: fullHash, tooLarge: false, byteLength };
+}
+
+/**
+ * Parses `#flowfru-capture=<utf8-base64url>` safely on the web review page.
+ * Rejects oversized (>16KB), malformed, or empty payloads.
+ */
+export function parseExtensionCaptureHash(
+  rawHash: string | null | undefined
+): ExtensionWebAiCapturePayload | null {
+  if (typeof rawHash !== "string") return null;
+  const trimmed = rawHash.trim();
+  if (!trimmed) return null;
+  const normalized = trimmed.startsWith("#") ? trimmed : `#${trimmed}`;
+  if (!normalized.startsWith(EXTENSION_CAPTURE_HASH_PREFIX)) return null;
+  if (new TextEncoder().encode(normalized).length > MAX_EXTENSION_CAPTURE_HASH_BYTES) {
+    return null;
+  }
+
+  const encodedPart = normalized.slice(EXTENSION_CAPTURE_HASH_PREFIX.length);
+  const decoded = decodeBase64UrlToUtf8(encodedPart);
+  if (!decoded) return null;
+
+  try {
+    const parsed = JSON.parse(decoded) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const tailoredResume =
+      parsed.tailoredResume &&
+      typeof parsed.tailoredResume === "object" &&
+      !Array.isArray(parsed.tailoredResume)
+        ? (parsed.tailoredResume as Partial<StructuredResumeContent>)
+        : null;
+    const memoryCount =
+      typeof parsed.memoryCount === "number" && Number.isFinite(parsed.memoryCount)
+        ? Math.max(0, Math.floor(parsed.memoryCount))
+        : 0;
+    const sourceProvider =
+      typeof parsed.sourceProvider === "string" && parsed.sourceProvider.trim()
+        ? parsed.sourceProvider.trim()
+        : null;
+    const assistantReply =
+      typeof parsed.assistantReply === "string" && parsed.assistantReply.trim()
+        ? parsed.assistantReply.trim()
+        : null;
+
+    if (!tailoredResume && memoryCount === 0 && !assistantReply) {
+      return null;
+    }
+
+    return {
+      sourceProvider,
+      memoryCount,
+      assistantReply,
+      tailoredResume,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Serializes a parsed extension capture payload into a JSON block that can
+ * preload the WebAiPromptModal paste-back importer (omitting newCareerMemories
+ * because those are already saved as draft cards in Career Memory).
+ */
+export function serializeExtensionCaptureForImporter(
+  payload: ExtensionWebAiCapturePayload
+): string {
+  return JSON.stringify(
+    {
+      ...(payload.assistantReply ? { assistantReply: payload.assistantReply } : {}),
+      newCareerMemories: [],
+      tailoredResume: payload.tailoredResume,
+    },
+    null,
+    2
+  );
+}

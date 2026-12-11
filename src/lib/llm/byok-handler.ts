@@ -2,15 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { EncryptionConfigError } from "@/lib/encryption";
 import {
   ALLOWED_LLM_MODELS,
-  ALLOWED_LLM_PROVIDERS,
-  DIRECT_PROVIDER_LABELS,
-  detectDirectProviderFromApiKey,
   getDefaultModelForProvider,
   getProviderDisplayLabel,
   isAllowedModel,
-  isAllowedProvider,
-  isDirectProvider,
-  type LLMProvider,
+  resolveDirectProviderInput,
 } from "./types";
 import {
   ByokAuthError,
@@ -171,70 +166,29 @@ export async function handleTestByok(
       !(typeof body.provider === "string" && !body.provider.trim());
 
     let stored = null;
-    let provider: LLMProvider;
-
-    if (rawProviderProvided) {
-      if (body.provider === "openrouter") {
-        return NextResponse.json(
-          {
-            ok: false,
-            error:
-              "OpenRouter is no longer supported. Paste a direct API key from Google Gemini (AIza...), Anthropic (sk-ant-...), or OpenAI (sk-proj-... / sk-...).",
-          },
-          { status: 400 }
-        );
-      }
-      if (!isAllowedProvider(body.provider)) {
-        return NextResponse.json(
-          {
-            ok: false,
-            error: `Invalid LLM provider. Supported providers: ${ALLOWED_LLM_PROVIDERS.join(", ")}.`,
-          },
-          { status: 400 }
-        );
-      }
-      provider = body.provider;
-      if (isDirectProvider(provider) && candidateApiKey) {
-        const detected = detectDirectProviderFromApiKey(candidateApiKey);
-        if (!detected.ok) {
-          return NextResponse.json(
-            { ok: false, error: detected.error, code: detected.code },
-            { status: 400 }
-          );
-        }
-        if (detected.provider !== provider) {
-          return NextResponse.json(
-            {
-              ok: false,
-              error: `This API key belongs to ${detected.providerLabel}, not ${DIRECT_PROVIDER_LABELS[provider]}. Paste a matching key or let FlowFRU auto-detect the provider.`,
-            },
-            { status: 400 }
-          );
-        }
-      }
-    } else if (candidateApiKey) {
-      const detected = detectDirectProviderFromApiKey(candidateApiKey);
-      if (!detected.ok) {
-        return NextResponse.json(
-          { ok: false, error: detected.error, code: detected.code },
-          { status: 400 }
-        );
-      }
-      provider = detected.provider;
-    } else {
+    if (!rawProviderProvided && !candidateApiKey) {
       stored = await loadDecryptedByokCredentialsForUser(supabase, user.id);
-      if (!stored?.activeProvider) {
-        return NextResponse.json(
-          {
-            ok: false,
-            error:
-              "No AI Connection configured yet. Paste a Google Gemini (AIza...), Anthropic (sk-ant-...), or OpenAI (sk-proj-... / sk-...) API key to test.",
-          },
-          { status: 422 }
-        );
-      }
-      provider = stored.activeProvider;
     }
+
+    const resolvedProvider = resolveDirectProviderInput({
+      provider: body.provider,
+      apiKey: candidateApiKey,
+      storedActiveProvider: stored?.activeProvider ?? null,
+      missingConnectionStatus: 422,
+      missingConnectionError:
+        "No AI Connection configured yet. Paste a Google Gemini (AIza...), Anthropic (sk-ant-...), or OpenAI (sk-proj-... / sk-...) API key to test.",
+    });
+    if (!resolvedProvider.ok) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: resolvedProvider.error,
+          ...(resolvedProvider.code ? { code: resolvedProvider.code } : {}),
+        },
+        { status: resolvedProvider.status }
+      );
+    }
+    const provider = resolvedProvider.provider;
 
     if (
       !stored &&
