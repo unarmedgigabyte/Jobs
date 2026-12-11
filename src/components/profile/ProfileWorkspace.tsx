@@ -18,8 +18,10 @@ import {
   type LanguageProficiencyEntry,
 } from "@/lib/structured-resume";
 import {
+  normalizeCompanyExceptionList,
   normalizeScreeningDefaults,
   SCREENING_DEFAULT_FIELDS,
+  type ScreeningCompanyExceptionKey,
   type ScreeningDefaultKey,
   type ScreeningDefaults,
 } from "@/lib/screening-defaults";
@@ -85,6 +87,12 @@ export function ProfileWorkspace({
   const [screeningDefaults, setScreeningDefaults] = useState<ScreeningDefaults>(() =>
     normalizeScreeningDefaults(profile.screeningDefaults)
   );
+  const [companyExceptionDrafts, setCompanyExceptionDrafts] = useState<
+    Record<ScreeningCompanyExceptionKey, string>
+  >({
+    workedAtCompanies: "",
+    relativesAtCompanies: "",
+  });
   const [isEmploymentOpen, setIsEmploymentOpen] = useState(false);
   const employmentDropdownRef = useRef<HTMLDivElement>(null);
 
@@ -134,19 +142,41 @@ export function ProfileWorkspace({
     }));
   };
 
+  const addCompanyException = (listKey: ScreeningCompanyExceptionKey) => {
+    const rawDraft = companyExceptionDrafts[listKey].trim();
+    if (!rawDraft) return;
+    const incoming = normalizeCompanyExceptionList(rawDraft);
+    if (incoming.length === 0) {
+      setCompanyExceptionDrafts((prev) => ({ ...prev, [listKey]: "" }));
+      return;
+    }
+    setScreeningDefaults((prev) => ({
+      ...prev,
+      [listKey]: normalizeCompanyExceptionList([...prev[listKey], ...incoming]),
+    }));
+    setCompanyExceptionDrafts((prev) => ({ ...prev, [listKey]: "" }));
+  };
+
+  const removeCompanyException = (
+    listKey: ScreeningCompanyExceptionKey,
+    companyToRemove: string
+  ) => {
+    setScreeningDefaults((prev) => ({
+      ...prev,
+      [listKey]: prev[listKey].filter((item) => item !== companyToRemove),
+    }));
+  };
+
   const applySummary = formatApplyScopeSummary(applyScope, applyCountries);
   const employmentSummary = formatEmploymentTypesSummary(employmentTypes);
 
   return (
     <div className="mx-auto w-full max-w-3xl space-y-6">
       {/* Centered Header */}
-      <header className="space-y-1.5">
+      <header>
         <h1 className="font-display text-3xl text-ink md:text-4xl">
           Candidate Profile
         </h1>
-        <p className="text-sm text-slate">
-          Manage your encrypted contact details, Citizenship, Apply Scope, work preferences, isolated EEO Responses, and autofill career preview.
-        </p>
       </header>
 
       {saved && !displayError && (
@@ -168,20 +198,12 @@ export function ProfileWorkspace({
       )}
 
       <form action={action} className="space-y-6">
-        {/* Card 1: Personal & Encrypted Contact Details */}
+        {/* Card 1: Personal & Contact Details */}
         <section className="rounded-3xl border border-line bg-white p-6 shadow-md shadow-ink/5 sm:p-7">
-          <div className="mb-5 flex flex-wrap items-center justify-between gap-2 border-b border-line pb-4">
-            <div>
-              <h2 className="text-base font-semibold text-ink">
-                Personal &amp; Contact Details
-              </h2>
-              <p className="mt-0.5 text-xs text-slate">
-                Phone and street address are encrypted at rest with AES-256-GCM.
-              </p>
-            </div>
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-deep/20 bg-sky-soft/60 px-2.5 py-1 text-[11px] font-semibold text-sky-deep">
-              Encrypted PII
-            </span>
+          <div className="mb-5 border-b border-line pb-4">
+            <h2 className="text-base font-semibold text-ink">
+              Personal &amp; Contact Details
+            </h2>
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2">
@@ -200,7 +222,7 @@ export function ProfileWorkspace({
 
             <div>
               <label htmlFor="profile-phone" className={LABEL}>
-                Phone (encrypted, leave blank to clear)
+                Phone
               </label>
               <input
                 id="profile-phone"
@@ -213,7 +235,7 @@ export function ProfileWorkspace({
 
             <div className="sm:col-span-2">
               <label htmlFor="profile-address" className={LABEL}>
-                Street address (encrypted, leave blank to clear)
+                Street address
               </label>
               <input
                 id="profile-address"
@@ -228,7 +250,6 @@ export function ProfileWorkspace({
               <LocationSearchInput
                 id="profile-location-search"
                 label="Location search"
-                helperText="(select a city or country to auto-fill below)"
                 value={locationQuery}
                 onChange={setLocationQuery}
                 onSelect={handleLocationSelect}
@@ -288,9 +309,6 @@ export function ProfileWorkspace({
             <h2 className="text-base font-semibold text-ink">
               Career &amp; Work Preferences
             </h2>
-            <p className="mt-0.5 text-xs text-slate">
-              Used to personalize Job Postings, Citizenship eligibility, and Apply Scope filtering.
-            </p>
           </div>
 
           <div className="space-y-5">
@@ -555,7 +573,7 @@ export function ProfileWorkspace({
           </div>
         </section>
 
-        {/* Card 3: Language Proficiency (4-Dimension CEFR) */}
+        {/* Card 3: Language Proficiency */}
         <section
           id="language-proficiency"
           className="rounded-3xl border border-line bg-white p-6 shadow-md shadow-ink/5 sm:p-7"
@@ -565,18 +583,10 @@ export function ProfileWorkspace({
             name="languageProficiencies"
             value={JSON.stringify(languageProficiencies)}
           />
-          <div className="mb-5 flex flex-wrap items-center justify-between gap-2 border-b border-line pb-4">
-            <div>
-              <h2 className="text-base font-semibold text-ink">
-                Language Proficiency
-              </h2>
-              <p className="mt-0.5 text-xs text-slate">
-                CEFR levels (A1–C2 and Native) across Reading, Speaking, Writing, and General for autofill. Choosing a General level defaults all skills to match; adjust any individual skill freely.
-              </p>
-            </div>
-            <span className="inline-flex items-center rounded-full border border-sky-deep/20 bg-sky-soft/60 px-2.5 py-1 text-[11px] font-semibold text-sky-deep">
-              CEFR Grid
-            </span>
+          <div className="mb-5 border-b border-line pb-4">
+            <h2 className="text-base font-semibold text-ink">
+              Language Proficiency
+            </h2>
           </div>
 
           <LanguageProficiencyEditor
@@ -595,86 +605,135 @@ export function ProfileWorkspace({
             name="screeningDefaults"
             value={JSON.stringify(screeningDefaults)}
           />
-          <div className="mb-5 flex flex-wrap items-center justify-between gap-2 border-b border-line pb-4">
-            <div>
-              <h2 className="text-base font-semibold text-ink">
-                Screening Defaults
-              </h2>
-              <p className="mt-0.5 text-xs text-slate">
-                Pre-configured answers to common ATS screening questions, synced automatically to the Browser Extension for Application Autofill.
-              </p>
-            </div>
-            <span className="inline-flex items-center rounded-full border border-sky-deep/20 bg-sky-soft/60 px-2.5 py-1 text-[11px] font-semibold text-sky-deep">
-              Extension Synced
-            </span>
+          <div className="mb-5 border-b border-line pb-4">
+            <h2 className="text-base font-semibold text-ink">
+              Screening Defaults
+            </h2>
           </div>
 
           <div className="divide-y divide-line rounded-2xl border border-line bg-surface-raised/20">
             {SCREENING_DEFAULT_FIELDS.map((field) => {
               const current = screeningDefaults[field.key];
+              const exceptionKey = field.companyExceptionsKey;
+              const exceptionCompanies = exceptionKey
+                ? screeningDefaults[exceptionKey]
+                : [];
               return (
-                <div
-                  key={field.key}
-                  className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between"
-                >
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-ink">
-                      {field.label}
+                <div key={field.key} className="space-y-3 px-4 py-3.5">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-ink">
+                        {field.label}
+                      </div>
                     </div>
-                    <p className="mt-0.5 text-xs text-slate">
-                      {field.description}
-                    </p>
-                  </div>
-                  <div
-                    role="group"
-                    aria-label={field.label}
-                    className="inline-flex shrink-0 self-start rounded-full border border-ink/15 bg-white p-0.5 shadow-tactile sm:self-center"
-                  >
-                    <button
-                      type="button"
-                      aria-pressed={current === true}
-                      onClick={() => setScreeningDefaultValue(field.key, true)}
-                      className={`rounded-full px-3.5 py-1 text-xs font-semibold transition-colors ${
-                        current === true
-                          ? "bg-sky-deep text-white"
-                          : "text-slate hover:text-ink"
-                      }`}
+                    <div
+                      role="group"
+                      aria-label={field.label}
+                      className="inline-flex shrink-0 self-start rounded-full border border-ink/15 bg-white p-0.5 shadow-tactile sm:self-center"
                     >
-                      Yes
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={current === false}
-                      onClick={() => setScreeningDefaultValue(field.key, false)}
-                      className={`rounded-full px-3.5 py-1 text-xs font-semibold transition-colors ${
-                        current === false
-                          ? "bg-ink text-white"
-                          : "text-slate hover:text-ink"
-                      }`}
-                    >
-                      No
-                    </button>
+                      <button
+                        type="button"
+                        aria-pressed={current === true}
+                        onClick={() => setScreeningDefaultValue(field.key, true)}
+                        className={`rounded-full px-3.5 py-1 text-xs font-semibold transition-colors ${
+                          current === true
+                            ? "bg-sky-deep text-white"
+                            : "text-slate hover:text-ink"
+                        }`}
+                      >
+                        Yes
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={current === false}
+                        onClick={() => setScreeningDefaultValue(field.key, false)}
+                        className={`rounded-full px-3.5 py-1 text-xs font-semibold transition-colors ${
+                          current === false
+                            ? "bg-ink text-white"
+                            : "text-slate hover:text-ink"
+                        }`}
+                      >
+                        No
+                      </button>
+                    </div>
                   </div>
+
+                  {exceptionKey && (
+                    <div className="space-y-2 rounded-xl border border-line/80 bg-white/80 p-3">
+                      <label
+                        htmlFor={`screening-exception-${exceptionKey}`}
+                        className="block text-[11px] font-semibold text-slate"
+                      >
+                        {field.companyExceptionsLabel}
+                      </label>
+
+                      {exceptionCompanies.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {exceptionCompanies.map((company) => (
+                            <span
+                              key={company}
+                              className="inline-flex items-center gap-1.5 rounded-full border border-sky-deep/20 bg-sky-soft/70 px-2.5 py-1 text-xs font-medium text-ink"
+                            >
+                              <span>{company}</span>
+                              <button
+                                type="button"
+                                aria-label={`Remove ${company}`}
+                                onClick={() =>
+                                  removeCompanyException(exceptionKey, company)
+                                }
+                                className="rounded-full px-1 text-slate transition-colors hover:bg-white hover:text-rose-700"
+                              >
+                                ×
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="flex gap-2">
+                        <input
+                          id={`screening-exception-${exceptionKey}`}
+                          type="text"
+                          value={companyExceptionDrafts[exceptionKey]}
+                          onChange={(e) =>
+                            setCompanyExceptionDrafts((prev) => ({
+                              ...prev,
+                              [exceptionKey]: e.target.value,
+                            }))
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              addCompanyException(exceptionKey);
+                            }
+                          }}
+                          onBlur={() => addCompanyException(exceptionKey)}
+                          placeholder={field.companyExceptionsPlaceholder}
+                          className="flex-1 rounded-xl border border-ink/15 bg-white px-3 py-1.5 text-xs text-ink placeholder:text-slate/60 focus:border-sky-deep focus:outline-none focus:ring-2 focus:ring-sky-soft"
+                        />
+                        <button
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => addCompanyException(exceptionKey)}
+                          className="rounded-xl border border-line bg-surface-raised px-3 py-1.5 text-xs font-semibold text-ink transition-colors hover:border-sky-deep/40 hover:bg-sky-soft/50"
+                        >
+                          Add
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               );
             })}
           </div>
         </section>
 
-        {/* Card 5: Isolated Encrypted EEO Responses */}
+        {/* Card 5: Voluntary EEO Responses */}
         <section className="rounded-3xl border border-line bg-white p-6 shadow-md shadow-ink/5 sm:p-7">
-          <div className="mb-5 flex flex-wrap items-center justify-between gap-2 border-b border-line pb-4">
-            <div>
-              <h2 className="text-base font-semibold text-ink">
-                Voluntary EEO Responses
-              </h2>
-              <p className="mt-0.5 text-xs text-slate">
-                Stored encrypted in an isolated table strictly separate from your Candidate Profile. Select &ldquo;Prefer not to say&rdquo; to erase any stored value.
-              </p>
-            </div>
-            <span className="inline-flex items-center rounded-full border border-line bg-surface-raised px-2.5 py-1 text-[11px] font-semibold text-slate">
-              Isolated Store
-            </span>
+          <div className="mb-5 border-b border-line pb-4">
+            <h2 className="text-base font-semibold text-ink">
+              Voluntary EEO Responses
+            </h2>
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2">

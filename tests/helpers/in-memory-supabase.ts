@@ -199,6 +199,8 @@ function applyRowDefaults(table: CanonicalTableName, input: AnyRow): AnyRow {
           governmentOfficial: false,
           previousEmployerRestriction: false,
           activeInfonavitFonacotLoan: false,
+          workedAtCompanies: [],
+          relativesAtCompanies: [],
         },
         created_at: base.created_at ?? now,
         updated_at: base.updated_at ?? now,

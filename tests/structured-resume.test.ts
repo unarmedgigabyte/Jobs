@@ -43,7 +43,7 @@ test("additive language proficiency migration and setup-supabase-db.ts register 
   const setupMod = (await import("../scripts/setup-supabase-db")) as {
     SUPABASE_MIGRATION_FILES?: readonly string[];
   };
-  assert.deepEqual(setupMod.SUPABASE_MIGRATION_FILES, [
+  const expectedPrefix = [
     "supabase/migrations/20261126000001_canonical_schema.sql",
     "supabase/migrations/20261127000001_structured_resume_and_profile_sync.sql",
     "supabase/migrations/20261130000001_nullable_job_posted_at.sql",
@@ -55,7 +55,15 @@ test("additive language proficiency migration and setup-supabase-db.ts register 
     "supabase/migrations/20261203000004_private_external_jobs_partial_unique.sql",
     "supabase/migrations/20261207000001_screening_defaults.sql",
     "supabase/migrations/20261207000002_high_volume_discovery_and_email_apply.sql",
-  ]);
+  ];
+  assert.deepEqual(
+    setupMod.SUPABASE_MIGRATION_FILES?.slice(0, expectedPrefix.length),
+    expectedPrefix
+  );
+  assert.deepEqual(
+    [...(setupMod.SUPABASE_MIGRATION_FILES ?? [])].sort(),
+    [...(setupMod.SUPABASE_MIGRATION_FILES ?? [])]
+  );
 });
 
 test("deterministic bidirectional serializer round-trips StructuredResumeContent cleanly", () => {

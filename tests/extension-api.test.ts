@@ -449,6 +449,8 @@ test("Slice 3: GET /api/extension/profile returns autofill fields including 4-di
         governmentOfficial: boolean;
         previousEmployerRestriction: boolean;
         activeInfonavitFonacotLoan: boolean;
+        workedAtCompanies: string[];
+        relativesAtCompanies: string[];
       };
     };
     activeResume: { id: string; name: string } | null;
@@ -488,6 +490,8 @@ test("Slice 3: GET /api/extension/profile returns autofill fields including 4-di
     governmentOfficial: false,
     previousEmployerRestriction: false,
     activeInfonavitFonacotLoan: false,
+    workedAtCompanies: [],
+    relativesAtCompanies: [],
   });
   assert.equal(profileBody.activeResume?.name, "Analytics Lead CV");
 
@@ -544,8 +548,10 @@ test("GET /api/extension/profile returns normalized screeningDefaults with fallb
     synced_career_json: null,
     languages_json: [],
     screening_defaults_json: {
-      workedHereBefore: true,
+      workedHereBefore: false,
       activeInfonavitFonacotLoan: true,
+      workedAtCompanies: ["Konfío", "Kavak"],
+      relativesAtCompanies: ["Mercado Libre"],
     },
     created_at: "2026-01-01T00:00:00.000Z",
     updated_at: "2026-01-01T00:00:00.000Z",
@@ -558,17 +564,19 @@ test("GET /api/extension/profile returns normalized screeningDefaults with fallb
   );
   assert.equal(res.status, 200);
   const body = (await res.json()) as {
-    profile: { screeningDefaults: Record<string, boolean> };
+    profile: { screeningDefaults: Record<string, unknown> };
   };
   assert.deepEqual(body.profile.screeningDefaults, {
     age18Plus: true,
     meetsBasicQualifications: true,
     acceptPrivacyNotice: true,
-    workedHereBefore: true,
+    workedHereBefore: false,
     relativesAtCompany: false,
     governmentOfficial: false,
     previousEmployerRestriction: false,
     activeInfonavitFonacotLoan: true,
+    workedAtCompanies: ["Konfío", "Kavak"],
+    relativesAtCompanies: ["Mercado Libre"],
   });
 });
 
