@@ -228,11 +228,13 @@ test("Slice 4: loadDashboardData and queryPublicJobs filter out global middleman
     "2026-11-29T12:00:00.000Z"
   );
 
-  // Explicit Worldwide dashboard load unlocks global remote postings
+  // Explicit Worldwide dashboard load unlocks global remote postings (default page 1, pageSize 25)
   const worldwideDash = await loadDashboardData(store.asAnon() as never, {
     location: "Worldwide",
   });
-  assert.equal(worldwideDash.jobs.length, 200);
+  assert.equal(worldwideDash.jobs.length, 25);
+  assert.equal(worldwideDash.totalCount, 235);
+  assert.equal(worldwideDash.totalPages, 10);
   assert.ok(worldwideDash.jobs.some((j) => j.id.startsWith("global-")));
 
   // Public jobs API query for Mexico City also excludes global boards before paging
@@ -703,11 +705,13 @@ test("Slice 7: loadDashboardData excludes foreign domestic ATS roles (US/GB/DE/I
   assert.ok(defaultDash.jobs.some((j) => j.id === "global-ats-1"));
   assert.ok(defaultDash.jobs.some((j) => j.id === "null-country-ats-1"));
 
-  // Worldwide load still includes foreign domestic ATS postings
+  // Worldwide load still includes foreign domestic ATS postings (default page 1, pageSize 25)
   const worldwideDash = await loadDashboardData(store.asAnon() as never, {
     location: "Worldwide",
   });
-  assert.equal(worldwideDash.jobs.length, 200);
+  assert.equal(worldwideDash.jobs.length, 25);
+  assert.equal(worldwideDash.totalCount, 233);
+  assert.equal(worldwideDash.totalPages, 10);
   assert.ok(worldwideDash.jobs.some((j) => j.id.startsWith("foreign-ats-")));
 });
 
