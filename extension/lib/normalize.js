@@ -834,6 +834,123 @@
     return "";
   }
 
+  // ─── Company-Scoped Screening Defaults Resolution ─────────────────────────
+
+  const SCREENING_LEGAL_SUFFIX_PATTERNS = [
+    /\bs\s+a\s+p\s+i\s+de\s+c\s+v$/i,
+    /\bsapi\s+de\s+cv$/i,
+    /\bs\s+a\s+b\s+de\s+c\s+v$/i,
+    /\bsab\s+de\s+cv$/i,
+    /\bs\s+a\s+de\s+c\s+v$/i,
+    /\bsa\s+de\s+cv$/i,
+    /\bs\s+de\s+r\s+l\s+de\s+c\s+v$/i,
+    /\bs\s+de\s+rl\s+de\s+cv$/i,
+    /\bs\s+de\s+r\s+l$/i,
+    /\bs\s+de\s+rl$/i,
+    /\bpty\s+ltd$/i,
+    /\bs\s+a\s+s$/i,
+    /\bs\s+a$/i,
+    /\bs\s+l$/i,
+    /\b(?:inc|incorporated|llc|ltd|limited|corp|corporation|co|company|plc|gmbh|ag|bv|nv|sa|sapi|sas|sl|sarl|holdings|group)$/i,
+  ];
+
+  const DEFAULT_SCREENING_DEFAULTS = {
+    age18Plus: true,
+    meetsBasicQualifications: true,
+    acceptPrivacyNotice: true,
+    workedHereBefore: false,
+    relativesAtCompany: false,
+    governmentOfficial: false,
+    previousEmployerRestriction: false,
+    activeInfonavitFonacotLoan: false,
+    workedAtCompanies: [],
+    relativesAtCompanies: [],
+  };
+
+  function normalizeCompanyNameForScreening(raw) {
+    const cleaned = stripDiacritics(String(raw || ""))
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim();
+    if (!cleaned) return "";
+
+    let stripped = cleaned;
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const pattern of SCREENING_LEGAL_SUFFIX_PATTERNS) {
+        const next = stripped.replace(pattern, "").trim();
+        if (next && next !== stripped) {
+          stripped = next;
+          changed = true;
+        }
+      }
+    }
+    return stripped || cleaned;
+  }
+
+  function matchesCompanyExceptionList(companyName, companies) {
+    if (!companyName || !Array.isArray(companies) || companies.length === 0) {
+      return false;
+    }
+    const target = normalizeCompanyNameForScreening(companyName);
+    if (!target) return false;
+    const targetCompact = target.replace(/\s+/g, "");
+
+    for (const item of companies) {
+      if (typeof item !== "string") continue;
+      const entry = normalizeCompanyNameForScreening(item);
+      if (!entry) continue;
+      if (target === entry) return true;
+      const entryCompact = entry.replace(/\s+/g, "");
+      if (entryCompact.length >= 3 && targetCompact === entryCompact) return true;
+      if (entry.length >= 2) {
+        const escaped = entry.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        if (new RegExp(`(?:^|\\s)${escaped}(?:\\s|$)`).test(target)) return true;
+      }
+    }
+    return false;
+  }
+
+  function resolveScreeningDefaultForCompany(rawDefaults, key, companyName) {
+    const src =
+      rawDefaults && typeof rawDefaults === "object" && !Array.isArray(rawDefaults)
+        ? rawDefaults
+        : {};
+    const acceptPrivacyNotice =
+      src.acceptPrivacyNotice !== undefined
+        ? Boolean(src.acceptPrivacyNotice)
+        : src.privacyNoticeConsent !== undefined
+          ? Boolean(src.privacyNoticeConsent)
+          : DEFAULT_SCREENING_DEFAULTS.acceptPrivacyNotice;
+
+    const merged = {
+      ...DEFAULT_SCREENING_DEFAULTS,
+      ...src,
+      acceptPrivacyNotice,
+      workedAtCompanies: Array.isArray(src.workedAtCompanies)
+        ? src.workedAtCompanies
+        : [],
+      relativesAtCompanies: Array.isArray(src.relativesAtCompanies)
+        ? src.relativesAtCompanies
+        : [],
+    };
+
+    if (key === "workedHereBefore") {
+      return (
+        Boolean(merged.workedHereBefore) ||
+        matchesCompanyExceptionList(companyName, merged.workedAtCompanies)
+      );
+    }
+    if (key === "relativesAtCompany") {
+      return (
+        Boolean(merged.relativesAtCompany) ||
+        matchesCompanyExceptionList(companyName, merged.relativesAtCompanies)
+      );
+    }
+    return Boolean(merged[key]);
+  }
+
   return {
     COUNTRIES,
     MX_STATES,
@@ -863,5 +980,8 @@
     extractMentionedCountry,
     resolveLanguageLevel,
     resolveCitizenshipAnswer,
+    normalizeCompanyNameForScreening,
+    matchesCompanyExceptionList,
+    resolveScreeningDefaultForCompany,
   };
 });

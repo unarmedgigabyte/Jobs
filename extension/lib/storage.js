@@ -83,9 +83,11 @@ export class StorageIsolationError extends Error {
 }
 
 function getChromeApi(chromeApi) {
-  const api = chromeApi ?? (typeof globalThis !== "undefined" ? globalThis.chrome : null);
+  const api =
+    chromeApi ??
+    (typeof globalThis !== "undefined" ? globalThis.browser || globalThis.chrome : null);
   if (!api || !api.storage || !api.storage.local) {
-    throw new StorageIsolationError("Chrome storage API is unavailable.");
+    throw new StorageIsolationError("Extension storage API is unavailable.");
   }
   return api;
 }
