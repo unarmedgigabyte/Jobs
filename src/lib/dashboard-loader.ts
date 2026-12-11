@@ -43,6 +43,8 @@ import {
 
 export interface DashboardPageData {
   jobs: JobPosting[];
+  /** All Liked and Applied Job Postings hydrated directly from user_job_states across the full catalog. */
+  savedJobs: JobPosting[];
   page: number;
   pageSize: FeedPageSize;
   totalCount: number;
@@ -297,6 +299,7 @@ export async function loadDashboardData(
     getRequestAuthUser(supabase),
   ]);
   const jobs = [...publicJobsResult.jobs];
+  let savedJobs: JobPosting[] = [];
   const totalCount = publicJobsResult.totalCount;
   const totalPages = publicJobsResult.totalPages;
   const totalPublicJobs = totalCount;
@@ -464,6 +467,79 @@ export async function loadDashboardData(
           job.appliedAt = st?.appliedAt ?? null;
         }
       }
+
+      // Hydrate all Liked and Applied Job Postings across the full catalog
+      // (including roles beyond page 1 or outside the default regional slice)
+      const activeStateEntries = Array.from(jobStateMap.values()).filter(
+        (st) => st.isLiked || st.isApplied
+      );
+      if (activeStateEntries.length > 0) {
+        const loadedById = new Map(jobs.map((job) => [job.id, job]));
+        const missingIds = activeStateEntries
+          .map((st) => st.jobPostingId)
+          .filter((id) => !loadedById.has(id));
+
+        const fetchedSavedById = new Map<string, JobPosting>();
+        if (missingIds.length > 0) {
+          try {
+            const clientAny = supabase as unknown as {
+              from?: (table: string) => {
+                select?: (cols?: string) => {
+                  in?: (
+                    col: string,
+                    vals: string[]
+                  ) => PromiseLike<{
+                    data: TableRow<"job_postings">[] | null;
+                    error: { message: string } | null;
+                  }>;
+                };
+              };
+            };
+            const chunkSize = 100;
+            for (let i = 0; i < missingIds.length; i += chunkSize) {
+              const chunk = missingIds.slice(i, i + chunkSize);
+              const query = clientAny.from?.("job_postings")?.select?.("*");
+              if (!query || typeof query.in !== "function") break;
+              const { data: stateJobRows, error: stateJobsErr } =
+                await query.in("id", chunk);
+              if (stateJobsErr || !Array.isArray(stateJobRows)) continue;
+              for (const row of stateJobRows) {
+                const st = jobStateMap.get(row.id);
+                const mapped =
+                  row.status === "closed"
+                    ? mapJobPostingRow(row)
+                    : mapJobPostingSummaryRow(row);
+                fetchedSavedById.set(row.id, {
+                  ...mapped,
+                  isLiked: st?.isLiked ?? false,
+                  likedAt: st?.likedAt ?? null,
+                  isApplied: st?.isApplied ?? false,
+                  appliedAt: st?.appliedAt ?? null,
+                });
+              }
+            }
+          } catch {
+            // Non-fatal fallback: keep whatever saved jobs were already loaded
+          }
+        }
+
+        savedJobs = activeStateEntries
+          .map((st) => loadedById.get(st.jobPostingId) ?? fetchedSavedById.get(st.jobPostingId))
+          .filter((job): job is JobPosting => Boolean(job))
+          .sort((a, b) => {
+            const aTime = Math.max(
+              Date.parse(a.appliedAt ?? "") || 0,
+              Date.parse(a.likedAt ?? "") || 0,
+              Date.parse(a.postedAt ?? a.firstSeenAt ?? "") || 0
+            );
+            const bTime = Math.max(
+              Date.parse(b.appliedAt ?? "") || 0,
+              Date.parse(b.likedAt ?? "") || 0,
+              Date.parse(b.postedAt ?? b.firstSeenAt ?? "") || 0
+            );
+            return bTime - aTime;
+          });
+      }
     } catch (err) {
       console.warn(
         "Could not load user profile or cloud Resume Profiles for Dashboard:",
@@ -475,6 +551,7 @@ export async function loadDashboardData(
 
   return {
     jobs,
+    savedJobs,
     page,
     pageSize,
     totalCount,

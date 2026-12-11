@@ -57,6 +57,7 @@ import {
   computeFeedTabCounts,
   FEED_TAB_DEFINITIONS,
   filterJobsByFeedTab,
+  persistUserJobStateToggle,
   resolveJobState,
   type FeedJobState,
   type FeedTabId,
@@ -64,6 +65,8 @@ import {
 
 export interface JobBoardProps {
   jobs: JobPosting[];
+  savedJobs?: JobPosting[];
+  initialFeedTab?: FeedTabId;
   initialPage?: number;
   initialPageSize?: FeedPageSize;
   totalCount?: number;
@@ -79,6 +82,7 @@ export interface JobBoardProps {
   initialLocationQuery?: string;
   initialExperienceLevel?: string;
   initialSelectedJobId?: string | null;
+  initialStateSaveError?: string | null;
   /** Optional external job selection trigger (e.g. newly added Manual Job Entry). */
   externalSelectedJobId?: string | null;
   onSelectActiveProfile?: (profileId: string) => void | Promise<void>;
@@ -132,6 +136,8 @@ function resolveInitialLocationState(initialLocationQuery: string): {
 
 export function JobBoard({
   jobs,
+  savedJobs = [],
+  initialFeedTab = "recommended",
   initialPage = DEFAULT_FEED_PAGE,
   initialPageSize = DEFAULT_FEED_PAGE_SIZE,
   totalCount: propTotalCount,
@@ -146,6 +152,7 @@ export function JobBoard({
   initialLocationQuery = "",
   initialExperienceLevel = "",
   initialSelectedJobId = null,
+  initialStateSaveError = null,
   externalSelectedJobId = null,
   onProfilesUpdated,
   onSelectionChange,
@@ -187,12 +194,10 @@ export function JobBoard({
   const [experienceLevel, setExperienceLevel] = useState<string>(
     normalizeExperienceTier(initialExperienceLevel)
   );
-  const [includeUnlistedExperience, setIncludeUnlistedExperience] =
-    useState<boolean>(true);
   const [employmentType, setEmploymentType] = useState<EmploymentTypeFilter>("all");
   const [activeSector, setActiveSector] = useState<string>("all");
   const [sortByMatch, setSortByMatch] = useState<boolean>(false);
-  const [activeFeedTab, setActiveFeedTab] = useState<FeedTabId>("recommended");
+  const [activeFeedTab, setActiveFeedTab] = useState<FeedTabId>(initialFeedTab);
   const [jobStateOverrides, setJobStateOverrides] = useState<
     Record<string, FeedJobState>
   >({});
@@ -202,7 +207,11 @@ export function JobBoard({
   );
   const [pageJobs, setPageJobs] = useState<JobPosting[]>(jobs);
   const [retainedSpecialJobs, setRetainedSpecialJobs] = useState<JobPosting[]>(
-    () => jobs.filter((job) => job.isExternal || job.isLiked || job.isApplied)
+    () =>
+      mergePaginatedJobPostings(
+        savedJobs,
+        jobs.filter((job) => job.isExternal || job.isLiked || job.isApplied)
+      )
   );
   const [totalCount, setTotalCount] = useState<number>(
     resolvedInitialTotalCount
@@ -212,6 +221,9 @@ export function JobBoard({
   );
   const [isPageLoading, setIsPageLoading] = useState<boolean>(false);
   const [pageError, setPageError] = useState<string | null>(null);
+  const [stateSaveError, setStateSaveError] = useState<string | null>(
+    initialStateSaveError
+  );
   const [jobDetailCache, setJobDetailCache] = useState<
     Record<string, JobPosting>
   >({});
@@ -222,10 +234,13 @@ export function JobBoard({
     setRetainedSpecialJobs((prev) =>
       mergePaginatedJobPostings(
         prev,
-        jobs.filter((job) => job.isExternal || job.isLiked || job.isApplied)
+        mergePaginatedJobPostings(
+          savedJobs,
+          jobs.filter((job) => job.isExternal || job.isLiked || job.isApplied)
+        )
       )
     );
-  }, [jobs]);
+  }, [jobs, savedJobs]);
 
   const [localProfiles, setLocalProfiles] = useState<CloudResumeProfile[]>(
     propProfiles ?? []
@@ -298,7 +313,6 @@ export function JobBoard({
         selectedCompany,
         workplaceType,
         experienceLevel,
-        includeUnlistedExperience,
         employmentType,
         datePosted,
       }),
@@ -313,7 +327,6 @@ export function JobBoard({
       selectedCompany,
       workplaceType,
       experienceLevel,
-      includeUnlistedExperience,
       employmentType,
       datePosted,
     ]
@@ -358,6 +371,14 @@ export function JobBoard({
                 ? payload.totalPages
                 : computeTotalPages(nextTotal, pageSize);
             setPageJobs(incoming);
+            const specialIncoming = incoming.filter(
+              (job) => job.isExternal || job.isLiked || job.isApplied
+            );
+            if (specialIncoming.length > 0) {
+              setRetainedSpecialJobs((prev) =>
+                mergePaginatedJobPostings(prev, specialIncoming)
+              );
+            }
             setTotalCount(nextTotal);
             setTotalPages(nextTotalPages);
           }
@@ -380,6 +401,35 @@ export function JobBoard({
       controller.abort();
     };
   }, [activeFeedTab, currentApiUrl, pageSize]);
+
+  // Hydrate Liked / Applied tabs directly from persisted user_job_states across the full catalog
+  useEffect(() => {
+    if (isGuest) return;
+    if (activeFeedTab !== "liked" && activeFeedTab !== "applied") return;
+
+    const controller = new AbortController();
+    fetch(`/api/jobs?tab=${activeFeedTab}&limit=200&summary=true`, {
+      signal: controller.signal,
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload: { jobs?: JobPosting[] } | null) => {
+        if (!payload || !Array.isArray(payload.jobs) || payload.jobs.length === 0) {
+          return;
+        }
+        const incomingById = new Map(payload.jobs.map((job) => [job.id, job]));
+        setRetainedSpecialJobs((prev) => {
+          const updated = prev.map((existing) => incomingById.get(existing.id) ?? existing);
+          return mergePaginatedJobPostings(updated, payload.jobs!);
+        });
+      })
+      .catch(() => {
+        // Keep SSR-hydrated savedJobs fallback if background refresh fails
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [activeFeedTab, isGuest]);
 
   const allLoadedJobs = useMemo(
     () => mergePaginatedJobPostings(pageJobs, retainedSpecialJobs),
@@ -493,6 +543,7 @@ export function JobBoard({
           : prev.appliedAt,
     };
 
+    setStateSaveError(null);
     setJobStateOverrides((curr) => ({ ...curr, [jobId]: optimistic }));
     if (baseJob) {
       setRetainedSpecialJobs((prevList) =>
@@ -500,21 +551,12 @@ export function JobBoard({
       );
     }
 
-    try {
-      const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/state`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(patch),
-      });
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
-      }
-      const data = (await res.json()) as { state?: FeedJobState };
-      if (data.state) {
-        setJobStateOverrides((curr) => ({ ...curr, [jobId]: data.state! }));
-      }
-    } catch {
+    const saveResult = await persistUserJobStateToggle(jobId, patch);
+    if (saveResult.ok) {
+      setJobStateOverrides((curr) => ({ ...curr, [jobId]: saveResult.state }));
+    } else {
       setJobStateOverrides((curr) => ({ ...curr, [jobId]: prev }));
+      setStateSaveError(saveResult.error);
     }
   };
 
@@ -535,7 +577,6 @@ export function JobBoard({
         company: selectedCompany,
         workplaceType,
         experienceLevel,
-        includeUnlistedExperience,
         employmentType,
         includeGlobalRemoteBoards,
         sortByMatch: isGuest ? false : sortByMatch,
@@ -573,7 +614,6 @@ export function JobBoard({
     selectedCompany,
     workplaceType,
     experienceLevel,
-    includeUnlistedExperience,
     employmentType,
     includeGlobalRemoteBoards,
     sortByMatch,
@@ -684,7 +724,6 @@ export function JobBoard({
     selectedCompany !== "all" ||
     workplaceType !== "all" ||
     experienceLevel !== "" ||
-    !includeUnlistedExperience ||
     employmentType !== "all" ||
     activeSector !== "all";
 
@@ -696,7 +735,6 @@ export function JobBoard({
     setSelectedCompany("all");
     setWorkplaceType("all");
     setExperienceLevel("");
-    setIncludeUnlistedExperience(true);
     setEmploymentType("all");
     setActiveSector("all");
     setCurrentPage(DEFAULT_FEED_PAGE);
@@ -708,13 +746,13 @@ export function JobBoard({
     <div className="flex h-full min-w-0 flex-col space-y-4">
       {/* Compact Header Row */}
       <div className="flex flex-col justify-between gap-3 md:flex-row md:items-center">
-        <div>
+        <div className="min-w-0 flex-1">
           <h1 className="font-display text-2xl font-bold tracking-tight text-ink">
             Job Feed
           </h1>
-          <p className="mt-0.5 text-xs text-slate">
+          <p className="mt-0.5 flex min-w-0 items-center gap-1 text-xs text-slate">
             {isGuest ? (
-              <>
+              <span className="min-w-0">
                 Browsing live Job Postings in{" "}
                 <span className="font-semibold text-sky-deep">Guest Preview</span>.{" "}
                 <Link
@@ -724,22 +762,26 @@ export function JobBoard({
                   Sign up free
                 </Link>{" "}
                 for personalized Match Scores &amp; AI tailoring.
-              </>
+              </span>
             ) : activeProfile ? (
               <>
-                Scoring against Active Resume:{" "}
-                <strong className="font-semibold text-sky-deep">
+                <span className="shrink-0">Scoring against Active Resume:</span>
+                <strong
+                  data-testid="job-feed-active-resume-name"
+                  title={activeProfile.name}
+                  className="min-w-0 truncate font-semibold text-sky-deep"
+                >
                   {activeProfile.name}
                 </strong>
               </>
             ) : (
-              <>
+              <span className="min-w-0">
                 No Active Resume yet —{" "}
                 <Link href="/cv-customizer" className="font-semibold text-sky-deep underline">
                   upload or create one
                 </Link>{" "}
                 to see your 0–100 Match Scores.
-              </>
+              </span>
             )}
           </p>
         </div>
@@ -969,28 +1011,6 @@ export function JobBoard({
             }}
           />
 
-          {experienceLevel && (
-            <label
-              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                includeUnlistedExperience
-                  ? "border-sky-deep/35 bg-sky-soft/60 text-sky-deep"
-                  : "border-line bg-white text-slate hover:border-sky-deep/30 hover:text-ink"
-              }`}
-              title="Ranks explicit experience matches first and shows Experience unlisted roles below them"
-            >
-              <input
-                type="checkbox"
-                checked={includeUnlistedExperience}
-                onChange={(e) => {
-                  setIncludeUnlistedExperience(e.target.checked);
-                  setCurrentPage(DEFAULT_FEED_PAGE);
-                }}
-                className="h-3.5 w-3.5 accent-sky-deep"
-              />
-              <span>Include unlisted experience</span>
-            </label>
-          )}
-
           <FilterDropdownPill
             label="Employment"
             value={employmentType}
@@ -1025,12 +1045,30 @@ export function JobBoard({
         </div>
       </section>
 
+      {stateSaveError && (
+        <div
+          role="alert"
+          data-testid="job-state-error"
+          className="flex items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800"
+        >
+          <span>{stateSaveError}</span>
+          <button
+            type="button"
+            aria-label="Dismiss status error"
+            onClick={() => setStateSaveError(null)}
+            className="shrink-0 rounded-full px-1.5 py-0.5 text-rose-700 transition-colors hover:bg-rose-100 hover:text-rose-900"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       {/* Main Feed / LinkedIn Split-Pane Workspace */}
       <div
         data-testid="split-pane-container"
         className={
           isSplitPane
-            ? "grid min-h-0 flex-1 grid-cols-1 gap-4 lg:h-[calc(100dvh-20.5rem)] lg:min-h-[460px] lg:grid-cols-[minmax(340px,410px)_minmax(0,1fr)] lg:items-start lg:overflow-hidden"
+            ? "grid min-h-0 flex-1 grid-cols-1 gap-4 lg:h-[calc(100dvh-13rem)] lg:min-h-[480px] lg:max-h-[calc(100dvh-2rem)] lg:grid-cols-[minmax(340px,410px)_minmax(0,1fr)] lg:items-start lg:overflow-hidden"
             : "flex min-h-0 flex-1 flex-col"
         }
       >
@@ -1038,7 +1076,7 @@ export function JobBoard({
         <div
           ref={listScrollRef}
           data-testid="job-list-scroll-pane"
-          className={`min-w-0 space-y-2.5 ${
+          className={`min-h-0 min-w-0 space-y-2.5 ${
             isSplitPane
               ? "hidden lg:block lg:h-full lg:overflow-y-auto lg:pr-1.5"
               : "w-full"
@@ -1178,7 +1216,7 @@ export function JobBoard({
         {selected && (
           <div
             data-testid="job-detail-scroll-pane"
-            className="min-h-0 min-w-0 lg:max-h-full lg:flex lg:flex-col lg:overflow-hidden"
+            className="min-h-0 min-w-0 lg:sticky lg:top-4 lg:flex lg:max-h-full lg:flex-col lg:overflow-hidden"
           >
             <JobBoardDetail
               job={selected}

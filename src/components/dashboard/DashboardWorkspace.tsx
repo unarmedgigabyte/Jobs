@@ -23,6 +23,7 @@ import { TailoringSessionDrawer } from "@/components/cv";
 
 export interface DashboardWorkspaceProps {
   jobs: JobPosting[];
+  savedJobs?: JobPosting[];
   initialPage?: number;
   initialPageSize?: FeedPageSize;
   totalCount?: number;
@@ -46,6 +47,7 @@ export interface DashboardWorkspaceProps {
 
 export function DashboardWorkspace({
   jobs,
+  savedJobs = [],
   initialPage,
   initialPageSize,
   totalCount,
@@ -178,12 +180,13 @@ export function DashboardWorkspace({
       <div
         className={
           isSplitScreenOpen
-            ? "grid grid-cols-1 gap-8"
+            ? "grid min-h-0 grid-cols-1 gap-8"
             : "grid grid-cols-1 gap-8 lg:grid-cols-[1fr_320px]"
         }
       >
         <JobBoard
           jobs={feedJobs}
+          savedJobs={savedJobs}
           initialPage={initialPage}
           initialPageSize={initialPageSize}
           totalCount={totalCount}
