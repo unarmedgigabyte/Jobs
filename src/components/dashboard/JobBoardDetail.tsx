@@ -1057,6 +1057,7 @@ export function JobBoardDetail({
           onClose={() => setIsFallbackModalOpen(false)}
           job={job}
           profiles={profiles}
+          careerMemories={careerMemories}
           initialProfileId={selectedProfile?.id ?? ""}
           onProfileSaved={(saved) => {
             void handleProfileSaved(saved);

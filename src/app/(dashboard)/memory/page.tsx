@@ -9,6 +9,7 @@ import {
   type CareerInterviewSessionRecord,
 } from "@/lib/career-interview";
 import { listResumeProfiles } from "@/lib/resume-profiles";
+import type { WebAiActiveResumeInput } from "@/lib/web-ai-prompt";
 import { CareerMemoryWorkspace } from "@/components/memory/CareerMemoryWorkspace";
 
 export default async function MemoryPage() {
@@ -16,6 +17,7 @@ export default async function MemoryPage() {
   let interviewSessions: CareerInterviewSessionRecord[] = [];
   let roleOptions: LinkedRoleOption[] = [];
   let activeResumeName: string | null = null;
+  let activeResume: (WebAiActiveResumeInput & { id?: string }) | null = null;
   let loadError: string | null = null;
 
   try {
@@ -30,13 +32,21 @@ export default async function MemoryPage() {
     memories = loadedMemories;
     interviewSessions = loadedSessions;
 
-    const activeResume =
+    const activeResumeProfile =
       resumeResult.profiles.find((p) => p.isActive) ??
       resumeResult.profiles[0] ??
       null;
-    if (activeResume) {
-      activeResumeName = activeResume.name;
-      roleOptions = extractRoleOptionsFromResume(activeResume);
+    if (activeResumeProfile) {
+      activeResumeName = activeResumeProfile.name;
+      activeResume = {
+        id: activeResumeProfile.id,
+        name: activeResumeProfile.name,
+        targetRole: activeResumeProfile.targetRole,
+        content: activeResumeProfile.content,
+        structuredContent: activeResumeProfile.structuredContent,
+        parsedSkills: activeResumeProfile.parsedSkills,
+      };
+      roleOptions = extractRoleOptionsFromResume(activeResumeProfile);
     }
   } catch (err) {
     loadError =
@@ -49,6 +59,7 @@ export default async function MemoryPage() {
       initialInterviewSessions={interviewSessions}
       roleOptions={roleOptions}
       activeResumeName={activeResumeName}
+      activeResume={activeResume}
       initialLoadError={loadError}
     />
   );

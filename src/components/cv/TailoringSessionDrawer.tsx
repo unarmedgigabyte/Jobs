@@ -12,6 +12,7 @@ import {
 import Link from "next/link";
 import { AnimatePresence, motion } from "framer-motion";
 import {
+  extractRoleOptionsFromResume,
   mergeCareerMemories,
   type CareerMemoryRecord,
 } from "@/lib/career-memory-types";
@@ -68,7 +69,9 @@ import {
 } from "@/lib/llm/tailoring-drawer-session";
 import { MatchScoreDial } from "@/components/jobs/MatchScoreDial";
 import { LLMSettingsModal } from "@/components/llm/LLMSettingsModal";
+import { WebAiPromptModal, type WebAiTailoredResumeImportResult } from "@/components/ai/WebAiPromptModal";
 import { CareerInterviewModal } from "@/components/memory/CareerInterviewModal";
+import { GuidedQuestionCardsModal } from "@/components/memory/GuidedQuestionCardsModal";
 import { detectUnquantifiedBullets } from "@/lib/career-interview-types";
 import { PaperResumeCanvas } from "./PaperResumeCanvas";
 import { StructuredResumeForm } from "./StructuredResumeForm";
@@ -435,6 +438,8 @@ export function TailoringSessionDrawer({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [showByokCtaInError, setShowByokCtaInError] = useState(false);
   const [isByokModalOpen, setIsByokModalOpen] = useState(false);
+  const [isWebAiModalOpen, setIsWebAiModalOpen] = useState(false);
+  const [isGuidedCardsOpen, setIsGuidedCardsOpen] = useState(false);
   const [isCareerInterviewOpen, setIsCareerInterviewOpen] = useState(false);
   const [liveCareerMemories, setLiveCareerMemories] =
     useState<CareerMemoryRecord[]>(careerMemories);
@@ -580,17 +585,30 @@ export function TailoringSessionDrawer({
     };
   }, [isOpen]);
 
-  // Escape key closes drawer (unless Connect to your LLM or Career Interview modal is open on top)
+  // Escape key closes drawer (unless a modal is open on top)
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: globalThis.KeyboardEvent) => {
-      if (e.key === "Escape" && !isByokModalOpen && !isCareerInterviewOpen) {
+      if (
+        e.key === "Escape" &&
+        !isByokModalOpen &&
+        !isCareerInterviewOpen &&
+        !isWebAiModalOpen &&
+        !isGuidedCardsOpen
+      ) {
         onClose();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, isByokModalOpen, isCareerInterviewOpen, onClose]);
+  }, [
+    isOpen,
+    isByokModalOpen,
+    isCareerInterviewOpen,
+    isWebAiModalOpen,
+    isGuidedCardsOpen,
+    onClose,
+  ]);
 
   // Scroll AI Tweak Chat to latest turn
   useEffect(() => {
@@ -748,6 +766,66 @@ export function TailoringSessionDrawer({
       setIsEnrichingKeywords(false);
     }
   };
+
+  const handleWebAiTailoredResumeImported = useCallback(
+    (imported: WebAiTailoredResumeImportResult) => {
+      if (!job || !baseProfile || !beforeDiagnostics) return;
+
+      if (imported.profiles && imported.profiles.length > 0) {
+        onProfilesUpdated?.({
+          profiles: imported.profiles,
+          activeProfileId: imported.activeProfileId ?? null,
+          maxProfiles: MAX_RESUME_PROFILES,
+        });
+      }
+
+      const plan = planUseTailoredCv({ profiles, baseProfile, job });
+      setBeforeScoreFixed(beforeDiagnostics.matchScore);
+      setBeforeKeywordCoverageFixed(beforeDiagnostics.keywordCoveragePct);
+      setBeforeWritingScoreFixed(beforeDiagnostics.writingReport.score);
+      setBeforeMissingFixed(beforeDiagnostics.checklist.missingKeywords);
+      setHarnessUsage(null);
+      setVerificationWarnings([]);
+      setLockedFieldWarnings([]);
+      cvTitleRef.current = plan.defaultCvTitle;
+      setInitialCvTitle(plan.defaultCvTitle);
+      setOverrideTargetId(plan.defaultOverrideProfileId ?? baseProfile.id);
+      setTailoredStructured(imported.structuredContent);
+      setTailoredMarkdown(
+        imported.markdown || syncStructuredToPaper(imported.structuredContent)
+      );
+      flushImmediateScoreUpdate(
+        imported.structuredContent,
+        imported.markdown || syncStructuredToPaper(imported.structuredContent)
+      );
+      setEditorView("paper");
+      setChatMessages([
+        {
+          id: makeMessageId("assistant"),
+          role: "assistant",
+          content:
+            imported.assistantReply ||
+            "Imported your Web AI tailored Resume Profile. Review the live Match Score, edit directly on the Paper Preview, download your ATS Vector PDF, or save it as your Active Resume.",
+          createdAt: new Date().toISOString(),
+        },
+      ]);
+      if (imported.savedProfile) {
+        setApplySuccessMessage(
+          `Saved "${imported.savedProfile.name}" as your Active Resume.`
+        );
+      }
+      setIsWebAiModalOpen(false);
+      setStage("generated");
+    },
+    [
+      job,
+      baseProfile,
+      beforeDiagnostics,
+      profiles,
+      flushImmediateScoreUpdate,
+      onProfilesUpdated,
+    ]
+  );
 
   const handleGenerateResume = async () => {
     if (!job || !baseProfile || !baseStructured || !beforeSnapshot) return;
@@ -1616,12 +1694,73 @@ export function TailoringSessionDrawer({
                       onValueChange={handleFocusNoteChange}
                     />
 
+                    {/* Dual-Path Tailoring Choice: Use Web AI Prompt ($0) vs Connect API Key */}
+                    <section
+                      aria-label="Choose tailoring path"
+                      className="rounded-2xl border border-sky-deep/25 bg-white p-5 shadow-xs space-y-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-ink">
+                          Choose How to Tailor
+                        </h3>
+                        <span className="text-[11px] font-medium text-slate">
+                          $0 Web AI or in-app Tailoring Harness
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div className="flex flex-col justify-between rounded-2xl border border-emerald-200 bg-emerald-50/45 p-4">
+                          <div>
+                            <span className="inline-block rounded-full bg-white px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-700 border border-emerald-200">
+                              Free · Zero API Key
+                            </span>
+                            <p className="mt-1.5 text-sm font-bold text-ink">
+                              Use Web AI Prompt ($0)
+                            </p>
+                            <p className="mt-1 text-xs leading-relaxed text-slate">
+                              Generate a single-chat prompt with your Active Resume, full Job Posting, selected Keyword Checklist, and top-{tailoringDepth === "deep" ? 6 : 3} verified Career Memory cards for Gemini, ChatGPT, or Claude, then paste back JSON.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setIsWebAiModalOpen(true)}
+                            className="mt-3 w-full rounded-full bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-emerald-700"
+                          >
+                            Use Web AI Prompt ($0)
+                          </button>
+                        </div>
+
+                        <div className="flex flex-col justify-between rounded-2xl border border-sky-deep/25 bg-sky-soft/35 p-4">
+                          <div>
+                            <span className="inline-block rounded-full bg-white px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-sky-deep border border-sky-deep/20">
+                              {isByokConfigured ? "Connected · In-App Harness" : "Direct API Key"}
+                            </span>
+                            <p className="mt-1.5 text-sm font-bold text-ink">
+                              Connect API Key
+                            </p>
+                            <p className="mt-1 text-xs leading-relaxed text-slate">
+                              {isByokConfigured
+                                ? "Your encrypted AI Connection is active for the in-app Tailoring Harness, critic self-repair, and AI Tweak Chat."
+                                : "Paste a Google Gemini, Anthropic, or OpenAI API key once to run the full in-app Tailoring Harness and AI Tweak Chat."}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={openLlmModal}
+                            className="mt-3 w-full rounded-full bg-sky-deep px-4 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-sky"
+                          >
+                            {isByokConfigured ? "Connect API Key · Manage" : "Connect API Key"}
+                          </button>
+                        </div>
+                      </div>
+                    </section>
+
                     {/* Inline Missing AI Connection CTA */}
                     {isByokLoaded && !isByokConfigured && (
                       <div className="flex flex-col gap-3 rounded-2xl border border-sky-deep/25 bg-sky-soft/35 p-4 sm:flex-row sm:items-center sm:justify-between">
                         <div className="min-w-0">
                           <p className="text-xs font-bold text-ink">
-                            Connect AI to start AI tailoring
+                            Connect AI to start in-app AI tailoring
                           </p>
                           <p className="mt-0.5 text-xs text-slate">
                             Paste a direct Google Gemini, Anthropic, or OpenAI API key once —
@@ -2253,16 +2392,82 @@ export function TailoringSessionDrawer({
         />
       )}
 
+      {/* $0 Use Web AI Prompt & Paste-Back Importer modal */}
+      {isWebAiModalOpen && job && baseProfile && (
+        <WebAiPromptModal
+          isOpen={true}
+          mode="tailor"
+          initialDepth={tailoringDepth}
+          activeResume={{
+            id: baseProfile.id,
+            name: baseProfile.name,
+            targetRole: baseProfile.targetRole,
+            content: baseMarkdown,
+            structuredContent: baseStructured,
+            parsedSkills: baseProfile.parsedSkills,
+          }}
+          job={job}
+          selectedKeywords={selectedKeywords}
+          presentKeywords={beforeSnapshot?.checklist.presentKeywords ?? []}
+          missingKeywords={beforeSnapshot?.checklist.missingKeywords ?? []}
+          selectedSections={selectedSections}
+          careerMemories={liveCareerMemories}
+          additionalNotes={focusNotesRef.current}
+          onePageTarget={onePageTarget}
+          resumeApplyBehavior="editor"
+          onClose={() => setIsWebAiModalOpen(false)}
+          onOpenGuidedCards={() => {
+            setIsWebAiModalOpen(false);
+            setIsGuidedCardsOpen(true);
+          }}
+          onMemoriesImported={handleInterviewMemoriesChanged}
+          onTailoredResumeImported={handleWebAiTailoredResumeImported}
+        />
+      )}
+
+      {/* $0 Built-In Guided Question Cards modal */}
+      {isGuidedCardsOpen && (
+        <GuidedQuestionCardsModal
+          open={true}
+          onClose={() => setIsGuidedCardsOpen(false)}
+          roleOptions={extractRoleOptionsFromResume(
+            baseProfile
+              ? { content: baseMarkdown, structuredContent: baseStructured }
+              : null
+          )}
+          onMemoryCreated={(saved) => handleInterviewMemoriesChanged([saved])}
+        />
+      )}
+
       {/* Job-contextual Career Interview modal */}
       {isCareerInterviewOpen && job && (
         <CareerInterviewModal
           open={true}
           onClose={() => setIsCareerInterviewOpen(false)}
+          activeResume={
+            baseProfile
+              ? {
+                  id: baseProfile.id,
+                  name: baseProfile.name,
+                  targetRole: baseProfile.targetRole,
+                  content: baseMarkdown,
+                  structuredContent: baseStructured,
+                  parsedSkills: baseProfile.parsedSkills,
+                }
+              : null
+          }
+          careerMemories={liveCareerMemories}
+          roleOptions={extractRoleOptionsFromResume(
+            baseProfile
+              ? { content: baseMarkdown, structuredContent: baseStructured }
+              : null
+          )}
           onMemoriesChanged={handleInterviewMemoriesChanged}
           jobContext={{
             jobPostingId: job.id,
             jobTitle: job.title,
             jobCompany: job.company,
+            jobDescription: job.description,
             missingKeywords:
               selectedKeywords.length > 0
                 ? selectedKeywords
