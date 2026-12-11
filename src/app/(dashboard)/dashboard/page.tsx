@@ -12,15 +12,23 @@ export default async function DashboardPage({
     experience?: string;
     level?: string;
     jobId?: string;
+    page?: string;
+    pageSize?: string;
   }>;
 }) {
   const params = await searchParams;
   const initialFilters = parseDashboardSearchParams(params);
   const dashboardData = await loadDashboardData(undefined, {
     location: initialFilters.location,
+    page: params.page,
+    pageSize: params.pageSize,
   });
   const {
     jobs,
+    page,
+    pageSize,
+    totalCount,
+    totalPages,
     totalPublicJobs,
     hasMorePublicJobs,
     fullName,
@@ -35,6 +43,10 @@ export default async function DashboardPage({
   return (
     <DashboardWorkspace
       jobs={jobs}
+      initialPage={page}
+      initialPageSize={pageSize}
+      totalCount={totalCount}
+      totalPages={totalPages}
       totalPublicJobs={totalPublicJobs}
       hasMorePublicJobs={hasMorePublicJobs}
       fullName={fullName}
