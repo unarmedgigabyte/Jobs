@@ -1,7 +1,8 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import type { CloudResumeProfile, CvDiffEntry, StructuredResumeContent } from "@/lib/types";
+import type { PdfPageSize } from "@/lib/pdf/style-profile";
 import {
   projectLanguagesForResume,
   resolveStructuredResumeContent,
@@ -56,6 +57,10 @@ export function CvSplitEditor({
   onOpenTailor,
   tailorLabel,
 }: CvSplitEditorProps) {
+  const defaultPageSize: PdfPageSize =
+    profile.styleProfile?.pageSize === "a4" ? "a4" : "letter";
+  const [pageSize, setPageSize] = useState<PdfPageSize>(defaultPageSize);
+
   const structuredContent = useMemo(
     () =>
       resolveStructuredResumeContent({
@@ -101,6 +106,7 @@ export function CvSplitEditor({
       candidateName: options.candidateName,
       jobTitle: profile.targetRole,
       fileName: options.fileName,
+      ...(pageSize !== defaultPageSize ? { pageSize } : {}),
     });
     const link = document.createElement("a");
     link.href = url;
@@ -247,11 +253,43 @@ export function CvSplitEditor({
             data-testid="cv-details-header"
             className="no-print shrink-0 space-y-2.5 rounded-2xl border border-line bg-white p-4 shadow-sm"
           >
-            <div className="min-w-0">
-              <h2 className="truncate text-base font-semibold text-ink">{profile.name}</h2>
-              <p className="text-xs text-slate">
-                Click any line on the page below to edit directly, or edit structured sections on the left.
-              </p>
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0">
+                <h2 className="truncate text-base font-semibold text-ink">{profile.name}</h2>
+                <p className="text-xs text-slate">
+                  Click any line on the page below to edit directly, or edit structured sections on the left.
+                </p>
+              </div>
+              <div
+                role="radiogroup"
+                aria-label="Paper size"
+                className="inline-flex shrink-0 items-center rounded-lg border border-line bg-surface-raised/60 p-0.5 text-[11px]"
+              >
+                {(
+                  [
+                    { value: "letter", label: "Letter (8.5×11)" },
+                    { value: "a4", label: "A4" },
+                  ] as const
+                ).map((option) => {
+                  const selected = pageSize === option.value;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      onClick={() => setPageSize(option.value)}
+                      className={`rounded-md px-2 py-1 font-semibold transition-colors ${
+                        selected
+                          ? "bg-white text-sky-deep shadow-2xs"
+                          : "text-slate hover:text-ink"
+                      }`}
+                    >
+                      {option.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             <PdfExportBar
@@ -271,6 +309,8 @@ export function CvSplitEditor({
               content={profile.content}
               diffEntries={diffEntries}
               projectedLanguages={projectedLanguages}
+              pageSize={pageSize}
+              styleProfile={profile.styleProfile}
               onChange={handlePaperChange}
             />
           </div>

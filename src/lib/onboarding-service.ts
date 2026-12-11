@@ -22,7 +22,8 @@ import {
 } from "@/lib/onboarding";
 import { formatUploadedResumeProfileName } from "@/lib/cv-workspace";
 import { RESUME_ORIGINALS_BUCKET } from "@/lib/resume-profiles";
-import type { PdfStyleProfile } from "@/lib/pdf/style-dna";
+import { extractPdfStyleProfile, type PdfStyleProfile } from "@/lib/pdf/style-dna";
+import { extractDocxStyleProfile } from "@/lib/pdf/docx-patcher";
 import {
   createLanguageProficiencyFromGeneral,
   extractSyncedCareerSnapshot,
@@ -288,7 +289,7 @@ export async function saveResumeStepDraft(
       draft.styleProfile = null;
     }
   }
-  const uploadedOriginal = formData.get("originalPdf");
+  const uploadedOriginal = formData.get("originalPdf") ?? formData.get("originalResume");
   const storageClient = (
     authedDeps.supabase as SupabaseLikeClient & {
       storage?: {
@@ -312,15 +313,21 @@ export async function saveResumeStepDraft(
     uploadedOriginal.size > 0 &&
     storageClient
   ) {
-    const fileName =
+    const rawOriginalName =
       "name" in uploadedOriginal && typeof uploadedOriginal.name === "string"
-        ? uploadedOriginal.name.toLowerCase()
+        ? uploadedOriginal.name.trim()
         : "";
+    const fileName = rawOriginalName.toLowerCase();
     const fileType =
       "type" in uploadedOriginal && typeof uploadedOriginal.type === "string"
         ? uploadedOriginal.type.toLowerCase()
         : "";
-    if (fileName.endsWith(".pdf") || fileType === "application/pdf") {
+    const isPdf = fileName.endsWith(".pdf") || fileType === "application/pdf";
+    const docxMime =
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    const isDocx = fileName.endsWith(".docx") || fileType === docxMime;
+
+    if (isPdf) {
       const storagePath = `${authedDeps.user.id}/onboarding-draft/original.pdf`;
       const pdfBytes = Buffer.from(await uploadedOriginal.arrayBuffer());
       const { error: uploadError } = await storageClient
@@ -331,6 +338,34 @@ export async function saveResumeStepDraft(
         });
       if (!uploadError) {
         draft.originalFilePath = storagePath;
+        draft.originalDocxPath = null;
+        draft.originalFileMime = "application/pdf";
+        if (rawOriginalName && !draft.resumeFileName) {
+          draft.resumeFileName = rawOriginalName;
+        }
+        if (!draft.styleProfile) {
+          draft.styleProfile = extractPdfStyleProfile(pdfBytes);
+        }
+      }
+    } else if (isDocx) {
+      const storagePath = `${authedDeps.user.id}/onboarding-draft/original.docx`;
+      const docxBytes = Buffer.from(await uploadedOriginal.arrayBuffer());
+      const { error: uploadError } = await storageClient
+        .from(RESUME_ORIGINALS_BUCKET)
+        .upload(storagePath, docxBytes, {
+          contentType: docxMime,
+          upsert: true,
+        });
+      if (!uploadError) {
+        draft.originalFilePath = storagePath;
+        draft.originalDocxPath = storagePath;
+        draft.originalFileMime = docxMime;
+        if (rawOriginalName && !draft.resumeFileName) {
+          draft.resumeFileName = rawOriginalName;
+        }
+        if (!draft.styleProfile) {
+          draft.styleProfile = extractDocxStyleProfile(docxBytes);
+        }
       }
     }
   }
@@ -673,6 +708,9 @@ export async function completeOnboarding(
     structured_content: structuredContent as unknown as Json,
     parsed_skills: parsedSkills,
     original_file_path: draft.originalFilePath ?? null,
+    original_file_mime: draft.originalFileMime ?? null,
+    original_file_name: draft.resumeFileName?.trim() || null,
+    original_docx_path: draft.originalDocxPath ?? null,
     style_profile: (draft.styleProfile ?? null) as unknown as Json | null,
     has_user_edits: false,
     is_active: true,

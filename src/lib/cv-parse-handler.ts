@@ -9,6 +9,7 @@ import {
   parseCvTextWithHeuristics,
 } from "@/lib/cv-parser";
 import { extractPdfStyleProfile } from "@/lib/pdf/style-dna";
+import { extractDocxStyleProfile } from "@/lib/pdf/docx-patcher";
 
 export interface CvParseAuthClient {
   auth: {
@@ -93,7 +94,12 @@ export async function parseResumeUploadRequest(
     // Extract text and visual style DNA in memory; original binary is persisted separately via /api/resumes/[id]/original.
     const rawText = await extractTextFromFile(buffer, entry.name);
     const parsed = parseCvTextWithHeuristics(rawText);
-    const styleProfile = ext === "pdf" ? extractPdfStyleProfile(buffer) : undefined;
+    const styleProfile =
+      ext === "pdf"
+        ? extractPdfStyleProfile(buffer)
+        : ext === "docx"
+          ? extractDocxStyleProfile(buffer)
+          : undefined;
 
     return NextResponse.json(
       styleProfile ? { ...parsed, styleProfile } : parsed,
