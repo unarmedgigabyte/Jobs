@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { TableInsert, TableRow } from "@/lib/db-types";
 import { createClient } from "@/lib/supabase/server";
+import {
+  runWithMissingUserRowFallback,
+  type SupabaseWriteErrorLike,
+  type UsersUpsertClient,
+} from "@/lib/supabase/user-row-fallback";
 
 export interface UserJobStateRecord {
   jobPostingId: string;
@@ -25,10 +30,11 @@ export function mapUserJobStateRow(
 export interface UserJobStatesSupabaseClient {
   auth: {
     getUser(): PromiseLike<{
-      data: { user: { id: string } | null };
+      data: { user: { id: string; email?: string | null } | null };
       error?: unknown;
     }>;
   };
+  from(table: "users"): ReturnType<UsersUpsertClient["from"]>;
   from(table: "job_postings"): {
     select(columns: string): {
       eq(
@@ -37,7 +43,7 @@ export interface UserJobStatesSupabaseClient {
       ): {
         maybeSingle(): PromiseLike<{
           data: { id: string } | null;
-          error: { message: string } | null;
+          error: { message: string; code?: string | null } | null;
         }>;
       };
     };
@@ -54,7 +60,7 @@ export interface UserJobStatesSupabaseClient {
         ): {
           maybeSingle(): PromiseLike<{
             data: TableRow<"user_job_states"> | null;
-            error: { message: string } | null;
+            error: { message: string; code?: string | null } | null;
           }>;
         };
       };
@@ -66,7 +72,7 @@ export interface UserJobStatesSupabaseClient {
       select(columns: string): {
         single(): PromiseLike<{
           data: TableRow<"user_job_states"> | null;
-          error: { message: string } | null;
+          error: (SupabaseWriteErrorLike & { message: string }) | null;
         }>;
       };
     };
@@ -169,21 +175,37 @@ export async function handleToggleUserJobState(
       : null
     : existing?.applied_at ?? null;
 
-  const { data: saved, error: saveErr } = await supabase
-    .from("user_job_states")
-    .upsert(
+  const { result: saveResult, userUpsertError } =
+    await runWithMissingUserRowFallback(supabase, user, () =>
+      supabase
+        .from("user_job_states")
+        .upsert(
+          {
+            user_id: user.id,
+            job_posting_id: normalizedJobId,
+            is_liked: nextIsLiked,
+            liked_at: nextLikedAt,
+            is_applied: nextIsApplied,
+            applied_at: nextAppliedAt,
+          },
+          { onConflict: "user_id,job_posting_id" }
+        )
+        .select("*")
+        .single()
+    );
+
+  if (userUpsertError) {
+    return NextResponse.json(
       {
-        user_id: user.id,
-        job_posting_id: normalizedJobId,
-        is_liked: nextIsLiked,
-        liked_at: nextLikedAt,
-        is_applied: nextIsApplied,
-        applied_at: nextAppliedAt,
+        error:
+          userUpsertError.message ??
+          "Could not initialize your account record to save job state.",
       },
-      { onConflict: "user_id,job_posting_id" }
-    )
-    .select("*")
-    .single();
+      { status: 500 }
+    );
+  }
+
+  const { data: saved, error: saveErr } = saveResult;
 
   if (saveErr || !saved) {
     return NextResponse.json(

@@ -609,8 +609,8 @@ test("Slice 6: Dashboard UI contracts enforce Google Favicons, semantic descript
   );
 
   assert.ok(
-    /Include unlisted experience/i.test(boardSrc),
-    "JobBoard must expose the Include unlisted experience toggle"
+    !/Include unlisted experience/i.test(boardSrc),
+    "JobBoard must not render the removed Include unlisted experience checkbox"
   );
   assert.ok(
     !/buildAtsBrowserSearchLinks|Search ATS in Google/i.test(boardSrc),

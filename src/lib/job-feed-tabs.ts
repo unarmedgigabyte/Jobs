@@ -84,3 +84,62 @@ export function computeFeedTabCounts(
 
   return counts;
 }
+
+export type PersistJobStateResult =
+  | { ok: true; state: FeedJobState }
+  | { ok: false; error: string };
+
+/**
+ * Persists a Liked / Mark Applied toggle to `/api/jobs/[jobId]/state` and
+ * returns a structured result so callers can surface explicit save errors
+ * instead of silently reverting UI state.
+ */
+export async function persistUserJobStateToggle(
+  jobId: string,
+  patch: { isLiked?: boolean; isApplied?: boolean },
+  fetchImpl: typeof fetch = fetch
+): Promise<PersistJobStateResult> {
+  const actionLabel =
+    patch.isApplied !== undefined && patch.isLiked === undefined
+      ? "Applied status"
+      : patch.isLiked !== undefined && patch.isApplied === undefined
+        ? "Liked status"
+        : "job status";
+
+  try {
+    const res = await fetchImpl(`/api/jobs/${encodeURIComponent(jobId)}/state`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+
+    let body: { state?: FeedJobState; error?: string } | null = null;
+    try {
+      body = (await res.json()) as { state?: FeedJobState; error?: string };
+    } catch {
+      body = null;
+    }
+
+    if (!res.ok) {
+      const serverMessage =
+        typeof body?.error === "string" && body.error.trim().length > 0
+          ? body.error.trim()
+          : `Could not save ${actionLabel} (HTTP ${res.status}). Please try again.`;
+      return { ok: false, error: serverMessage };
+    }
+
+    if (!body?.state) {
+      return {
+        ok: false,
+        error: `Could not confirm saved ${actionLabel}. Please try again.`,
+      };
+    }
+
+    return { ok: true, state: body.state };
+  } catch {
+    return {
+      ok: false,
+      error: `Could not save ${actionLabel}. Check your connection and try again.`,
+    };
+  }
+}

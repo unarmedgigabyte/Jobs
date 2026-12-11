@@ -25,6 +25,7 @@ export default async function DashboardPage({
   });
   const {
     jobs,
+    savedJobs,
     page,
     pageSize,
     totalCount,
@@ -43,6 +44,7 @@ export default async function DashboardPage({
   return (
     <DashboardWorkspace
       jobs={jobs}
+      savedJobs={savedJobs}
       initialPage={page}
       initialPageSize={pageSize}
       totalCount={totalCount}

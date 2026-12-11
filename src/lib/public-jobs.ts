@@ -35,6 +35,7 @@ import {
   type EmploymentTypeFilter,
 } from "@/lib/job-feed-format";
 import { classifyJobHub, normalizeHubId, normalizeSectorId } from "@/lib/sectors";
+import { mapUserJobStateRow, type UserJobStateRecord } from "@/lib/user-job-states";
 import type { JobPosting } from "@/lib/types";
 
 export {
@@ -105,6 +106,7 @@ export function applyMexicoRegionalCountryFilter<T>(query: {
 export type PublicExperienceLevel = ExperienceTierId;
 
 export interface PublicJobsQuery {
+  tab?: string | null;
   role?: string | null;
   title?: string | null;
   q?: string | null;
@@ -390,12 +392,292 @@ function resolvePaginationParams(filters: PublicJobsQuery): {
   };
 }
 
+async function resolveOptionalAuthUserId(
+  supabase: PublicJobsSupabaseClient
+): Promise<string | null> {
+  try {
+    const clientAny = supabase as unknown as {
+      auth?: {
+        getUser?: () => PromiseLike<{
+          data?: { user?: { id?: string | null } | null };
+        }>;
+      };
+    };
+    if (typeof clientAny.auth?.getUser !== "function") return null;
+    const res = await clientAny.auth.getUser();
+    const userId = res?.data?.user?.id;
+    return typeof userId === "string" && userId.length > 0 ? userId : null;
+  } catch {
+    return null;
+  }
+}
+
+async function attachUserJobStatesToFeed(
+  supabase: PublicJobsSupabaseClient,
+  jobs: JobPosting[],
+  userId?: string | null
+): Promise<JobPosting[]> {
+  if (jobs.length === 0) return jobs;
+  const resolvedUserId =
+    userId !== undefined ? userId : await resolveOptionalAuthUserId(supabase);
+  if (!resolvedUserId) return jobs;
+
+  try {
+    const clientAny = supabase as unknown as {
+      from?: (table: string) => {
+        select?: (cols?: string) => {
+          eq: (
+            col: string,
+            val: unknown
+          ) => {
+            in?: (
+              col: string,
+              vals: string[]
+            ) => PromiseLike<{
+              data: TableRow<"user_job_states">[] | null;
+              error: { message: string } | null;
+            }>;
+          } & PromiseLike<{
+            data: TableRow<"user_job_states">[] | null;
+            error: { message: string } | null;
+          }>;
+        };
+      };
+    };
+
+    const baseQuery = clientAny
+      .from?.("user_job_states")
+      ?.select?.("*")
+      ?.eq("user_id", resolvedUserId);
+    if (!baseQuery) return jobs;
+
+    const ids = jobs.map((j) => j.id);
+    const { data, error } =
+      typeof baseQuery.in === "function"
+        ? await baseQuery.in("job_posting_id", ids)
+        : await baseQuery;
+
+    if (error || !Array.isArray(data)) return jobs;
+
+    const stateMap = new Map<string, UserJobStateRecord>();
+    for (const row of data) {
+      const mapped = mapUserJobStateRow(row);
+      stateMap.set(mapped.jobPostingId, mapped);
+    }
+
+    return jobs.map((job) => {
+      const st = stateMap.get(job.id);
+      return {
+        ...job,
+        isLiked: st?.isLiked ?? false,
+        likedAt: st?.likedAt ?? null,
+        isApplied: st?.isApplied ?? false,
+        appliedAt: st?.appliedAt ?? null,
+      };
+    });
+  } catch {
+    return jobs;
+  }
+}
+
+async function fetchJobPostingsByIds(
+  supabase: PublicJobsSupabaseClient,
+  ids: string[]
+): Promise<TableRow<"job_postings">[]> {
+  if (ids.length === 0) return [];
+  const clientAny = supabase as unknown as {
+    from: (table: "job_postings") => {
+      select: (cols?: string) => {
+        in?: (
+          col: string,
+          vals: string[]
+        ) => PromiseLike<{
+          data: TableRow<"job_postings">[] | null;
+          error: { message: string } | null;
+        }>;
+      };
+    };
+  };
+
+  const rows: TableRow<"job_postings">[] = [];
+  const chunkSize = 100;
+  for (let i = 0; i < ids.length; i += chunkSize) {
+    const chunk = ids.slice(i, i + chunkSize);
+    const query = clientAny.from("job_postings").select("*");
+    if (typeof query.in !== "function") break;
+    const { data, error } = await query.in("id", chunk);
+    if (error) {
+      throw new Error(`Failed to hydrate saved job postings: ${error.message}`);
+    }
+    if (Array.isArray(data)) {
+      rows.push(...data);
+    }
+  }
+  return rows;
+}
+
+async function queryUserStateTabJobs(
+  tab: "liked" | "applied",
+  filters: PublicJobsQuery,
+  supabase: PublicJobsSupabaseClient
+): Promise<PublicJobsResult> {
+  const { page, pageSize, limit, offset } = resolvePaginationParams(filters);
+  const userId = await resolveOptionalAuthUserId(supabase);
+  if (!userId) {
+    return {
+      jobs: [],
+      total: 0,
+      totalCount: 0,
+      page,
+      pageSize,
+      totalPages: 0,
+      limit,
+      offset,
+      hasMore: false,
+    };
+  }
+
+  const clientAny = supabase as unknown as {
+    from?: (table: string) => {
+      select?: (cols?: string) => {
+        eq: (
+          col: string,
+          val: unknown
+        ) => {
+          eq: (
+            col: string,
+            val: unknown
+          ) => PromiseLike<{
+            data: TableRow<"user_job_states">[] | null;
+            error: { message: string } | null;
+          }>;
+        };
+      };
+    };
+  };
+
+  const stateQuery = clientAny.from?.("user_job_states")?.select?.("*");
+  if (!stateQuery) {
+    return {
+      jobs: [],
+      total: 0,
+      totalCount: 0,
+      page,
+      pageSize,
+      totalPages: 0,
+      limit,
+      offset,
+      hasMore: false,
+    };
+  }
+
+  const stateColumn = tab === "liked" ? "is_liked" : "is_applied";
+  const { data: stateRows, error: stateErr } = await stateQuery
+    .eq("user_id", userId)
+    .eq(stateColumn, true);
+
+  if (stateErr) {
+    throw new Error(`Failed to load ${tab} job states: ${stateErr.message}`);
+  }
+
+  const states = (stateRows ?? []).map(mapUserJobStateRow);
+  if (states.length === 0) {
+    return {
+      jobs: [],
+      total: 0,
+      totalCount: 0,
+      page,
+      pageSize,
+      totalPages: 0,
+      limit,
+      offset,
+      hasMore: false,
+    };
+  }
+
+  const stateMap = new Map<string, UserJobStateRecord>();
+  for (const st of states) {
+    stateMap.set(st.jobPostingId, st);
+  }
+
+  const jobRows = await fetchJobPostingsByIds(
+    supabase,
+    states.map((s) => s.jobPostingId)
+  );
+
+  const searchRaw = (
+    filters.q?.trim() ||
+    filters.role?.trim() ||
+    filters.title?.trim() ||
+    ""
+  ).toLowerCase();
+
+  let hydrated: JobPosting[] = jobRows.map((row) => {
+    const mapped =
+      filters.summary && row.status === "active"
+        ? mapJobPostingSummaryRow(row)
+        : mapJobPostingRow(row);
+    const st = stateMap.get(row.id);
+    return {
+      ...mapped,
+      isLiked: st?.isLiked ?? false,
+      likedAt: st?.likedAt ?? null,
+      isApplied: st?.isApplied ?? false,
+      appliedAt: st?.appliedAt ?? null,
+    };
+  });
+
+  if (searchRaw) {
+    hydrated = hydrated.filter(
+      (job) =>
+        job.title.toLowerCase().includes(searchRaw) ||
+        job.company.toLowerCase().includes(searchRaw) ||
+        job.location.toLowerCase().includes(searchRaw) ||
+        (job.description ? job.description.toLowerCase().includes(searchRaw) : false)
+    );
+  }
+
+  hydrated.sort((a, b) => {
+    const aStamp =
+      tab === "liked"
+        ? Date.parse(a.likedAt ?? a.postedAt ?? a.firstSeenAt ?? "") || 0
+        : Date.parse(a.appliedAt ?? a.postedAt ?? a.firstSeenAt ?? "") || 0;
+    const bStamp =
+      tab === "liked"
+        ? Date.parse(b.likedAt ?? b.postedAt ?? b.firstSeenAt ?? "") || 0
+        : Date.parse(b.appliedAt ?? b.postedAt ?? b.firstSeenAt ?? "") || 0;
+    return bStamp - aStamp;
+  });
+
+  const totalCount = hydrated.length;
+  const totalPages = computeTotalPages(totalCount, pageSize);
+  const pagedJobs = hydrated.slice(offset, offset + limit);
+
+  return {
+    jobs: pagedJobs,
+    total: totalCount,
+    totalCount,
+    page,
+    pageSize,
+    totalPages,
+    limit,
+    offset,
+    hasMore: offset + pagedJobs.length < totalCount,
+  };
+}
+
 export async function queryPublicJobs(
   filters: PublicJobsQuery = {},
   supabaseClient?: PublicJobsSupabaseClient
 ): Promise<PublicJobsResult> {
   const supabase: PublicJobsSupabaseClient =
     supabaseClient ?? ((await createClient()) as unknown as PublicJobsSupabaseClient);
+
+  const normalizedTab = (filters.tab ?? "").trim().toLowerCase();
+  if (normalizedTab === "liked" || normalizedTab === "applied") {
+    return queryUserStateTabJobs(normalizedTab, filters, supabase);
+  }
+
   const { page, pageSize, limit, offset } = resolvePaginationParams(filters);
 
   const roleRaw = (filters.role?.trim() || filters.title?.trim() || "").trim();
@@ -517,7 +799,7 @@ export async function queryPublicJobs(
     const rows = data ?? [];
     const totalCount = typeof count === "number" ? count : rows.length;
     const totalPages = computeTotalPages(totalCount, pageSize);
-    const jobs = rows.map(mapRow);
+    const jobs = await attachUserJobStatesToFeed(supabase, rows.map(mapRow));
     return {
       jobs,
       total: totalCount,
@@ -590,11 +872,16 @@ export async function queryPublicJobs(
   const totalPages = computeTotalPages(totalCount, pageSize);
   const pagedEntries = orderedEntries.slice(offset, offset + limit);
 
-  return {
-    jobs: pagedEntries.map(({ row, unlisted }) => ({
+  const pagedJobs = await attachUserJobStatesToFeed(
+    supabase,
+    pagedEntries.map(({ row, unlisted }) => ({
       ...mapRow(row),
       ...(level ? { experienceUnlisted: unlisted } : {}),
-    })),
+    }))
+  );
+
+  return {
+    jobs: pagedJobs,
     total: totalCount,
     totalCount,
     page,
@@ -602,7 +889,7 @@ export async function queryPublicJobs(
     totalPages,
     limit,
     offset,
-    hasMore: offset + pagedEntries.length < totalCount,
+    hasMore: offset + pagedJobs.length < totalCount,
   };
 }
 
@@ -665,6 +952,7 @@ export async function handleGetPublicJobs(
     const rawRegionalOnly = searchParams.get("regionalOnly");
     const result = await queryPublicJobs(
       {
+        tab: searchParams.get("tab"),
         role: searchParams.get("role"),
         title: searchParams.get("title"),
         q: searchParams.get("q"),

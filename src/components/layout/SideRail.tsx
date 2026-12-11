@@ -20,7 +20,7 @@ export function SideRail({ isGuest = false }: SideRailProps) {
   const pathname = usePathname();
 
   return (
-    <aside className="hidden w-56 shrink-0 flex-col justify-between border-r border-ink/10 bg-white/60 px-6 py-8 backdrop-blur-sm md:flex">
+    <aside className="sticky top-0 hidden h-screen w-56 shrink-0 self-start flex-col justify-between overflow-y-auto border-r border-ink/10 bg-white/60 px-6 py-8 backdrop-blur-sm md:flex">
       <div>
         <Link
           href={isGuest ? "/" : "/dashboard"}
