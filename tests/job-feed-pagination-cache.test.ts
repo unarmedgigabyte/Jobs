@@ -71,7 +71,11 @@ test("Slice 1: mapJobPostingSummaryRow omits descriptionHtml and bounds descript
   assert.ok((summary.description?.length ?? 0) <= 400);
 
   const dashboard = await loadDashboardData(store.asAnon() as never);
-  assert.equal(dashboard.jobs.length, 200);
+  assert.equal(dashboard.jobs.length, 25);
+  assert.equal(dashboard.page, 1);
+  assert.equal(dashboard.pageSize, 25);
+  assert.equal(dashboard.totalCount, 220);
+  assert.equal(dashboard.totalPages, 9);
   assert.equal(dashboard.totalPublicJobs, 220);
   assert.equal(dashboard.hasMorePublicJobs, true);
   assert.ok(dashboard.jobs.every((j) => j.descriptionHtml === undefined && j.isSummary === true));
@@ -267,7 +271,7 @@ test("Slice 4: mergePaginatedJobPostings & mergeJobPostingDetail preserve filter
   assert.equal(detailed.isLiked, true);
 });
 
-test("Slice 4: Dashboard UI wires totalPublicJobs, Load more pagination, and on-demand job detail cache", () => {
+test("Slice 4: Dashboard UI wires totalCount/totalPages, top-and-bottom numbered pagination, and on-demand job detail cache", () => {
   const pageSource = readFileSync(
     join(process.cwd(), "src/app/(dashboard)/dashboard/page.tsx"),
     "utf8"
@@ -285,11 +289,18 @@ test("Slice 4: Dashboard UI wires totalPublicJobs, Load more pagination, and on-
     "utf8"
   );
 
+  assert.ok(pageSource.includes("totalCount"));
+  assert.ok(pageSource.includes("totalPages"));
   assert.ok(pageSource.includes("totalPublicJobs"));
   assert.ok(pageSource.includes("hasMorePublicJobs"));
+  assert.ok(workspaceSource.includes("totalCount"));
+  assert.ok(workspaceSource.includes("totalPages"));
   assert.ok(workspaceSource.includes("totalPublicJobs"));
   assert.ok(workspaceSource.includes("hasMorePublicJobs"));
-  assert.ok(boardSource.includes('data-testid="load-more-jobs-button"'));
+  assert.ok(boardSource.includes("JobPaginationBar"));
+  assert.ok(boardSource.includes('position="top"'));
+  assert.ok(boardSource.includes('position="bottom"'));
+  assert.ok(!boardSource.includes('data-testid="load-more-jobs-button"'));
   assert.ok(boardSource.includes("/api/jobs/${encodeURIComponent(selectedId)}"));
   assert.ok(boardSource.includes("isLoadingDescription"));
   assert.ok(detailSource.includes("isLoadingDescription"));

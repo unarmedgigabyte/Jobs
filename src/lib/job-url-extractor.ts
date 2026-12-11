@@ -23,6 +23,7 @@ export type ExtractedSourceKind =
   | "smartrecruiters"
   | "workday"
   | "jsonld"
+  | "readability"
   | "opengraph";
 
 export interface ExtractedJobData {
@@ -479,7 +480,7 @@ async function safeFetchText(
         return {
           ok: false,
           status: "blocked",
-          reason: `${redirectedBlockedPortal} blocks automated fetching. Your link is pre-filled below—paste the title, company, and description to save this Manual Job Entry.`,
+          reason: `${redirectedBlockedPortal} blocks automated capture. Use the FlowFRU Browser Extension to capture this External Job in one click.`,
         };
       }
 
@@ -547,13 +548,15 @@ async function safeFetchText(
       return {
         ok: false,
         status: "timeout",
-        reason: "Timed out while fetching the job posting. You can still paste the details below.",
+        reason:
+          "Timed out while loading this Job Posting URL. Try again or capture it directly with the FlowFRU Browser Extension.",
       };
     }
     return {
       ok: false,
       status: "fetch_failed",
-      reason: "Could not reach this job posting URL. You can still paste the details below.",
+      reason:
+        "Could not reach this Job Posting URL. Check that the link is public or capture it with the FlowFRU Browser Extension.",
     };
   } finally {
     clearTimeout(timer);
@@ -1228,16 +1231,479 @@ function extractJobFromOpenGraph(html: string, pageUrl: string): ExtractedJobDat
 
   if (!title || !description) return null;
 
-  const company = readMetaContent(html, "property", "og:site_name");
+  const parsedTitle = parseTitleAndCompany(title);
+  const company =
+    cleanCompanySegment(readMetaContent(html, "property", "og:site_name")) ||
+    parsedTitle.company ||
+    inferCompanyFromHostname(pageUrl);
 
   return {
-    title,
+    title: parsedTitle.title || title,
     company,
     location: "",
     url: pageUrl,
     postedAt: null,
     description: normalizeExtractedDescription(description),
     sourceKind: "opengraph",
+  };
+}
+
+const NON_JOB_TITLE_RE =
+  /^(?:404|403|500|not\s+found|page\s+not\s+found|error|access\s+denied|sign\s+in|log\s+in|login|careers?|jobs?|open\s+positions?|openings|vacantes|carreras|home|welcome|loading|position\s+closed|job\s+closed|job\s+expired|no\s+longer\s+available)$/i;
+
+const GENERIC_CAREER_SEGMENT_RE =
+  /^(?:careers?|jobs?|job\s+openings?|open\s+positions?|openings|vacantes|carreras|bolsa\s+de\s+trabajo|hiring|apply|work\s+with\s+us|join\s+us|employment)$/i;
+
+const JOB_CONTAINER_ATTR_RE =
+  /(?:^|[\s"'=])(?:job[-_]?(?:desc|description|detail|details|content|body|posting|overview|page|info)|posting[-_]?(?:body|content|description|detail)|role[-_]?(?:description|details|posting)|career[-_]?(?:detail|description|content)|vacancy[-_]?(?:detail|description|content))\b/i;
+
+const JOB_VOCABULARY_RE =
+  /\b(?:responsibilities|requirements|qualifications|what\s+you(?:'|’)?ll\s+(?:do|bring|need)|about\s+the\s+(?:role|position|job)|experience|skills|benefits|responsabilidades|requisitos|experiencia|habilidades|funciones|prestaciones|beneficios)\b/i;
+
+const STRIPPABLE_SUBDOMAINS = new Set([
+  "www",
+  "careers",
+  "career",
+  "jobs",
+  "job",
+  "apply",
+  "boards",
+  "hire",
+  "talent",
+  "recruiting",
+  "work",
+  "join",
+  "mx",
+  "latam",
+  "us",
+  "eu",
+  "global",
+  "app",
+  "portal",
+  "careersite",
+]);
+
+const LOCATION_LABEL_RE =
+  /^(?:work\s+)?(?:location|ubicaci[oó]n|lugar(?:\s+de\s+trabajo)?|office|city|sede)\s*[:\-–—]\s*(.{2,120})$/i;
+
+const LOCATION_HINT_VALUE_RE =
+  /\b(?:remote|remoto|hybrid|h[ií]brido|on-?site|presencial|mexico|m[eé]xico|cdmx|guadalajara|monterrey|quer[eé]taro|puebla|bogot[aá]|medell[ií]n|buenos\s+aires|santiago|lima|madrid|barcelona|united\s+states|usa|canada|london|berlin|austin|new\s+york|san\s+francisco|seattle|latam|latin\s+america|jalisco|nuevo\s+le[oó]n|ciudad\s+de\s+m[eé]xico)\b/i;
+
+function stripScriptAndStyleBlocks(html: string): string {
+  return html
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
+    .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, " ")
+    .replace(/<template\b[^>]*>[\s\S]*?<\/template>/gi, " ")
+    .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, " ")
+    .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe>/gi, " ");
+}
+
+function extractBalancedBlocks(
+  html: string,
+  tagName: string,
+  openAttrFilter?: (attrs: string) => boolean
+): string[] {
+  const results: string[] = [];
+  const tokenRe = new RegExp(`<(\\/)?${tagName}\\b([^>]*)>`, "gi");
+  let depth = 0;
+  let captureStart = -1;
+  let match: RegExpExecArray | null;
+
+  while ((match = tokenRe.exec(html)) !== null) {
+    const isClose = Boolean(match[1]);
+    const attrs = match[2] ?? "";
+    const isSelfClosing = !isClose && /\/\s*$/.test(attrs);
+
+    if (isSelfClosing) continue;
+
+    if (!isClose) {
+      if (depth === 0) {
+        if (!openAttrFilter || openAttrFilter(attrs)) {
+          depth = 1;
+          captureStart = match.index + match[0].length;
+        }
+      } else {
+        depth += 1;
+      }
+    } else if (depth > 0) {
+      depth -= 1;
+      if (depth === 0 && captureStart !== -1) {
+        results.push(html.slice(captureStart, match.index));
+        captureStart = -1;
+      }
+    }
+  }
+
+  return results;
+}
+
+function stripBalancedTagBlocks(
+  html: string,
+  tagName: string,
+  shouldStrip?: (innerHtml: string, attrs: string) => boolean
+): string {
+  const tokenRe = new RegExp(`<(\\/)?${tagName}\\b([^>]*)>`, "gi");
+  let result = "";
+  let cursor = 0;
+  let depth = 0;
+  let blockStart = -1;
+  let innerStart = -1;
+  let outerAttrs = "";
+  let match: RegExpExecArray | null;
+
+  while ((match = tokenRe.exec(html)) !== null) {
+    const isClose = Boolean(match[1]);
+    const attrs = match[2] ?? "";
+    const isSelfClosing = !isClose && /\/\s*$/.test(attrs);
+
+    if (isSelfClosing) continue;
+
+    if (!isClose) {
+      if (depth === 0) {
+        blockStart = match.index;
+        innerStart = match.index + match[0].length;
+        outerAttrs = attrs;
+      }
+      depth += 1;
+    } else if (depth > 0) {
+      depth -= 1;
+      if (depth === 0 && blockStart !== -1) {
+        const blockEnd = match.index + match[0].length;
+        const innerHtml = html.slice(innerStart, match.index);
+        if (!shouldStrip || shouldStrip(innerHtml, outerAttrs)) {
+          result += html.slice(cursor, blockStart) + " ";
+          cursor = blockEnd;
+        }
+        blockStart = -1;
+        innerStart = -1;
+        outerAttrs = "";
+      }
+    }
+  }
+
+  result += html.slice(cursor);
+  return result;
+}
+
+function stripNonContentChrome(html: string): string {
+  let cleaned = stripScriptAndStyleBlocks(html);
+  cleaned = stripBalancedTagBlocks(cleaned, "nav");
+  cleaned = stripBalancedTagBlocks(cleaned, "footer");
+  cleaned = stripBalancedTagBlocks(cleaned, "aside");
+  cleaned = stripBalancedTagBlocks(cleaned, "form");
+  cleaned = stripBalancedTagBlocks(cleaned, "button");
+  // Keep <header> inside job containers only when it houses the role <h1>
+  cleaned = stripBalancedTagBlocks(cleaned, "header", (inner) => !/<h1\b/i.test(inner));
+  return cleaned;
+}
+
+function stripTagsToPlainLine(fragment: string): string {
+  return decodeHtmlAttributeEntities(
+    fragment
+      .replace(/<\/?[a-z][a-z0-9-]*(?:\s+[^<>]*)?\/?>/gi, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+  );
+}
+
+function cleanCompanySegment(raw: string): string {
+  const cleaned = raw
+    .replace(/\b(?:careers?|jobs?|job\s+openings?|openings|vacantes|carreras|hiring)\b/gi, "")
+    .replace(/^[\s\-–—|:]+|[\s\-–—|:]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned || GENERIC_CAREER_SEGMENT_RE.test(cleaned)) return "";
+  return cleaned;
+}
+
+function parseTitleAndCompany(rawTitle: string): { title: string; company: string } {
+  const normalized = rawTitle.replace(/\s+/g, " ").trim();
+  if (!normalized) return { title: "", company: "" };
+
+  const separatorParts = normalized
+    .split(/\s+(?:\||—|–|-|::)\s+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+
+  if (separatorParts.length >= 2) {
+    const titlePart = separatorParts[0];
+    let companyPart = "";
+    for (let i = 1; i < separatorParts.length; i += 1) {
+      const candidate = cleanCompanySegment(separatorParts[i]);
+      if (candidate) {
+        companyPart = candidate;
+        break;
+      }
+    }
+    return { title: titlePart, company: companyPart };
+  }
+
+  const atMatch = normalized.match(/^(.{3,140}?)\s+(?:at|@)\s+(.{2,80})$/i);
+  if (atMatch) {
+    return {
+      title: atMatch[1].trim(),
+      company: cleanCompanySegment(atMatch[2]),
+    };
+  }
+
+  return { title: normalized, company: "" };
+}
+
+function inferCompanyFromHostname(pageUrl: string): string {
+  try {
+    const host = new URL(pageUrl).hostname.toLowerCase().replace(/\.$/, "");
+    const parts = host.split(".").filter(Boolean);
+    if (parts.length < 2) return "";
+
+    // Drop trailing compound ccTLD (e.g. .com.mx, .co.uk) or standard TLD (.com, .mx, .io)
+    const last = parts[parts.length - 1];
+    const secondLast = parts[parts.length - 2];
+    const dropCount =
+      parts.length >= 3 &&
+      last.length === 2 &&
+      (secondLast === "com" || secondLast === "co" || secondLast === "org" || secondLast === "net")
+        ? 2
+        : 1;
+    const meaningful = parts
+      .slice(0, parts.length - dropCount)
+      .filter((label) => !STRIPPABLE_SUBDOMAINS.has(label));
+
+    const brandSlug = meaningful[meaningful.length - 1] ?? parts[0];
+    if (!brandSlug || STRIPPABLE_SUBDOMAINS.has(brandSlug)) return "";
+    return humanizeSlug(brandSlug);
+  } catch {
+    return "";
+  }
+}
+
+function extractHeadingTitle(html: string): string {
+  const h1Re = /<h1\b[^>]*>([\s\S]*?)<\/h1>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = h1Re.exec(html)) !== null) {
+    const candidate = stripTagsToPlainLine(match[1]);
+    if (candidate.length >= 3 && candidate.length <= 180 && !NON_JOB_TITLE_RE.test(candidate)) {
+      return candidate;
+    }
+  }
+  return "";
+}
+
+function extractLocationFromHtml(containerHtml: string, fullHtml: string): string {
+  const metaGeo =
+    readMetaContent(fullHtml, "name", "geo.placename") ||
+    readMetaContent(fullHtml, "property", "job:location");
+  if (metaGeo && metaGeo.length <= 120) return metaGeo;
+
+  const itempropMatch = containerHtml.match(
+    /<[a-z0-9]+\b[^>]*itemprop\s*=\s*["'](?:jobLocation|addressLocality)["'][^>]*>([\s\S]*?)<\/[a-z0-9]+>/i
+  );
+  if (itempropMatch) {
+    const loc = stripTagsToPlainLine(itempropMatch[1]);
+    if (loc.length >= 2 && loc.length <= 120) return loc;
+  }
+
+  // Check elements explicitly annotated with location classes / attributes
+  const locClassRe =
+    /<(?:p|span|div|li|dd)\b[^>]*(?:class|id|data-testid)\s*=\s*["'][^"']*(?:location|ubicacion|city|workplace)[^"']*["'][^>]*>([\s\S]*?)<\/(?:p|span|div|li|dd)>/gi;
+  let locMatch: RegExpExecArray | null;
+  while ((locMatch = locClassRe.exec(containerHtml)) !== null) {
+    const raw = stripTagsToPlainLine(locMatch[1]);
+    const labeled = raw.match(LOCATION_LABEL_RE);
+    const cleaned = (labeled ? labeled[1] : raw).trim();
+    if (cleaned.length >= 2 && cleaned.length <= 120) {
+      return cleaned;
+    }
+  }
+
+  // Check explicit "Location: ..." / "Ubicación: ..." lines near the top of the container
+  const plainLines = normalizeExtractedDescription(containerHtml)
+    .split("\n")
+    .map((line) => line.replace(/^•\s*/, "").trim())
+    .filter(Boolean)
+    .slice(0, 20);
+
+  for (const line of plainLines) {
+    const labeled = line.match(LOCATION_LABEL_RE);
+    if (labeled && labeled[1].trim().length >= 2) {
+      return labeled[1].trim().slice(0, 120);
+    }
+  }
+
+  // Check short metadata badges/spans near the top that clearly look like a geographic location
+  const metaSpanRe = /<(?:span|p|div)\b[^>]*>([^<]{3,80})<\/(?:span|p|div)>/gi;
+  let spanCount = 0;
+  let spanMatch: RegExpExecArray | null;
+  while ((spanMatch = metaSpanRe.exec(containerHtml)) !== null && spanCount < 15) {
+    spanCount += 1;
+    const text = decodeHtmlAttributeEntities(spanMatch[1].replace(/\s+/g, " ").trim());
+    if (
+      text.length >= 4 &&
+      text.length <= 80 &&
+      !/[.!?]$/.test(text) &&
+      LOCATION_HINT_VALUE_RE.test(text) &&
+      text.split(/\s+/).length <= 8
+    ) {
+      const labeled = text.match(LOCATION_LABEL_RE);
+      return (labeled ? labeled[1] : text).trim();
+    }
+  }
+
+  return "";
+}
+
+function extractPostedDateFromHtml(containerHtml: string, fullHtml: string, now: Date): string | null {
+  const timeMatch = containerHtml.match(/<time\b[^>]*datetime\s*=\s*["']([^"']+)["'][^>]*>/i);
+  if (timeMatch?.[1]) {
+    const parsed = parsePostedDateToIso(timeMatch[1], now);
+    if (parsed) return parsed;
+  }
+
+  const metaPublished =
+    readMetaContent(fullHtml, "property", "article:published_time") ||
+    readMetaContent(fullHtml, "name", "date");
+  if (metaPublished) {
+    const parsed = parsePostedDateToIso(metaPublished, now);
+    if (parsed) return parsed;
+  }
+
+  return null;
+}
+
+function pickBestReadableContainer(
+  strippedHtml: string
+): { html: string; tier: "semantic" | "container" | "body" } | null {
+  const pickLongest = (blocks: string[]) => {
+    let best: { html: string; textLen: number } | null = null;
+    for (const block of blocks) {
+      const cleaned = stripNonContentChrome(block);
+      const len = normalizeExtractedDescription(cleaned).length;
+      if (!best || len > best.textLen) {
+        best = { html: cleaned, textLen: len };
+      }
+    }
+    return best;
+  };
+
+  // Tier 1: <main>
+  const mainBest = pickLongest(extractBalancedBlocks(strippedHtml, "main"));
+  if (mainBest && mainBest.textLen >= 100) {
+    return { html: mainBest.html, tier: "semantic" };
+  }
+
+  // Tier 2: role="main"
+  const roleMainBlocks = [
+    ...extractBalancedBlocks(strippedHtml, "div", (attrs) => /\brole\s*=\s*["']main["']/i.test(attrs)),
+    ...extractBalancedBlocks(strippedHtml, "section", (attrs) => /\brole\s*=\s*["']main["']/i.test(attrs)),
+  ];
+  const roleMainBest = pickLongest(roleMainBlocks);
+  if (roleMainBest && roleMainBest.textLen >= 100) {
+    return { html: roleMainBest.html, tier: "semantic" };
+  }
+
+  // Tier 3: <article>
+  const articleBest = pickLongest(extractBalancedBlocks(strippedHtml, "article"));
+  if (articleBest && articleBest.textLen >= 100) {
+    return { html: articleBest.html, tier: "semantic" };
+  }
+
+  // Tier 4: Job-specific semantic <div> / <section> container
+  const jobContainers = [
+    ...extractBalancedBlocks(strippedHtml, "div", (attrs) => JOB_CONTAINER_ATTR_RE.test(attrs)),
+    ...extractBalancedBlocks(strippedHtml, "section", (attrs) => JOB_CONTAINER_ATTR_RE.test(attrs)),
+  ];
+  const containerBest = pickLongest(jobContainers);
+  if (containerBest && containerBest.textLen >= 100) {
+    return { html: containerBest.html, tier: "container" };
+  }
+
+  // Tier 5: Cleaned <body> fallback
+  const bodyBlocks = extractBalancedBlocks(strippedHtml, "body");
+  const bodyCandidate = bodyBlocks.length > 0 ? stripNonContentChrome(bodyBlocks[0]) : stripNonContentChrome(strippedHtml);
+  const bodyLen = normalizeExtractedDescription(bodyCandidate).length;
+  if (bodyLen >= 160) {
+    return { html: bodyCandidate, tier: "body" };
+  }
+
+  return null;
+}
+
+function stripLeadingDuplicateTitle(description: string, title: string): string {
+  const lines = description.split("\n");
+  const firstNonEmptyIdx = lines.findIndex((line) => line.trim().length > 0);
+  if (firstNonEmptyIdx === -1) return description;
+  if (lines[firstNonEmptyIdx].trim().toLowerCase() === title.trim().toLowerCase()) {
+    return lines
+      .slice(firstNonEmptyIdx + 1)
+      .join("\n")
+      .trim();
+  }
+  return description;
+}
+
+function extractJobFromReadability(
+  html: string,
+  pageUrl: string,
+  now: Date
+): ExtractedJobData | null {
+  const stripped = stripScriptAndStyleBlocks(html);
+  const selected = pickBestReadableContainer(stripped);
+  if (!selected) return null;
+
+  const h1Title = extractHeadingTitle(selected.html) || extractHeadingTitle(stripped);
+  const ogTitleRaw =
+    readMetaContent(html, "property", "og:title") ||
+    readMetaContent(html, "name", "twitter:title");
+  const titleTagMatch = html.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
+  const docTitleRaw = titleTagMatch?.[1] ? decodeHtmlAttributeEntities(titleTagMatch[1]) : "";
+
+  const parsedOg = parseTitleAndCompany(ogTitleRaw);
+  const parsedDoc = parseTitleAndCompany(docTitleRaw);
+
+  const title = (h1Title || parsedOg.title || parsedDoc.title).trim();
+  if (!title || title.length < 3 || NON_JOB_TITLE_RE.test(title)) {
+    return null;
+  }
+
+  const rawDescription = normalizeExtractedDescription(selected.html);
+  const description = stripLeadingDuplicateTitle(rawDescription, title);
+  const wordCount = description.split(/\s+/).filter(Boolean).length;
+  if (description.length < 100 || wordCount < 18) {
+    return null;
+  }
+
+  // When falling back to raw <body> without semantic <main>/<article>/job-container,
+  // require heading/list structure or clear job-posting vocabulary to avoid marketing homepages.
+  if (selected.tier === "body") {
+    const hasStructure = /<h[2-4]\b|<li\b/i.test(selected.html);
+    const hasJobTerms = JOB_VOCABULARY_RE.test(description);
+    if (!hasStructure && !hasJobTerms) {
+      return null;
+    }
+  }
+
+  const metaSiteName = cleanCompanySegment(
+    readMetaContent(html, "property", "og:site_name") ||
+      readMetaContent(html, "name", "application-name")
+  );
+  const company =
+    metaSiteName ||
+    parsedDoc.company ||
+    parsedOg.company ||
+    inferCompanyFromHostname(pageUrl);
+
+  const location = extractLocationFromHtml(selected.html, html);
+  const postedAt = extractPostedDateFromHtml(selected.html, html, now);
+
+  return {
+    title,
+    company,
+    location,
+    url: pageUrl,
+    postedAt,
+    description,
+    sourceKind: "readability",
   };
 }
 
@@ -1269,7 +1735,7 @@ export async function extractJobFromUrl(
     return {
       status: "blocked",
       url: normalizedUrl,
-      reason: `${blockedPortal} blocks automated fetching. Your link is pre-filled below—paste the title, company, and description to save this Manual Job Entry.`,
+      reason: `${blockedPortal} blocks automated capture. Use the FlowFRU Browser Extension to capture this External Job in one click.`,
     };
   }
 
@@ -1286,7 +1752,7 @@ export async function extractJobFromUrl(
     });
   }
 
-  // 2. SSRF-hardened HTML fetch -> JSON-LD schema.org/JobPosting -> OpenGraph fallback
+  // 2. SSRF-hardened HTML fetch -> JSON-LD schema.org/JobPosting -> Semantic HTML Readability -> OpenGraph fallback
   const fetched = await safeFetchText(normalizedUrl, {
     fetchImpl,
     dnsLookup,
@@ -1307,7 +1773,7 @@ export async function extractJobFromUrl(
       return {
         status: "blocked",
         url: normalizedUrl,
-        reason: `${redirectedBlocked} blocks automated fetching. Your link is pre-filled below—paste the title, company, and description to save this Manual Job Entry.`,
+        reason: `${redirectedBlocked} blocks automated capture. Use the FlowFRU Browser Extension to capture this External Job in one click.`,
       };
     }
   } catch {
@@ -1319,7 +1785,7 @@ export async function extractJobFromUrl(
       status: "blocked",
       url: normalizedUrl,
       reason:
-        "This employer page blocks automated fetching (bot protection or sign-in required). Your link is pre-filled below—paste the job details to save this Manual Job Entry.",
+        "This employer page blocks automated capture (bot protection or sign-in required). Use the FlowFRU Browser Extension to capture this External Job in one click.",
     };
   }
 
@@ -1327,13 +1793,18 @@ export async function extractJobFromUrl(
     return {
       status: "fetch_failed",
       url: normalizedUrl,
-      reason: `Could not read this page (HTTP ${fetched.status}). Your link is pre-filled below for manual paste.`,
+      reason: `Could not read this Job Posting page (HTTP ${fetched.status}). Check that the URL is publicly accessible or capture it with the FlowFRU Browser Extension.`,
     };
   }
 
   const fromJsonLd = extractJobPostingFromJsonLd(fetched.text, fetched.finalUrl, now);
   if (fromJsonLd) {
     return { status: "extracted", job: fromJsonLd };
+  }
+
+  const fromReadability = extractJobFromReadability(fetched.text, fetched.finalUrl, now);
+  if (fromReadability) {
+    return { status: "extracted", job: fromReadability };
   }
 
   const fromOg = extractJobFromOpenGraph(fetched.text, fetched.finalUrl);
@@ -1344,7 +1815,7 @@ export async function extractJobFromUrl(
   return {
     status: "no_job_data",
     reason:
-      "We couldn't find structured Job Posting metadata on this page. Your link is pre-filled below—paste the job details to save it.",
+      "We couldn't extract Job Posting details from this page. Make sure you pasted a direct role link, or use the FlowFRU Browser Extension to capture it in one click.",
     url: fetched.finalUrl,
   };
 }
