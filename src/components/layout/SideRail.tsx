@@ -85,31 +85,47 @@ export function SideRail({ isGuest = false }: SideRailProps) {
         </nav>
       </div>
 
-      {isGuest && (
-        <div className="rounded-2xl border border-sky-deep/15 bg-gradient-to-br from-sky-soft/60 to-white p-4 shadow-sm">
-          <span className="inline-flex items-center rounded-full bg-sky-soft px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-sky-deep">
-            Guest Preview
-          </span>
-          <p className="mt-2 text-xs leading-relaxed text-slate">
-            Create a free account to unlock live Match Scores, saved Resume
-            Profiles, and AI tailoring.
-          </p>
-          <div className="mt-3 flex flex-col gap-1.5">
-            <Link
-              href="/signup?next=%2Fdashboard"
-              className="w-full rounded-full bg-sky-deep px-3 py-1.5 text-center text-xs font-semibold text-white transition-colors hover:bg-sky"
-            >
-              Sign up free
-            </Link>
-            <Link
-              href="/login?next=%2Fdashboard"
-              className="w-full rounded-full border border-line bg-white px-3 py-1.5 text-center text-xs font-medium text-ink transition-colors hover:bg-surface-raised"
-            >
-              Sign in
-            </Link>
+      <div className="space-y-4">
+        {isGuest && (
+          <div className="rounded-2xl border border-sky-deep/15 bg-gradient-to-br from-sky-soft/60 to-white p-4 shadow-sm">
+            <span className="inline-flex items-center rounded-full bg-sky-soft px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-sky-deep">
+              Guest Preview
+            </span>
+            <p className="mt-2 text-xs leading-relaxed text-slate">
+              Create a free account to unlock live Match Scores, saved Resume
+              Profiles, and AI tailoring.
+            </p>
+            <div className="mt-3 flex flex-col gap-1.5">
+              <Link
+                href="/signup?next=%2Fdashboard"
+                className="w-full rounded-full bg-sky-deep px-3 py-1.5 text-center text-xs font-semibold text-white transition-colors hover:bg-sky"
+              >
+                Sign up free
+              </Link>
+              <Link
+                href="/login?next=%2Fdashboard"
+                className="w-full rounded-full border border-line bg-white px-3 py-1.5 text-center text-xs font-medium text-ink transition-colors hover:bg-surface-raised"
+              >
+                Sign in
+              </Link>
+            </div>
           </div>
+        )}
+
+        <div className="border-t border-ink/10 pt-3">
+          <Link
+            href="/privacy"
+            aria-current={pathname === "/privacy" ? "page" : undefined}
+            className={`inline-flex items-center px-3.5 py-1 text-xs transition-colors ${
+              pathname === "/privacy"
+                ? "font-semibold text-sky-deep"
+                : "text-slate hover:text-ink"
+            }`}
+          >
+            Privacy Policy
+          </Link>
         </div>
-      )}
+      </div>
     </aside>
   );
 }

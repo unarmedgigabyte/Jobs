@@ -611,8 +611,8 @@ test("Slice 6: Dashboard UI contracts enforce Google Favicons, semantic descript
     "JobBoard must expose the Include unlisted experience toggle"
   );
   assert.ok(
-    /buildAtsBrowserSearchLinks/.test(boardSrc),
-    "JobBoard must render 1-click browser Google site: ATS search links"
+    !/buildAtsBrowserSearchLinks|Search ATS in Google/i.test(boardSrc),
+    "JobBoard must not render manual Google ATS search links"
   );
 });
 

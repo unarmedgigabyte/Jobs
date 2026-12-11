@@ -8,11 +8,13 @@ import type { FreshnessVerdict, WorkplaceType } from "@/lib/db-types";
 export type IngestLayer = 1 | 2 | 3 | 4;
 
 /**
- * Dual zero-cost scheduling cadence (ADR-0002):
- * - "direct": Unlimited 6-hour sync (open-jobs, LATAM feeds, Company Watchlist ATS).
- * - "quota": Daily quota-budgeted sync for free-tier Layer 3 / optional Fantastic.jobs APIs (<=150 calls/month).
+ * Split zero-cost scheduling cadences (ADR-0002):
+ * - "fast": Every 2 hours — fast Mexico/LatAm feeds + priority Company Watchlist.
+ * - "full": Every 12 hours — heavy Layer 1 open-jobs + all Layer 2 + full static & dynamic Company Watchlist + $0 board discovery (+ optional Search API discovery when keys are configured).
+ * - "direct": Legacy alias running all non-quota adapters (Layers 1/2/4) + $0 board discovery.
+ * - "quota": Manual/optional quota-budgeted sync for free-tier Layer 3 / Search APIs (<=150 calls/month).
  */
-export type IngestCadence = "direct" | "quota";
+export type IngestCadence = "fast" | "full" | "direct" | "quota";
 
 /** Source classification used to separate direct employer feeds from global middleman remote boards. */
 export type JobSourceKind =
@@ -92,8 +94,10 @@ export interface JobAdapter {
   readonly country: string;
   /** Ingest Pipeline layer (1=open-jobs, 2=LATAM/remote, 3=MX aggregators, 4=Company Watchlist ATS). */
   readonly layer?: IngestLayer;
-  /** Scheduling cadence: "direct" (6h unlimited) vs "quota" (daily free-tier capped). */
+  /** Scheduling cadence: "fast" (2h), "full" (12h), "direct" (legacy all non-quota), or "quota" (free-tier capped). */
   readonly cadence?: IngestCadence;
+  /** Marks high-priority Company Watchlist employers polled on the 2-hour fast cadence. */
+  readonly priority?: boolean;
   /** Source classification (e.g. direct_ats vs global_remote_board). */
   readonly sourceKind?: JobSourceKind;
   /** Whether the adapter runs by default in scheduled syncs (defaults to true). */
