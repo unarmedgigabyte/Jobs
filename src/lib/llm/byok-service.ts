@@ -9,16 +9,14 @@ import { createClient } from "@/lib/supabase/server";
 import {
   ALLOWED_LLM_MODELS,
   ALLOWED_LLM_PROVIDERS,
-  DIRECT_PROVIDER_LABELS,
   createEmptyByokStatus,
-  detectDirectProviderFromApiKey,
   getDefaultModelForProvider,
   getProviderDisplayLabel,
   isAllowedModel,
   isAllowedProvider,
-  isDirectProvider,
   maskApiKey,
   resolveCurrentModelId,
+  resolveDirectProviderInput,
   type ByokStatusResponse,
   type LLMProvider,
   type StoredByokCredentials,
@@ -415,48 +413,15 @@ export async function saveByokCredentials(
     existing = null;
   }
 
-  const rawProviderProvided =
-    input.provider !== undefined &&
-    input.provider !== null &&
-    !(typeof input.provider === "string" && !input.provider.trim());
-
-  let provider: LLMProvider;
-  if (rawProviderProvided) {
-    if (input.provider === "openrouter") {
-      throw new ByokValidationError(
-        "OpenRouter is no longer supported. Paste a direct API key from Google Gemini (AIza...), Anthropic (sk-ant-...), or OpenAI (sk-proj-... / sk-...)."
-      );
-    }
-    if (!isAllowedProvider(input.provider)) {
-      throw new ByokValidationError(
-        `Invalid LLM provider. Supported providers: ${ALLOWED_LLM_PROVIDERS.join(", ")}.`
-      );
-    }
-    provider = input.provider;
-    if (isDirectProvider(provider) && providedApiKey) {
-      const detected = detectDirectProviderFromApiKey(providedApiKey);
-      if (!detected.ok) {
-        throw new ByokValidationError(detected.error);
-      }
-      if (detected.provider !== provider) {
-        throw new ByokValidationError(
-          `This API key belongs to ${detected.providerLabel}, not ${DIRECT_PROVIDER_LABELS[provider]}. Paste a matching key or let FlowFRU auto-detect the provider.`
-        );
-      }
-    }
-  } else if (providedApiKey) {
-    const detected = detectDirectProviderFromApiKey(providedApiKey);
-    if (!detected.ok) {
-      throw new ByokValidationError(detected.error);
-    }
-    provider = detected.provider;
-  } else if (existing?.activeProvider) {
-    provider = existing.activeProvider;
-  } else {
-    throw new ByokValidationError(
-      "Paste an API key from Google Gemini (AIza...), Anthropic (sk-ant-...), or OpenAI (sk-proj-... / sk-...)."
-    );
+  const resolvedProvider = resolveDirectProviderInput({
+    provider: input.provider,
+    apiKey: providedApiKey,
+    storedActiveProvider: existing?.activeProvider ?? null,
+  });
+  if (!resolvedProvider.ok) {
+    throw new ByokValidationError(resolvedProvider.error);
   }
+  const provider = resolvedProvider.provider;
 
   const requestedModel =
     input.model === undefined || input.model === null || input.model === ""

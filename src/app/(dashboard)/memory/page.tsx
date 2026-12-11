@@ -12,7 +12,34 @@ import { listResumeProfiles } from "@/lib/resume-profiles";
 import type { WebAiActiveResumeInput } from "@/lib/web-ai-prompt";
 import { CareerMemoryWorkspace } from "@/components/memory/CareerMemoryWorkspace";
 
-export default async function MemoryPage() {
+interface MemoryPageProps {
+  searchParams?: Promise<{
+    review?: string | string[];
+    source?: string | string[];
+    captureTooLarge?: string | string[];
+  }>;
+}
+
+function readSingleParam(val: string | string[] | undefined): string | null {
+  if (typeof val === "string") return val.trim() || null;
+  if (Array.isArray(val) && typeof val[0] === "string") return val[0].trim() || null;
+  return null;
+}
+
+export default async function MemoryPage({ searchParams }: MemoryPageProps) {
+  const resolvedParams = searchParams ? await searchParams : {};
+  const reviewParam = readSingleParam(resolvedParams.review);
+  const sourceParam = readSingleParam(resolvedParams.source);
+  const captureTooLargeParam = readSingleParam(resolvedParams.captureTooLarge);
+  const initialExtensionReview =
+    reviewParam === "extension"
+      ? {
+          active: true,
+          sourceProvider: sourceParam,
+          captureTooLarge: captureTooLargeParam === "1" || captureTooLargeParam === "true",
+        }
+      : null;
+
   let memories: CareerMemoryRecord[] = [];
   let interviewSessions: CareerInterviewSessionRecord[] = [];
   let roleOptions: LinkedRoleOption[] = [];
@@ -61,6 +88,7 @@ export default async function MemoryPage() {
       activeResumeName={activeResumeName}
       activeResume={activeResume}
       initialLoadError={loadError}
+      initialExtensionReview={initialExtensionReview}
     />
   );
 }

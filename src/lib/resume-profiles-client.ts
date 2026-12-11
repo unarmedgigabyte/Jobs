@@ -150,6 +150,7 @@ export function buildResumePdfDownloadUrl(
     fileName?: string;
     pageSize?: "letter" | "a4";
     format?: "pdf" | "docx" | "html";
+    editable?: boolean;
   } = {}
 ): string {
   const params = new URLSearchParams();
@@ -160,6 +161,7 @@ export function buildResumePdfDownloadUrl(
   if (options.fileName) params.set("fileName", options.fileName);
   if (options.pageSize) params.set("pageSize", options.pageSize);
   if (options.format) params.set("format", options.format);
+  if (options.editable) params.set("editable", "1");
   const qs = params.toString();
   return `/api/resumes/${encodeURIComponent(id)}/pdf${qs ? `?${qs}` : ""}`;
 }

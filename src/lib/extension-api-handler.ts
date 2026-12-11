@@ -55,6 +55,7 @@ import {
 } from "@/lib/structured-resume";
 import { normalizeScreeningDefaults } from "@/lib/screening-defaults";
 import {
+  extractRawWebAiImportInput,
   parseAndValidateWebAiImport,
   WebAiImportValidationError,
 } from "@/lib/web-ai-prompt";
@@ -1412,20 +1413,7 @@ export async function handlePostExtensionWebAiImport(
     ? memoriesRes.data.map(mapCareerMemoryRow).filter((m) => m.status === "verified")
     : [];
 
-  const rawInput: string | Record<string, unknown> =
-    typeof body.rawOutput === "string"
-      ? body.rawOutput
-      : {
-          ...(body.newCareerMemories !== undefined
-            ? { newCareerMemories: body.newCareerMemories }
-            : {}),
-          ...(body.tailoredResume !== undefined
-            ? { tailoredResume: body.tailoredResume }
-            : {}),
-          ...(typeof body.assistantReply === "string"
-            ? { assistantReply: body.assistantReply }
-            : {}),
-        };
+  const rawInput = extractRawWebAiImportInput(body);
 
   let validated;
   try {
@@ -1444,8 +1432,9 @@ export async function handlePostExtensionWebAiImport(
   }
 
   const saveMemories = body.saveMemories !== false;
-  const targetStatus: "draft" | "verified" =
-    body.memoryStatus === "verified" ? "verified" : "draft";
+  // ADR-0006 & ADR-0007: Every extension-captured Career Memory card must enter as "draft"
+  // and pass through the FlowFRU web review gate before becoming "verified".
+  const targetStatus = "draft" as const;
 
   const savedMemories: CareerMemoryRecord[] = [];
   if (saveMemories && validated.newCareerMemories.length > 0) {
@@ -1485,7 +1474,7 @@ export async function handlePostExtensionWebAiImport(
   }
 
   const reviewPath =
-    savedMemories.length > 0
+    savedMemories.length > 0 || Boolean(validated.tailoredResume)
       ? `/memory?review=extension${sourceProvider ? `&source=${encodeURIComponent(sourceProvider)}` : ""}`
       : "/dashboard";
 

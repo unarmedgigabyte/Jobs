@@ -116,6 +116,46 @@ export function CvSplitEditor({
     link.remove();
   };
 
+  const handleDownloadDocxFromBar = (options: {
+    templateFormat: "name-company-role" | "name-role" | "name-resume" | "custom";
+    candidateName: string;
+    fileName: string;
+    resolvedFileName: string;
+  }) => {
+    const url = buildResumePdfDownloadUrl(profile.id, {
+      templateFormat: options.templateFormat,
+      candidateName: options.candidateName,
+      jobTitle: profile.targetRole,
+      fileName: options.fileName,
+      format: "docx",
+      ...(pageSize !== defaultPageSize ? { pageSize } : {}),
+    });
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = options.resolvedFileName.replace(/\.pdf$/i, ".docx");
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  };
+
+  const handlePreviewHtmlCloneFromBar = (options: {
+    templateFormat: "name-company-role" | "name-role" | "name-resume" | "custom";
+    candidateName: string;
+    fileName: string;
+    resolvedFileName: string;
+  }) => {
+    const url = buildResumePdfDownloadUrl(profile.id, {
+      templateFormat: options.templateFormat,
+      candidateName: options.candidateName,
+      jobTitle: profile.targetRole,
+      fileName: options.fileName,
+      format: "html",
+      editable: true,
+      ...(pageSize !== defaultPageSize ? { pageSize } : {}),
+    });
+    window.open(url, "_blank", "noopener,noreferrer");
+  };
+
   const formattedUpdatedAt = new Date(profile.updatedAt).toLocaleDateString("en-US", {
     month: "short",
     day: "numeric",
@@ -295,8 +335,11 @@ export function CvSplitEditor({
             <PdfExportBar
               profile={{ ...profile, structuredContent }}
               jobTitle={profile.targetRole}
+              pageSize={pageSize}
               candidateLanguages={candidateLanguages}
               onDownloadPdf={handleDownloadPdfFromBar}
+              onDownloadDocx={handleDownloadDocxFromBar}
+              onPreviewHtmlClone={handlePreviewHtmlCloneFromBar}
               compact
             />
           </div>

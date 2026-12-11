@@ -1,5 +1,10 @@
-import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { jsPDF } from "jspdf";
+import {
+  inflateZipEntry,
+  parseZipArchive,
+  readZipEntries,
+  rebuildZipArchive,
+} from "./zip-codec";
 import {
   DEFAULT_PDF_STYLE_PROFILE,
   hexToRgb,
@@ -15,213 +20,7 @@ import {
 } from "@/lib/structured-resume";
 import { stripInlineMarkdown, type PdfExportOptions } from "./vector-pdf";
 
-// --- Zero-dependency PKZIP reader / writer for OOXML (.docx) archives ---
-
-const CRC32_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let i = 0; i < 256; i++) {
-    let c = i;
-    for (let k = 0; k < 8; k++) {
-      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    }
-    table[i] = c >>> 0;
-  }
-  return table;
-})();
-
-function crc32(buf: Buffer): number {
-  let crc = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) {
-    crc = CRC32_TABLE[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
-interface RawZipEntry {
-  name: string;
-  compressionMethod: number;
-  crc: number;
-  compressedSize: number;
-  uncompressedSize: number;
-  modTime: number;
-  modDate: number;
-  compressedData: Buffer;
-  uncompressedData: Buffer | null;
-}
-
-function parseZipArchive(buffer: Buffer): RawZipEntry[] {
-  if (!Buffer.isBuffer(buffer) || buffer.length < 22) {
-    throw new Error("Invalid DOCX archive: buffer is too small.");
-  }
-
-  // Locate End of Central Directory (EOCD) signature 0x06054b50 scanning backward
-  const minPos = Math.max(0, buffer.length - 65557);
-  let eocdOffset = -1;
-  for (let pos = buffer.length - 22; pos >= minPos; pos--) {
-    if (buffer.readUInt32LE(pos) === 0x06054b50) {
-      eocdOffset = pos;
-      break;
-    }
-  }
-  if (eocdOffset < 0) {
-    throw new Error("Invalid DOCX archive: End of Central Directory not found.");
-  }
-
-  const totalEntries = buffer.readUInt16LE(eocdOffset + 10);
-  const cdOffset = buffer.readUInt32LE(eocdOffset + 16);
-
-  const entries: RawZipEntry[] = [];
-  let cursor = cdOffset;
-
-  for (let i = 0; i < totalEntries; i++) {
-    if (cursor + 46 > buffer.length || buffer.readUInt32LE(cursor) !== 0x02014b50) {
-      throw new Error("Invalid DOCX archive: corrupt Central Directory entry.");
-    }
-
-    const compressionMethod = buffer.readUInt16LE(cursor + 10);
-    const modTime = buffer.readUInt16LE(cursor + 12);
-    const modDate = buffer.readUInt16LE(cursor + 14);
-    const crc = buffer.readUInt32LE(cursor + 16);
-    const compressedSize = buffer.readUInt32LE(cursor + 20);
-    const uncompressedSize = buffer.readUInt32LE(cursor + 24);
-    const fileNameLength = buffer.readUInt16LE(cursor + 28);
-    const extraLength = buffer.readUInt16LE(cursor + 30);
-    const commentLength = buffer.readUInt16LE(cursor + 32);
-    const localHeaderOffset = buffer.readUInt32LE(cursor + 42);
-
-    const name = buffer.subarray(cursor + 46, cursor + 46 + fileNameLength).toString("utf8");
-    cursor += 46 + fileNameLength + extraLength + commentLength;
-
-    if (
-      localHeaderOffset + 30 > buffer.length ||
-      buffer.readUInt32LE(localHeaderOffset) !== 0x04034b50
-    ) {
-      throw new Error(`Invalid DOCX archive: corrupt Local File Header for ${name}.`);
-    }
-
-    const localNameLen = buffer.readUInt16LE(localHeaderOffset + 26);
-    const localExtraLen = buffer.readUInt16LE(localHeaderOffset + 28);
-    const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
-    const compressedData = Buffer.from(buffer.subarray(dataStart, dataStart + compressedSize));
-
-    entries.push({
-      name,
-      compressionMethod,
-      crc,
-      compressedSize,
-      uncompressedSize,
-      modTime,
-      modDate,
-      compressedData,
-      uncompressedData: null,
-    });
-  }
-
-  return entries;
-}
-
-function inflateZipEntry(entry: RawZipEntry): Buffer {
-  if (entry.uncompressedData) return entry.uncompressedData;
-  if (entry.compressionMethod === 0) {
-    entry.uncompressedData = Buffer.from(entry.compressedData);
-  } else if (entry.compressionMethod === 8) {
-    entry.uncompressedData = inflateRawSync(entry.compressedData);
-  } else {
-    throw new Error(`Unsupported ZIP compression method ${entry.compressionMethod} for ${entry.name}.`);
-  }
-  return entry.uncompressedData;
-}
-
-export function readZipEntries(buffer: Buffer): Map<string, Buffer> {
-  const rawEntries = parseZipArchive(buffer);
-  const map = new Map<string, Buffer>();
-  for (const entry of rawEntries) {
-    map.set(entry.name, inflateZipEntry(entry));
-  }
-  return map;
-}
-
-function rebuildZipArchive(
-  originalEntries: RawZipEntry[],
-  replacements: Map<string, Buffer>
-): Buffer {
-  const localParts: Buffer[] = [];
-  const centralParts: Buffer[] = [];
-  let offset = 0;
-
-  for (const entry of originalEntries) {
-    const nameBuf = Buffer.from(entry.name, "utf8");
-    const replacedRaw = replacements.get(entry.name);
-
-    let method = entry.compressionMethod;
-    let crc = entry.crc;
-    let compressedData = entry.compressedData;
-    let uncompressedSize = entry.uncompressedSize;
-
-    if (replacedRaw !== undefined) {
-      uncompressedSize = replacedRaw.length;
-      crc = crc32(replacedRaw);
-      if (method === 0) {
-        compressedData = replacedRaw;
-      } else {
-        method = 8;
-        compressedData = deflateRawSync(replacedRaw);
-      }
-    }
-
-    const local = Buffer.alloc(30 + nameBuf.length);
-    local.writeUInt32LE(0x04034b50, 0);
-    local.writeUInt16LE(20, 4);
-    local.writeUInt16LE(0, 6);
-    local.writeUInt16LE(method, 8);
-    local.writeUInt16LE(entry.modTime, 10);
-    local.writeUInt16LE(entry.modDate, 12);
-    local.writeUInt32LE(crc, 14);
-    local.writeUInt32LE(compressedData.length, 18);
-    local.writeUInt32LE(uncompressedSize, 22);
-    local.writeUInt16LE(nameBuf.length, 26);
-    local.writeUInt16LE(0, 28);
-    nameBuf.copy(local, 30);
-
-    localParts.push(local, compressedData);
-
-    const central = Buffer.alloc(46 + nameBuf.length);
-    central.writeUInt32LE(0x02014b50, 0);
-    central.writeUInt16LE(20, 4);
-    central.writeUInt16LE(20, 6);
-    central.writeUInt16LE(0, 8);
-    central.writeUInt16LE(method, 10);
-    central.writeUInt16LE(entry.modTime, 12);
-    central.writeUInt16LE(entry.modDate, 14);
-    central.writeUInt32LE(crc, 16);
-    central.writeUInt32LE(compressedData.length, 20);
-    central.writeUInt32LE(uncompressedSize, 24);
-    central.writeUInt16LE(nameBuf.length, 28);
-    central.writeUInt16LE(0, 30);
-    central.writeUInt16LE(0, 32);
-    central.writeUInt16LE(0, 34);
-    central.writeUInt16LE(0, 36);
-    central.writeUInt32LE(0, 38);
-    central.writeUInt32LE(offset, 42);
-    nameBuf.copy(central, 46);
-
-    centralParts.push(central);
-    offset += local.length + compressedData.length;
-  }
-
-  const centralBuf = Buffer.concat(centralParts);
-  const eocd = Buffer.alloc(22);
-  eocd.writeUInt32LE(0x06054b50, 0);
-  eocd.writeUInt16LE(0, 4);
-  eocd.writeUInt16LE(0, 6);
-  eocd.writeUInt16LE(originalEntries.length, 8);
-  eocd.writeUInt16LE(originalEntries.length, 10);
-  eocd.writeUInt32LE(centralBuf.length, 12);
-  eocd.writeUInt32LE(offset, 16);
-  eocd.writeUInt16LE(0, 20);
-
-  return Buffer.concat([...localParts, centralBuf, eocd]);
-}
+export { readZipEntries };
 
 // --- XML Utilities ---
 
@@ -944,27 +743,81 @@ function mapPdfFont(fontClass: PdfFontFamilyClass): "helvetica" | "times" | "cou
   return "helvetica";
 }
 
+interface DocxStyleDef {
+  align?: "left" | "center" | "right";
+  fontFamily?: PdfFontFamilyClass;
+  fontSizePt?: number;
+  bold?: boolean;
+  italic?: boolean;
+  colorHex?: string;
+}
+
+function normalizeDocxAlignment(raw: string | undefined): "left" | "center" | "right" | undefined {
+  if (!raw) return undefined;
+  const val = raw.toLowerCase();
+  if (val === "center") return "center";
+  if (val === "right" || val === "end") return "right";
+  if (val === "left" || val === "start" || val === "both") return "left";
+  return undefined;
+}
+
+function parseDocxStylesMap(stylesXml: string): Map<string, DocxStyleDef> {
+  const styles = new Map<string, DocxStyleDef>();
+  if (!stylesXml) return styles;
+  const styleRe = /<w:style\b[^>]*w:styleId="([^"]+)"[^>]*>([\s\S]*?)<\/w:style>/g;
+  let m: RegExpExecArray | null;
+  while ((m = styleRe.exec(stylesXml)) !== null) {
+    const id = m[1];
+    const body = m[2];
+    const jcMatch = body.match(/<w:jc\b[^>]*w:val="([^"]+)"/);
+    const szMatch = body.match(/<w:sz\b[^>]*w:val="(\d+)"/);
+    const rFontMatch = body.match(/<w:rFonts\b[^>]*w:(?:ascii|hAnsi)="([^"]+)"/);
+    const colorMatch = body.match(/<w:rPr>[\s\S]*?<w:color\b[^>]*w:val="([0-9a-fA-F]{6})"/);
+    const def: DocxStyleDef = {
+      align: normalizeDocxAlignment(jcMatch?.[1]),
+      fontSizePt: szMatch ? Math.max(7.5, Math.min(28, Number(szMatch[1]) / 2)) : undefined,
+      fontFamily: rFontMatch?.[1] ? classifyDocxFontName(rFontMatch[1]) ?? undefined : undefined,
+      bold: /<w:b(?:\s*\/>|\s+w:val="(?:1|true)"\s*\/>)/.test(body) || undefined,
+      italic: /<w:i(?:\s*\/>|\s+w:val="(?:1|true)"\s*\/>)/.test(body) || undefined,
+      colorHex: normalizeDocxHexColor(colorMatch?.[1]) ?? undefined,
+    };
+    styles.set(id, def);
+  }
+  return styles;
+}
+
 function parseDocxParagraphForPdf(
   pXml: string,
-  defaults: { fontFamily: PdfFontFamilyClass; fontSizePt: number; textColorHex: string }
+  defaults: { fontFamily: PdfFontFamilyClass; fontSizePt: number; textColorHex: string },
+  stylesMap: Map<string, DocxStyleDef>
 ): ParsedDocxParagraph {
   const text = extractParagraphPlainText(pXml).replace(/\s+/g, " ").trim();
-  const jcMatch = pXml.match(/<w:jc\b[^>]*w:val="(left|center|right)"/);
-  const align = (jcMatch?.[1] as "left" | "center" | "right" | undefined) ?? "left";
+  const pStyleMatch = pXml.match(/<w:pStyle\b[^>]*w:val="([^"]+)"/);
+  const styleDef = pStyleMatch?.[1] ? stylesMap.get(pStyleMatch[1]) : undefined;
+
+  const jcMatch = pXml.match(/<w:jc\b[^>]*w:val="([^"]+)"/);
+  const align = normalizeDocxAlignment(jcMatch?.[1]) ?? styleDef?.align ?? "left";
 
   const rFontMatch = pXml.match(/<w:rFonts\b[^>]*w:(?:ascii|hAnsi)="([^"]+)"/);
   const fontFamily =
-    (rFontMatch?.[1] ? classifyDocxFontName(rFontMatch[1]) : null) ?? defaults.fontFamily;
+    (rFontMatch?.[1] ? classifyDocxFontName(rFontMatch[1]) : null) ??
+    styleDef?.fontFamily ??
+    defaults.fontFamily;
 
-  // Pick first run's font size or default
+  // Pick explicit run/paragraph font size, falling back to paragraph style then document default
   const szMatch = pXml.match(/<w:sz\b[^>]*w:val="(\d+)"/);
-  const fontSizePt = szMatch ? Math.max(7.5, Math.min(28, Number(szMatch[1]) / 2)) : defaults.fontSizePt;
+  const fontSizePt = szMatch
+    ? Math.max(7.5, Math.min(28, Number(szMatch[1]) / 2))
+    : styleDef?.fontSizePt ?? defaults.fontSizePt;
 
-  const bold = /<w:b(?:\s*\/>|\s+w:val="(?:1|true)"\s*\/>)/.test(pXml);
-  const italic = /<w:i(?:\s*\/>|\s+w:val="(?:1|true)"\s*\/>)/.test(pXml);
+  const bold =
+    /<w:b(?:\s*\/>|\s+w:val="(?:1|true)"\s*\/>)/.test(pXml) || Boolean(styleDef?.bold);
+  const italic =
+    /<w:i(?:\s*\/>|\s+w:val="(?:1|true)"\s*\/>)/.test(pXml) || Boolean(styleDef?.italic);
 
   const colorMatch = pXml.match(/<w:rPr>[\s\S]*?<w:color\b[^>]*w:val="([0-9a-fA-F]{6})"/);
-  const colorHex = normalizeDocxHexColor(colorMatch?.[1]) ?? defaults.textColorHex;
+  const colorHex =
+    normalizeDocxHexColor(colorMatch?.[1]) ?? styleDef?.colorHex ?? defaults.textColorHex;
 
   const beforeMatch = pXml.match(/<w:spacing\b[^>]*w:before="(\d+)"/);
   const afterMatch = pXml.match(/<w:spacing\b[^>]*w:after="(\d+)"/);
@@ -995,9 +848,65 @@ function parseDocxParagraphForPdf(
   };
 }
 
+interface DocxBodyBlock {
+  kind: "p" | "tbl";
+  xml: string;
+}
+
+/**
+ * Extracts top-level `<w:p>` and `<w:tbl>` elements from `<w:body>` in document
+ * order without double-emitting paragraphs nested inside tables.
+ */
+function extractTopLevelBodyBlocks(docXml: string): DocxBodyBlock[] {
+  const bodyMatch = docXml.match(/<w:body\b[^>]*>([\s\S]*?)<\/w:body>/);
+  const bodyXml = bodyMatch ? bodyMatch[1] : docXml;
+  const blocks: DocxBodyBlock[] = [];
+  const tokenRe = /<w:tbl\b[^>]*>[\s\S]*?<\/w:tbl>|<w:p\b[^>]*>[\s\S]*?<\/w:p>/g;
+  let m: RegExpExecArray | null;
+  while ((m = tokenRe.exec(bodyXml)) !== null) {
+    const raw = m[0];
+    blocks.push({
+      kind: raw.startsWith("<w:tbl") ? "tbl" : "p",
+      xml: raw,
+    });
+  }
+  return blocks;
+}
+
+function computeTableColumnWidths(
+  tblXml: string,
+  cellXmls: string[],
+  totalWidth: number
+): number[] {
+  const colCount = Math.max(1, cellXmls.length);
+  const gridCols: number[] = [];
+  const gridRe = /<w:gridCol\b[^>]*w:w="(\d+)"/g;
+  let gm: RegExpExecArray | null;
+  while ((gm = gridRe.exec(tblXml)) !== null) {
+    const val = Number(gm[1]);
+    if (Number.isFinite(val) && val > 0) gridCols.push(val);
+  }
+  if (gridCols.length === colCount) {
+    const sum = gridCols.reduce((a, b) => a + b, 0);
+    return gridCols.map((w) => (w / sum) * totalWidth);
+  }
+
+  const tcWidths = cellXmls.map((cell) => {
+    const m = cell.match(/<w:tcW\b[^>]*w:w="(\d+)"/);
+    return m ? Number(m[1]) : 0;
+  });
+  if (tcWidths.every((w) => w > 0)) {
+    const sum = tcWidths.reduce((a, b) => a + b, 0);
+    return tcWidths.map((w) => (w / sum) * totalWidth);
+  }
+
+  return Array.from({ length: colCount }, () => totalWidth / colCount);
+}
+
 /**
  * Renders a patched .docx archive cleanly to a selectable-text ATS Vector PDF,
- * preserving the .docx's original page size, margins, fonts, colors, spacing,
+ * preserving the .docx's original page size, margins, fonts, colors, alignment
+ * (`<w:jc>`), font sizes (`<w:sz>`), simple `<w:tbl>` table rows, spacing,
  * borders, and patched edits verbatim.
  */
 export function renderPatchedDocxToAtsVectorPdf(
@@ -1006,6 +915,8 @@ export function renderPatchedDocxToAtsVectorPdf(
 ): jsPDF {
   const entries = readZipEntries(patchedDocxBuffer);
   const docXml = entries.get("word/document.xml")?.toString("utf8") ?? "";
+  const stylesXml = entries.get("word/styles.xml")?.toString("utf8") ?? "";
+  const stylesMap = parseDocxStylesMap(stylesXml);
   const style = extractDocxStyleProfile(patchedDocxBuffer);
 
   const pageSize = options.styleOverrides?.pageSize ?? style.pageSize ?? "letter";
@@ -1046,14 +957,17 @@ export function renderPatchedDocxToAtsVectorPdf(
 
   let cursorY = marginTop + 12;
 
-  const pRe = /<w:p\b[^>]*>[\s\S]*?<\/w:p>/g;
-  let m: RegExpExecArray | null;
-  while ((m = pRe.exec(docXml)) !== null) {
-    const para = parseDocxParagraphForPdf(m[0], defaults);
-    if (!para.text) continue;
-
-    if (cursorY > marginTop + 12) {
-      cursorY += para.spaceBeforePt;
+  const drawParagraphInBox = (
+    para: ParsedDocxParagraph,
+    boxX: number,
+    boxWidth: number,
+    startY: number,
+    allowPageBreak: boolean
+  ): number => {
+    if (!para.text) return startY;
+    let y = startY;
+    if (allowPageBreak && y > marginTop + 12) {
+      y += para.spaceBeforePt;
     }
 
     const pdfFont = mapPdfFont(para.fontFamily);
@@ -1071,37 +985,91 @@ export function renderPatchedDocxToAtsVectorPdf(
     const [r, g, b] = hexToRgb(para.colorHex);
     doc.setTextColor(r, g, b);
 
-    const drawX = marginLeft + para.indentLeftPt;
-    const availWidth = Math.max(80, contentWidth - para.indentLeftPt);
+    const drawX = boxX + para.indentLeftPt;
+    const availWidth = Math.max(40, boxWidth - para.indentLeftPt);
     const lineHeight = Number((para.fontSizePt * 1.28).toFixed(2));
     const wrapped = doc.splitTextToSize(para.text, availWidth) as string[];
 
     for (const line of wrapped) {
-      if (cursorY > maxY) {
+      if (allowPageBreak && y > maxY) {
         doc.addPage();
-        cursorY = marginTop + 12;
+        y = marginTop + 12;
       }
       if (para.align === "center") {
-        doc.text(line, marginLeft + contentWidth / 2, cursorY, { align: "center" });
+        doc.text(line, boxX + boxWidth / 2, y, { align: "center" });
       } else if (para.align === "right") {
-        doc.text(line, marginLeft + contentWidth, cursorY, { align: "right" });
+        doc.text(line, boxX + boxWidth, y, { align: "right" });
       } else {
-        doc.text(line, drawX, cursorY);
+        doc.text(line, drawX, y);
       }
-      cursorY += lineHeight;
+      y += lineHeight;
     }
 
     if (para.bottomBorderHex) {
       const [br, bg, bb] = hexToRgb(para.bottomBorderHex);
-      const ruleY = cursorY - para.fontSizePt * 0.72;
+      const ruleY = y - para.fontSizePt * 0.72;
       if (ruleY <= maxY) {
         doc.setDrawColor(br, bg, bb);
         doc.setLineWidth(0.75);
-        doc.line(marginLeft, ruleY, marginLeft + contentWidth, ruleY);
-        cursorY = ruleY + Math.max(10, para.spaceAfterPt + 4);
+        doc.line(boxX, ruleY, boxX + boxWidth, ruleY);
+        y = ruleY + Math.max(10, para.spaceAfterPt + 4);
       }
     } else {
-      cursorY += para.spaceAfterPt;
+      y += para.spaceAfterPt;
+    }
+
+    return y;
+  };
+
+  const blocks = extractTopLevelBodyBlocks(docXml);
+  for (const block of blocks) {
+    if (block.kind === "p") {
+      const para = parseDocxParagraphForPdf(block.xml, defaults, stylesMap);
+      cursorY = drawParagraphInBox(para, marginLeft, contentWidth, cursorY, true);
+      continue;
+    }
+
+    // Simple <w:tbl> table rendering: render each <w:tr> row's <w:tc> cells side-by-side
+    const rowRe = /<w:tr\b[^>]*>([\s\S]*?)<\/w:tr>/g;
+    let rm: RegExpExecArray | null;
+    while ((rm = rowRe.exec(block.xml)) !== null) {
+      const rowXml = rm[1];
+      const cellXmls: string[] = [];
+      const cellRe = /<w:tc\b[^>]*>([\s\S]*?)<\/w:tc>/g;
+      let cm: RegExpExecArray | null;
+      while ((cm = cellRe.exec(rowXml)) !== null) {
+        cellXmls.push(cm[1]);
+      }
+      if (cellXmls.length === 0) continue;
+
+      if (cursorY > maxY - 16) {
+        doc.addPage();
+        cursorY = marginTop + 12;
+      }
+
+      const colWidths = computeTableColumnWidths(block.xml, cellXmls, contentWidth);
+      const cellGap = cellXmls.length > 1 ? 8 : 0;
+      const rowStartY = cursorY;
+      let maxCellEndY = rowStartY;
+      let colX = marginLeft;
+
+      for (let cIdx = 0; cIdx < cellXmls.length; cIdx++) {
+        const rawColW = colWidths[cIdx];
+        const effectiveColW = Math.max(40, rawColW - (cIdx < cellXmls.length - 1 ? cellGap : 0));
+        let cellY = rowStartY;
+        const cellPRe = /<w:p\b[^>]*>[\s\S]*?<\/w:p>/g;
+        let pm: RegExpExecArray | null;
+        while ((pm = cellPRe.exec(cellXmls[cIdx])) !== null) {
+          const para = parseDocxParagraphForPdf(pm[0], defaults, stylesMap);
+          cellY = drawParagraphInBox(para, colX, effectiveColW, cellY, false);
+        }
+        if (cellY > maxCellEndY) {
+          maxCellEndY = cellY;
+        }
+        colX += rawColW;
+      }
+
+      cursorY = maxCellEndY + 2;
     }
   }
 

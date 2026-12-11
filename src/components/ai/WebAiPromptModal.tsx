@@ -192,6 +192,7 @@ export function WebAiPromptModal({
     if (!isOpen) return;
     setActiveTab(initialTab);
     setDepth(initialDepth);
+    setSaveProfileMode(resumeApplyBehavior === "save" ? "create" : "editor");
     setCopiedPrompt(false);
     setSaveError(null);
     setSaveSuccess(null);
@@ -199,9 +200,22 @@ export function WebAiPromptModal({
       setPasteInput("");
       setParsedImport(null);
       setReviewCards([]);
+      setApplyTailoredResume(false);
+      setParseError(null);
+    } else {
+      setPasteInput(initialImportRaw);
+      setParsedImport(initialParsed);
+      setReviewCards(
+        (initialParsed?.newCareerMemories ?? []).map((payload) => ({
+          selected: true,
+          status: "verified",
+          payload,
+        }))
+      );
+      setApplyTailoredResume(Boolean(initialParsed?.tailoredResume));
       setParseError(null);
     }
-  }, [isOpen, initialTab, initialDepth, initialImportRaw]);
+  }, [isOpen, initialTab, initialDepth, initialImportRaw, initialParsed, resumeApplyBehavior]);
 
   if (!isOpen) return null;
 

@@ -5,6 +5,10 @@ import type { ResumeProfile } from "@/lib/types";
 import type { LanguageProficiencyEntry } from "@/lib/structured-resume";
 import { buildCvPdfExport } from "@/lib/cv-workspace";
 import { formatPdfFilename } from "@/lib/pdf/vector-pdf";
+import { buildResumePdfDownloadUrl } from "@/lib/resume-profiles-client";
+
+const DOCX_MIME_TYPE =
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
 export type PdfFilenameTemplateFormat =
   | "name-company-role"
@@ -18,20 +22,35 @@ export interface PdfFilenameOptionPreview {
   preview: string;
 }
 
+export interface PdfExportDownloadOptions {
+  templateFormat: PdfFilenameTemplateFormat;
+  candidateName: string;
+  fileName: string;
+  resolvedFileName: string;
+}
+
 export interface PdfExportBarProps {
   profile: ResumeProfile;
   company?: string;
   jobTitle?: string;
   compact?: boolean;
+  pageSize?: "letter" | "a4";
   candidateLanguages?: readonly LanguageProficiencyEntry[];
   initialTemplate?: PdfFilenameTemplateFormat;
   initialCustomFilename?: string;
-  onDownloadPdf?: (options: {
-    templateFormat: PdfFilenameTemplateFormat;
-    candidateName: string;
-    fileName: string;
-    resolvedFileName: string;
-  }) => void;
+  onDownloadPdf?: (options: PdfExportDownloadOptions) => void;
+  onDownloadDocx?: (options: PdfExportDownloadOptions) => void;
+  onPreviewHtmlClone?: (options: PdfExportDownloadOptions) => void;
+}
+
+export function profileHasOriginalDocx(
+  profile: Pick<ResumeProfile, "originalDocxPath" | "originalFileMime" | "originalFilePath">
+): boolean {
+  return Boolean(
+    profile.originalDocxPath ||
+      profile.originalFileMime === DOCX_MIME_TYPE ||
+      profile.originalFilePath?.toLowerCase().endsWith(".docx")
+  );
 }
 
 /**
@@ -79,10 +98,13 @@ export function PdfExportBar({
   company,
   jobTitle,
   compact = false,
+  pageSize,
   candidateLanguages,
   initialTemplate,
   initialCustomFilename = "",
   onDownloadPdf,
+  onDownloadDocx,
+  onPreviewHtmlClone,
 }: PdfExportBarProps) {
   const [template, setTemplate] = useState<PdfFilenameTemplateFormat>(
     initialTemplate ?? (company ? "name-company-role" : "name-role")
@@ -91,6 +113,7 @@ export function PdfExportBar({
 
   const candidateName = resolvePdfCandidateName(profile);
   const resolvedRole = jobTitle || profile.targetRole;
+  const hasOriginalDocx = profileHasOriginalDocx(profile);
 
   const optionPreviews = buildPdfFilenameOptionPreviews({
     candidateName,
@@ -109,14 +132,37 @@ export function PdfExportBar({
       fileName: filename,
     });
 
+  const exportOptions: PdfExportDownloadOptions = {
+    templateFormat: template,
+    candidateName,
+    fileName: filename,
+    resolvedFileName,
+  };
+
+  const docxDownloadUrl = buildResumePdfDownloadUrl(profile.id, {
+    templateFormat: template,
+    candidateName,
+    company,
+    jobTitle: resolvedRole,
+    fileName: filename,
+    pageSize,
+    format: "docx",
+  });
+
+  const editableHtmlUrl = buildResumePdfDownloadUrl(profile.id, {
+    templateFormat: template,
+    candidateName,
+    company,
+    jobTitle: resolvedRole,
+    fileName: filename,
+    pageSize,
+    format: "html",
+    editable: true,
+  });
+
   function download() {
     if (onDownloadPdf) {
-      onDownloadPdf({
-        templateFormat: template,
-        candidateName,
-        fileName: filename,
-        resolvedFileName,
-      });
+      onDownloadPdf(exportOptions);
       return;
     }
     const { doc, fileName } = buildCvPdfExport(profile, {
@@ -128,6 +174,27 @@ export function PdfExportBar({
       candidateLanguages,
     });
     doc.save(fileName);
+  }
+
+  function downloadDocx() {
+    if (onDownloadDocx) {
+      onDownloadDocx(exportOptions);
+      return;
+    }
+    const link = document.createElement("a");
+    link.href = docxDownloadUrl;
+    link.download = resolvedFileName.replace(/\.pdf$/i, ".docx");
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  }
+
+  function previewHtmlClone() {
+    if (onPreviewHtmlClone) {
+      onPreviewHtmlClone(exportOptions);
+      return;
+    }
+    window.open(editableHtmlUrl, "_blank", "noopener,noreferrer");
   }
 
   return (
@@ -148,22 +215,49 @@ export function PdfExportBar({
           </span>
         </div>
 
-        <button
-          type="button"
-          onClick={download}
-          className="ml-auto inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-sky-deep px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-sky-deep/90"
-        >
-          <svg viewBox="0 0 16 16" fill="none" className="h-3.5 w-3.5" aria-hidden="true">
-            <path
-              d="M8 2.5v7.5m0 0 2.75-2.75M8 10 5.25 7.25M3 12.5h10"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
-          Download PDF
-        </button>
+        <div className="ml-auto flex flex-wrap items-center gap-1.5">
+          {hasOriginalDocx && (
+            <button
+              type="button"
+              data-testid="download-patched-docx"
+              onClick={downloadDocx}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-sky-deep/30 bg-sky-soft/45 px-3 py-1.5 text-xs font-semibold text-sky-deep transition-colors hover:bg-sky-soft/75"
+            >
+              Download Patched .docx
+            </button>
+          )}
+          <a
+            href={editableHtmlUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="preview-editable-html-layout"
+            onClick={(event) => {
+              if (onPreviewHtmlClone) {
+                event.preventDefault();
+                previewHtmlClone();
+              }
+            }}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-line bg-surface-raised/60 px-3 py-1.5 text-xs font-semibold text-ink transition-colors hover:border-sky-deep/40 hover:text-sky-deep"
+          >
+            Preview / Edit Styled Layout
+          </a>
+          <button
+            type="button"
+            onClick={download}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-sky-deep px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-sky-deep/90"
+          >
+            <svg viewBox="0 0 16 16" fill="none" className="h-3.5 w-3.5" aria-hidden="true">
+              <path
+                d="M8 2.5v7.5m0 0 2.75-2.75M8 10 5.25 7.25M3 12.5h10"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+            Download PDF
+          </button>
+        </div>
       </div>
 
       <div

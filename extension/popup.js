@@ -25,6 +25,7 @@ import {
 } from "./lib/clipper.js";
 import { normalizeAppBaseUrl } from "./lib/storage.js";
 import {
+  buildExtensionWebAiReviewUrl,
   detectWebAiProvider,
   extractWebAiOutputFromPage,
 } from "./lib/web-ai-capture.js";
@@ -1206,24 +1207,20 @@ if (btnCaptureWebAi) {
       return;
     }
 
-    lastWebAiReviewUrl =
+    const baseReviewUrl =
       importRes.reviewUrl ||
-      `${currentStatus?.appBaseUrl || "http://localhost:3000"}/memory`;
+      `${currentStatus?.appBaseUrl || "http://localhost:3000"}/memory?review=extension`;
+    const reviewHandoff = buildExtensionWebAiReviewUrl(baseReviewUrl, {
+      ...importRes,
+      sourceProvider: importRes.sourceProvider || provider.id,
+      providerLabel: provider.label,
+    });
+    lastWebAiReviewUrl = reviewHandoff.url;
 
-    const summaryParts = [];
-    if (importRes.memoryCount > 0) {
-      summaryParts.push(
-        `${importRes.memoryCount} draft Career Memory card${importRes.memoryCount === 1 ? "" : "s"}`
-      );
-    }
-    if (importRes.tailoredResume) {
-      summaryParts.push("validated tailored resume preview");
-    }
-    webAiResultBadge.textContent = "Ready for Review";
-    webAiResultText.textContent =
-      summaryParts.length > 0
-        ? `Captured ${summaryParts.join(" + ")} from ${provider.label}.`
-        : `Captured output from ${provider.label}.`;
+    webAiResultBadge.textContent = reviewHandoff.tooLarge
+      ? "Paste Needed"
+      : "Ready for Review";
+    webAiResultText.textContent = reviewHandoff.previewSummary;
     show(webAiResult);
   });
 }
