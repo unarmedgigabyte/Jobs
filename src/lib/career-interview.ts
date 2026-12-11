@@ -478,7 +478,7 @@ async function requireCareerInterviewByok(
       requestedProvider,
       requestedModel,
       missingAccountMessage:
-        "No AI Connection configured on your account. Connect OpenRouter or an API key to run a Career Interview.",
+        "No AI Connection configured on your account. Paste a Google Gemini, Anthropic, or OpenAI API key in AI Connection settings to run a Career Interview.",
       missingProviderMessage: (p) =>
         `No AI Connection configured for ${p}. Connect ${p} first.`,
     });

@@ -2,9 +2,13 @@ import { NextRequest, NextResponse } from "next/server";
 import { EncryptionConfigError } from "@/lib/encryption";
 import {
   ALLOWED_LLM_PROVIDERS,
+  DIRECT_PROVIDER_LABELS,
   SUPPORTED_MODELS,
+  detectDirectProviderFromApiKey,
+  getProviderDisplayLabel,
   isAllowedModel,
   isAllowedProvider,
+  isDirectProvider,
   type ByokModelsResponse,
   type LLMModelInfo,
   type LLMProvider,
@@ -69,13 +73,16 @@ function formatContextLength(contextLength: unknown): string {
   return `${contextLength} tokens`;
 }
 
-function isZeroPrice(value: unknown): boolean {
-  if (value === 0 || value === "0") return true;
-  if (typeof value === "string") {
-    const parsed = Number(value);
-    return Number.isFinite(parsed) && parsed === 0;
+class UpstreamModelsAuthError extends Error {
+  readonly status: number;
+
+  constructor(providerLabel: string, status: number) {
+    super(
+      `The ${providerLabel} API key was rejected by the provider (HTTP ${status}). Verify the key is active and has API access.`
+    );
+    this.name = "UpstreamModelsAuthError";
+    this.status = status;
   }
-  return false;
 }
 
 function mergeDiscoveredWithCurated(
@@ -86,8 +93,7 @@ function mergeDiscoveredWithCurated(
   const curatedMap = new Map(curated.map((m) => [m.id, m]));
   const seen = new Set<string>();
   const merged: LLMModelInfo[] = [];
-  const maxModels =
-    provider === "openrouter" ? 60 : provider === "custom_openai" ? 100 : 25;
+  const maxModels = provider === "custom_openai" ? 100 : 25;
 
   const allowlistedDiscovered = discovered.filter((d) =>
     isAllowedModel(provider, d.id)
@@ -121,11 +127,7 @@ function mergeDiscoveredWithCurated(
     }
   }
 
-  // For OpenRouter, prioritize :free models before paid long-tail models
   const remaining = allowlistedDiscovered.filter((item) => !seen.has(item.id));
-  if (provider === "openrouter") {
-    remaining.sort((a, b) => Number(Boolean(b.isFree)) - Number(Boolean(a.isFree)));
-  }
 
   for (const item of remaining) {
     if (merged.length >= maxModels) break;
@@ -141,7 +143,7 @@ function mergeDiscoveredWithCurated(
         provider,
         description:
           item.description?.trim() ||
-          `Available live from your ${provider} account.`,
+          `Available live from your ${getProviderDisplayLabel(provider)} account.`,
         contextWindow: item.contextWindow ?? "Provider default",
         ...(item.isFree !== undefined
           ? { isFree: item.isFree }
@@ -168,52 +170,6 @@ async function fetchLiveProviderModels(params: {
   signal: AbortSignal;
 }): Promise<LLMModelInfo[]> {
   const { provider, apiKey, baseUrl, fetchImpl, signal } = params;
-
-  if (provider === "openrouter") {
-    const headers: Record<string, string> = {};
-    if (apiKey?.trim()) {
-      headers.Authorization = `Bearer ${apiKey.trim()}`;
-    }
-    const res = await fetchImpl("https://openrouter.ai/api/v1/models", {
-      method: "GET",
-      headers,
-      signal,
-    });
-    if (!res.ok) {
-      throw new Error(`OpenRouter models API error (${res.status})`);
-    }
-    const json = (await res.json()) as {
-      data?: Array<{
-        id?: unknown;
-        name?: unknown;
-        description?: unknown;
-        context_length?: unknown;
-        pricing?: { prompt?: unknown; completion?: unknown };
-      }>;
-    };
-    const raw = Array.isArray(json.data) ? json.data : [];
-    const discovered: DiscoveredModelItem[] = raw
-      .filter((item) => isAllowedModel("openrouter", item?.id))
-      .map((item) => {
-        const id = String(item.id);
-        const isFree =
-          id === "openrouter/free" ||
-          id.endsWith(":free") ||
-          (isZeroPrice(item.pricing?.prompt) && isZeroPrice(item.pricing?.completion));
-        return {
-          id,
-          name: typeof item.name === "string" ? item.name : undefined,
-          description:
-            typeof item.description === "string"
-              ? item.description.slice(0, 180)
-              : undefined,
-          contextWindow: formatContextLength(item.context_length),
-          isFree,
-        };
-      });
-    return mergeDiscoveredWithCurated("openrouter", discovered);
-  }
-
   const trimmedKey = apiKey?.trim() ?? "";
 
   if (provider === "anthropic") {
@@ -225,6 +181,9 @@ async function fetchLiveProviderModels(params: {
       },
       signal,
     });
+    if (res.status === 401 || res.status === 403) {
+      throw new UpstreamModelsAuthError(DIRECT_PROVIDER_LABELS.anthropic, res.status);
+    }
     if (!res.ok) {
       throw new Error(`Anthropic models API error (${res.status})`);
     }
@@ -250,6 +209,9 @@ async function fetchLiveProviderModels(params: {
       },
       signal,
     });
+    if (res.status === 401 || res.status === 403) {
+      throw new UpstreamModelsAuthError(DIRECT_PROVIDER_LABELS.openai, res.status);
+    }
     if (!res.ok) {
       throw new Error(`OpenAI models API error (${res.status})`);
     }
@@ -277,6 +239,9 @@ async function fetchLiveProviderModels(params: {
       headers,
       signal,
     });
+    if (res.status === 401 || res.status === 403) {
+      throw new UpstreamModelsAuthError("Custom Gateway", res.status);
+    }
     if (!res.ok) {
       throw new Error(`Custom Gateway models API error (${res.status})`);
     }
@@ -312,6 +277,9 @@ async function fetchLiveProviderModels(params: {
       signal,
     }
   );
+  if (res.status === 401 || res.status === 403) {
+    throw new UpstreamModelsAuthError(DIRECT_PROVIDER_LABELS.gemini, res.status);
+  }
   if (!res.ok) {
     throw new Error(`Gemini models API error (${res.status})`);
   }
@@ -375,25 +343,76 @@ async function discoverModelsResponse(params: {
     stored = null;
   }
 
-  const effectiveProviderRaw =
-    typeof providerRaw === "string" && providerRaw.trim()
-      ? providerRaw.trim()
-      : stored?.activeProvider ?? "openrouter";
+  const trimmedCandidate = candidateApiKey?.trim() || "";
+  const trimmedCandidateBaseUrl = candidateBaseUrl?.trim() || "";
+  const hasExplicitProvider =
+    typeof providerRaw === "string" && providerRaw.trim().length > 0;
 
-  if (!isAllowedProvider(effectiveProviderRaw)) {
+  let provider: LLMProvider;
+  let autoDetected = false;
+
+  if (hasExplicitProvider) {
+    const explicit = (providerRaw as string).trim();
+    if (explicit === "openrouter") {
+      return NextResponse.json(
+        {
+          error:
+            "OpenRouter is no longer supported. Paste a direct API key from Google Gemini (AIza...), Anthropic (sk-ant-...), or OpenAI (sk-proj-... / sk-...).",
+        },
+        { status: 400 }
+      );
+    }
+    if (!isAllowedProvider(explicit)) {
+      return NextResponse.json(
+        {
+          error: `Invalid LLM provider. Supported providers: ${ALLOWED_LLM_PROVIDERS.join(", ")}.`,
+        },
+        { status: 400 }
+      );
+    }
+    provider = explicit;
+    if (isDirectProvider(provider) && trimmedCandidate) {
+      const detected = detectDirectProviderFromApiKey(trimmedCandidate);
+      if (!detected.ok) {
+        return NextResponse.json(
+          { error: detected.error, code: detected.code },
+          { status: 400 }
+        );
+      }
+      if (detected.provider !== provider) {
+        return NextResponse.json(
+          {
+            error: `This API key belongs to ${detected.providerLabel}, not ${DIRECT_PROVIDER_LABELS[provider]}. Paste a matching key or let FlowFRU auto-detect the provider.`,
+          },
+          { status: 400 }
+        );
+      }
+    }
+  } else if (trimmedCandidate) {
+    const detected = detectDirectProviderFromApiKey(trimmedCandidate);
+    if (!detected.ok) {
+      return NextResponse.json(
+        { error: detected.error, code: detected.code },
+        { status: 400 }
+      );
+    }
+    provider = detected.provider;
+    autoDetected = true;
+  } else if (stored?.activeProvider) {
+    provider = stored.activeProvider;
+  } else {
     return NextResponse.json(
       {
-        error: `Invalid LLM provider. Supported providers: ${ALLOWED_LLM_PROVIDERS.join(", ")}.`,
+        error:
+          "Paste an API key from Google Gemini (AIza...), Anthropic (sk-ant-...), or OpenAI (sk-proj-... / sk-...) to discover live models.",
       },
       { status: 400 }
     );
   }
 
-  const provider: LLMProvider = effectiveProviderRaw;
+  const providerLabel = getProviderDisplayLabel(provider);
   const curatedFallback = SUPPORTED_MODELS[provider].map((m) => ({ ...m }));
 
-  const trimmedCandidate = candidateApiKey?.trim() || "";
-  const trimmedCandidateBaseUrl = candidateBaseUrl?.trim() || "";
   const savedKey = stored?.providers[provider]?.apiKey || "";
   const savedBaseUrl = stored?.providers[provider]?.baseUrl || "";
   const effectiveKey = trimmedCandidate || savedKey;
@@ -404,6 +423,7 @@ async function discoverModelsResponse(params: {
     if (!effectiveBaseUrl) {
       const payload: ByokModelsResponse = {
         provider,
+        providerLabel,
         source: "fallback",
         cached: false,
         models: curatedFallback,
@@ -421,14 +441,15 @@ async function discoverModelsResponse(params: {
     validatedBaseUrl = urlCheck.baseUrl;
   }
 
-  // OpenRouter's /api/v1/models catalog is public; custom_openai can be keyless; other providers require an API key.
-  if (!effectiveKey && provider !== "openrouter" && provider !== "custom_openai") {
+  // Direct providers require an API key; custom_openai can be keyless.
+  if (!effectiveKey && provider !== "custom_openai") {
     const payload: ByokModelsResponse = {
       provider,
+      providerLabel,
       source: "fallback",
       cached: false,
       models: curatedFallback,
-      fallbackReason: `No encrypted ${provider} AI Connection key configured yet.`,
+      fallbackReason: `No encrypted ${providerLabel} AI Connection key configured yet.`,
     };
     return NextResponse.json(payload, { status: 200 });
   }
@@ -441,6 +462,7 @@ async function discoverModelsResponse(params: {
   if (shouldUseCache && cached && cached.expiresAt > now()) {
     const payload: ByokModelsResponse = {
       provider,
+      providerLabel,
       source: "live",
       cached: true,
       models: cached.models,
@@ -470,18 +492,34 @@ async function discoverModelsResponse(params: {
 
     const payload: ByokModelsResponse = {
       provider,
+      providerLabel,
+      detected: autoDetected,
+      verified: true,
       source: "live",
       cached: false,
       models: liveModels,
     };
     return NextResponse.json(payload, { status: 200 });
-  } catch {
+  } catch (error) {
+    if (error instanceof UpstreamModelsAuthError && trimmedCandidate) {
+      // Never return 401 for upstream key errors (401 is reserved for FlowFRU auth)
+      return NextResponse.json(
+        {
+          error: error.message,
+          provider,
+          providerLabel,
+        },
+        { status: 422 }
+      );
+    }
     const payload: ByokModelsResponse = {
       provider,
+      providerLabel,
+      detected: autoDetected,
       source: "fallback",
       cached: false,
       models: curatedFallback,
-      fallbackReason: `Could not refresh live ${provider} models; showing curated catalog.`,
+      fallbackReason: `Could not refresh live ${providerLabel} models; showing curated catalog.`,
     };
     return NextResponse.json(payload, { status: 200 });
   }
@@ -489,8 +527,7 @@ async function discoverModelsResponse(params: {
 
 /**
  * Authenticated live model discovery (`GET /api/byok/models?provider=...&refresh=1`).
- * Uses the user's server-side encrypted key (or OpenRouter's public catalog)
- * with TTL caching and graceful fallback.
+ * Uses the user's server-side encrypted key with TTL caching and graceful fallback.
  */
 export async function handleGetByokModels(
   request: NextRequest,
