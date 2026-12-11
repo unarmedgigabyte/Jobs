@@ -1061,6 +1061,19 @@ export class InMemoryQueryBuilder<
       const conflictCols = this.upsertOptions.onConflict
         ? this.upsertOptions.onConflict.split(",").map((c) => c.trim()).filter(Boolean)
         : ["id"];
+      if (
+        this.operation === "upsert" &&
+        table === "job_postings" &&
+        (conflictCols.length !== 1 || conflictCols[0] !== "id")
+      ) {
+        return {
+          data: null,
+          error: makeError(
+            "42P10",
+            "there is no unique or exclusion constraint matching the ON CONFLICT specification"
+          ),
+        };
+      }
       const uniqueKeys = getUniqueKeys(table);
       const affected: AnyRow[] = [];
 

@@ -6,7 +6,7 @@
 //   npx tsx scripts/sync-jobs.ts [options]
 //
 // Options:
-//   --cadence <direct|quota>   Run unlimited direct sync (Layers 1/2/4) or quota-safe Layer 3 sync
+//   --cadence <fast|full|direct|quota> Run 2h fast MX/LatAm, 12h full + discovery, direct, or quota sync
 //   --layer <1|2|3|4>          Filter adapters by Ingest Pipeline layer
 //   --sector <name>            Filter adapters by sector (e.g. data, tech, all)
 //   --location <text>          Filter jobs by location/URL substring (e.g. mexico)
@@ -32,7 +32,7 @@ function parseArgs(args: string[]): SyncOptions & { help?: boolean } {
       options.help = true;
     } else if (arg === "--cadence" && i + 1 < args.length) {
       const val = args[++i].trim().toLowerCase();
-      if (val === "direct" || val === "quota") {
+      if (val === "fast" || val === "full" || val === "direct" || val === "quota") {
         options.cadence = val as IngestCadence;
       }
     } else if (arg === "--layer" && i + 1 < args.length) {
@@ -70,7 +70,7 @@ Usage:
   npx tsx scripts/sync-jobs.ts [options]
 
 Options:
-  --cadence <direct|quota>  Run unlimited direct sync (Layers 1/2/4) or quota-safe Layer 3 sync
+  --cadence <fast|full|direct|quota>  Run 2h fast MX/LatAm, 12h full + discovery, direct, or quota sync
   --layer <1|2|3|4>         Filter adapters by Ingest Pipeline layer
   --sector <name>           Filter adapters by sector (e.g. data, tech, all)
   --location <text>         Filter jobs by location/URL substring (e.g. mexico)
