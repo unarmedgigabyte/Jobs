@@ -12,7 +12,7 @@ import {
   serializeStructuredResumeToMarkdown,
 } from "@/lib/structured-resume";
 import {
-  computeMultidimensionalMatchScore,
+  evaluateUnifiedJobMatch,
   type ScoringOptions,
 } from "@/lib/scoring";
 import {
@@ -491,13 +491,20 @@ export interface TailoringScoreSnapshot {
 export function evaluateTailoredResumeScore(
   structuredContent: StructuredResumeContent,
   markdownContent: string,
-  profileMeta: Pick<ResumeProfile, "id" | "name" | "targetRole">,
+  profileMeta: Pick<ResumeProfile, "id" | "name" | "targetRole"> & {
+    parsedSkills?: string[];
+  },
   job: Partial<JobPosting>,
   scoringOptions?: ScoringOptions
 ): TailoringScoreSnapshot {
   const effectiveMarkdown =
     markdownContent.trim() || serializeStructuredResumeToMarkdown(structuredContent);
-  const parsedSkills = [...structuredContent.skills];
+  const parsedSkills = Array.from(
+    new Set([
+      ...(Array.isArray(profileMeta.parsedSkills) ? profileMeta.parsedSkills : []),
+      ...structuredContent.skills,
+    ])
+  );
 
   const ephemeralProfile: ResumeProfile = {
     id: profileMeta.id,
@@ -509,23 +516,16 @@ export function evaluateTailoredResumeScore(
     updatedAt: new Date().toISOString(),
   };
 
-  const breakdown = computeMultidimensionalMatchScore(
+  const unified = evaluateUnifiedJobMatch(
     ephemeralProfile,
     job,
     scoringOptions
   );
-  const checklist = buildKeywordChecklist(
-    {
-      content: effectiveMarkdown,
-      parsedSkills,
-    },
-    job
-  );
 
   return {
-    score: breakdown.overall,
-    breakdown,
-    checklist,
+    score: unified.matchScore,
+    breakdown: unified.breakdown,
+    checklist: unified.checklist,
   };
 }
 
