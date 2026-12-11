@@ -281,6 +281,7 @@
           const result = await fillFn(payload.profileData || {}, {
             onlyEmpty: payload.onlyEmpty !== false,
             respectUserEdits: true,
+            company: typeof payload.company === "string" ? payload.company : "",
           });
           const latestScan = session.scanStep();
           return {

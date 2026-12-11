@@ -616,3 +616,87 @@ export async function learnOpenEndedAnswer(deps, params = {}) {
     memory: res.data?.memory ?? null,
   };
 }
+
+/**
+ * Sends an explicit user-captured Web AI payload (`newCareerMemories[]` and/or
+ * `tailoredResume`) from gemini.google.com, chatgpt.com, or claude.ai to
+ * FlowFRU's authenticated import endpoint for review. Never writes to local
+ * storage and never mutates Resume Profiles from the extension.
+ */
+export async function importWebAiCapture(deps, params = {}) {
+  const conn = await requireConnection(deps.chromeApi);
+  if (!conn.ok) return conn;
+
+  const hasRaw =
+    typeof params.rawOutput === "string" && params.rawOutput.trim().length > 0;
+  const hasStructured =
+    Array.isArray(params.newCareerMemories) ||
+    (params.tailoredResume && typeof params.tailoredResume === "object");
+
+  if (!hasRaw && !hasStructured) {
+    return {
+      ok: false,
+      code: "INVALID_INPUT",
+      error: "No Web AI JSON output was captured from the active tab.",
+    };
+  }
+
+  const body = {
+    ...(hasRaw ? { rawOutput: params.rawOutput.trim() } : {}),
+    ...(Array.isArray(params.newCareerMemories)
+      ? { newCareerMemories: params.newCareerMemories }
+      : {}),
+    ...(params.tailoredResume && typeof params.tailoredResume === "object"
+      ? { tailoredResume: params.tailoredResume }
+      : {}),
+    ...(typeof params.assistantReply === "string" && params.assistantReply.trim()
+      ? { assistantReply: params.assistantReply.trim() }
+      : {}),
+    ...(typeof params.sourceProvider === "string" && params.sourceProvider.trim()
+      ? { sourceProvider: params.sourceProvider.trim().toLowerCase() }
+      : {}),
+    ...(typeof params.sourceUrl === "string" && params.sourceUrl.trim()
+      ? { sourceUrl: params.sourceUrl.trim() }
+      : {}),
+    saveMemories: params.saveMemories !== false,
+  };
+
+  const res = await requestExtensionApi(deps, {
+    appBaseUrl: conn.config.appBaseUrl,
+    token: conn.config.extensionToken,
+    path: "/api/extension/web-ai-import",
+    method: "POST",
+    body,
+  });
+
+  if (!res.ok) return res;
+
+  const savedMemories = Array.isArray(res.data?.savedMemories)
+    ? res.data.savedMemories
+    : [];
+  const reviewUrl =
+    typeof res.data?.reviewUrl === "string" && res.data.reviewUrl
+      ? res.data.reviewUrl
+      : `${conn.config.appBaseUrl}/memory`;
+
+  return {
+    ok: true,
+    sourceProvider: res.data?.sourceProvider ?? null,
+    memoryCount:
+      typeof res.data?.memoryCount === "number"
+        ? res.data.memoryCount
+        : savedMemories.length,
+    savedMemories,
+    tailoredResume: res.data?.tailoredResume ?? null,
+    tailoredMarkdown: res.data?.tailoredMarkdown ?? null,
+    resumeChanges: Array.isArray(res.data?.resumeChanges)
+      ? res.data.resumeChanges
+      : [],
+    assistantReply: res.data?.assistantReply ?? null,
+    warnings: Array.isArray(res.data?.warnings) ? res.data.warnings : [],
+    lockedFieldViolations: Array.isArray(res.data?.lockedFieldViolations)
+      ? res.data.lockedFieldViolations
+      : [],
+    reviewUrl,
+  };
+}

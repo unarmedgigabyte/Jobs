@@ -12,6 +12,7 @@ export interface MockEvent {
   bubbles: boolean;
   cancelable: boolean;
   key?: string;
+  detail?: unknown;
 }
 
 export class MockElement {
@@ -278,6 +279,7 @@ export class MockElement {
       bubbles: Boolean(evt.bubbles),
       cancelable: Boolean(evt.cancelable),
       key: evt.key,
+      ...(evt.detail !== undefined ? { detail: evt.detail } : {}),
     };
     this.events.push(normalized);
     const list = this.listeners.get(normalized.type) ?? [];

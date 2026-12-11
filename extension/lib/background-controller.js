@@ -14,6 +14,7 @@ import {
   fetchActiveResumePdf,
   fetchEeoResponseInFlight,
   getCandidateProfileWithSessionCache,
+  importWebAiCapture,
   learnOpenEndedAnswer,
   verifyExtensionHealth,
 } from "./api-client.js";
@@ -305,6 +306,9 @@ export function createBackgroundController(options = {}) {
 
       case "LEARN_OPEN_ENDED_ANSWER":
         return learnOpenEndedAnswer(deps, payload);
+
+      case "IMPORT_WEB_AI_CAPTURE":
+        return importWebAiCapture(deps, payload);
 
       default:
         return {

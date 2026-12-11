@@ -297,6 +297,65 @@
     return findFieldLabel(el, doc);
   }
 
+  // ─── Clean-Room MAIN-World Bridge Dispatch Helper ─────────────────────────
+
+  const MAIN_BRIDGE_REQ_EVENT = "flowfru:main-bridge:req";
+  const MAIN_BRIDGE_RES_EVENT = "flowfru:main-bridge:res";
+  const MAIN_BRIDGE_TARGET_ATTR = "data-flowfru-bridge-target";
+  const SPA_ROUTE_CHANGE_EVENT = "flowfru:spa-route-change";
+  let bridgeReqCounter = 0;
+
+  function callMainWorldBridge(doc, el, action, payload = {}) {
+    if (!doc || !el || typeof el.setAttribute !== "function") return null;
+    const eventTarget = doc.documentElement || doc;
+    if (
+      !eventTarget ||
+      typeof eventTarget.addEventListener !== "function" ||
+      typeof eventTarget.dispatchEvent !== "function"
+    ) {
+      return null;
+    }
+
+    const requestId = `ffmb_${++bridgeReqCounter}_${Date.now()}`;
+    const targetToken = `ffmt_${bridgeReqCounter}`;
+    let bridgeResponse = null;
+
+    const onResponse = (evt) => {
+      const detail = evt && evt.detail;
+      if (detail && detail.requestId === requestId) {
+        bridgeResponse = detail;
+      }
+    };
+
+    try {
+      el.setAttribute(MAIN_BRIDGE_TARGET_ATTR, targetToken);
+      eventTarget.addEventListener(MAIN_BRIDGE_RES_EVENT, onResponse);
+      const detail = { requestId, targetToken, action, ...payload };
+      const reqEvent =
+        typeof CustomEvent === "function"
+          ? new CustomEvent(MAIN_BRIDGE_REQ_EVENT, { detail, bubbles: false })
+          : { type: MAIN_BRIDGE_REQ_EVENT, detail, bubbles: false, cancelable: false };
+      eventTarget.dispatchEvent(reqEvent);
+    } catch {
+      bridgeResponse = null;
+    } finally {
+      try {
+        eventTarget.removeEventListener(MAIN_BRIDGE_RES_EVENT, onResponse);
+      } catch {
+        // Ignore cleanup failure
+      }
+      try {
+        if (typeof el.removeAttribute === "function") {
+          el.removeAttribute(MAIN_BRIDGE_TARGET_ATTR);
+        }
+      } catch {
+        // Ignore cleanup failure
+      }
+    }
+
+    return bridgeResponse;
+  }
+
   // ─── React / Framework-Compatible Value Setter & Event Dispatch ───────────
 
   function setNativeValue(el, value) {
@@ -759,19 +818,6 @@
       case "screening_government_official":
       case "screening_previous_employer_restriction":
       case "screening_infonavit_fonacot_loan": {
-        const defaults = {
-          age18Plus: true,
-          meetsBasicQualifications: true,
-          acceptPrivacyNotice: true,
-          workedHereBefore: false,
-          relativesAtCompany: false,
-          governmentOfficial: false,
-          previousEmployerRestriction: false,
-          activeInfonavitFonacotLoan: false,
-          ...(profile.screeningDefaults && typeof profile.screeningDefaults === "object"
-            ? profile.screeningDefaults
-            : {}),
-        };
         const keyMap = {
           screening_age_18_plus: "age18Plus",
           screening_basic_qualifications: "meetsBasicQualifications",
@@ -782,7 +828,33 @@
           screening_previous_employer_restriction: "previousEmployerRestriction",
           screening_infonavit_fonacot_loan: "activeInfonavitFonacotLoan",
         };
-        const boolVal = Boolean(defaults[keyMap[field.semantic]]);
+        const currentCompany =
+          (context && context.company) ||
+          (context && context.jobContext && context.jobContext.company) ||
+          "";
+        const screeningKey = keyMap[field.semantic];
+        const boolVal =
+          typeof normalize.resolveScreeningDefaultForCompany === "function"
+            ? normalize.resolveScreeningDefaultForCompany(
+                profile.screeningDefaults,
+                screeningKey,
+                currentCompany
+              )
+            : Boolean(
+                {
+                  age18Plus: true,
+                  meetsBasicQualifications: true,
+                  acceptPrivacyNotice: true,
+                  workedHereBefore: false,
+                  relativesAtCompany: false,
+                  governmentOfficial: false,
+                  previousEmployerRestriction: false,
+                  activeInfonavitFonacotLoan: false,
+                  ...(profile.screeningDefaults && typeof profile.screeningDefaults === "object"
+                    ? profile.screeningDefaults
+                    : {}),
+                }[screeningKey]
+              );
         const rawAnswer = boolVal ? "Yes" : "No";
         const opts = Array.isArray(field.optionLabels) ? field.optionLabels : [];
         if (opts.length > 0) {
@@ -907,7 +979,11 @@
     const role = String(el.getAttribute("role") || "").toLowerCase();
     if (role === "combobox") return true;
     const hasPopup = String(el.getAttribute("aria-haspopup") || "").toLowerCase();
-    if (hasPopup === "listbox") return true;
+    if (hasPopup === "listbox" || hasPopup === "menu") return true;
+    const cls = String(el.className || "");
+    if (/\b(?:oj-select-single|oj-combobox-one|sapMSelect|sapMComboBox)\b/.test(cls)) {
+      return true;
+    }
     const controls = String(el.getAttribute("aria-controls") || "").trim();
     if (controls && doc && typeof doc.getElementById === "function") {
       for (const id of controls.split(/\s+/)) {
@@ -923,6 +999,9 @@
     }
     return false;
   }
+
+  const CUSTOM_OPTION_SELECTOR =
+    '[role="option"], [role="menuitem"], .oj-listbox-result, .sapMSelectListItem, [data-automation-id*="promptOption"]';
 
   function collectComboboxOptions(el, doc) {
     const options = [];
@@ -944,7 +1023,7 @@
             ? doc.getElementById(id)
             : deepQuerySelectorAll(doc, `#${id}`)[0];
         if (listbox) {
-          for (const opt of deepQuerySelectorAll(listbox, '[role="option"]')) {
+          for (const opt of deepQuerySelectorAll(listbox, CUSTOM_OPTION_SELECTOR)) {
             addOption(opt);
           }
         }
@@ -952,7 +1031,7 @@
     }
 
     if (options.length === 0 && doc) {
-      for (const opt of deepQuerySelectorAll(doc, '[role="option"]')) {
+      for (const opt of deepQuerySelectorAll(doc, CUSTOM_OPTION_SELECTOR)) {
         addOption(opt);
       }
     }
@@ -1076,7 +1155,7 @@
     });
   }
 
-  function applySimpleFieldValue(field, targetVal, hintTables) {
+  function applySimpleFieldValue(field, targetVal, hintTables, activeDoc) {
     if (field.kind === "radio_group") {
       const optionTexts = field.elements.map(
         (r) => String(r.getAttribute?.("aria-label") || r.value || "").trim()
@@ -1116,17 +1195,28 @@
       }
       if (matchIdx < 0) return false;
       const chosen = opts[matchIdx];
-      setNativeValue(field.el, chosen.value);
-      dispatchInputEvents(field.el, ["input", "change", "blur"]);
+      const bridgeRes = callMainWorldBridge(activeDoc || field._doc, field.el, "SET_VALUE", {
+        value: chosen.value,
+        events: ["input", "change", "blur"],
+      });
+      if (!bridgeRes || !bridgeRes.ok) {
+        setNativeValue(field.el, chosen.value);
+        dispatchInputEvents(field.el, ["input", "change", "blur"]);
+      }
       markFieldHighlighted(field.el);
       return true;
     }
 
-    // Standard text / email / tel / url / textarea / contenteditable
-    setNativeValue(field.el, targetVal);
-    dispatchInputEvents(field.el, ["keydown", "input", "keyup", "change", "blur"], {
-      key: targetVal.slice(-1) || "Unidentified",
+    // Standard text / email / tel / url / textarea / contenteditable — prefer MAIN-world bridge when present
+    const bridgeRes = callMainWorldBridge(activeDoc || field._doc, field.el, "SET_VALUE", {
+      value: targetVal,
     });
+    if (!bridgeRes || !bridgeRes.ok) {
+      setNativeValue(field.el, targetVal);
+      dispatchInputEvents(field.el, ["keydown", "input", "keyup", "change", "blur"], {
+        key: targetVal.slice(-1) || "Unidentified",
+      });
+    }
     markFieldHighlighted(field.el);
     return true;
   }
@@ -1200,7 +1290,7 @@
       return finalizeComboboxFallback(field, targetVal);
     }
 
-    return applySimpleFieldValue(field, targetVal, hintTables);
+    return applySimpleFieldValue(field, targetVal, hintTables, activeDoc);
   }
 
   async function applyValueToFieldAsync(field, rawValue, docOverride) {
@@ -1233,7 +1323,7 @@
       return finalizeComboboxFallback(field, targetVal);
     }
 
-    return applySimpleFieldValue(field, targetVal, hintTables);
+    return applySimpleFieldValue(field, targetVal, hintTables, activeDoc);
   }
 
   function restoreFieldSnapshot(snapshot) {
@@ -1385,6 +1475,34 @@
     const safeFilename = filename || "Resume.pdf";
     const bytes = pdfBytes instanceof Uint8Array ? pdfBytes : new Uint8Array(pdfBytes || []);
 
+    // Prefer MAIN-world File + DataTransfer when the clean-room bridge is active on the page
+    if (doc) {
+      let base64 = "";
+      if (typeof Buffer !== "undefined") {
+        base64 = Buffer.from(bytes).toString("base64");
+      } else if (typeof btoa === "function") {
+        let bin = "";
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        base64 = btoa(bin);
+      }
+      if (base64) {
+        const bridgeRes = callMainWorldBridge(doc, fileInput, "ATTACH_FILE", {
+          base64Bytes: base64,
+          filename: safeFilename,
+        });
+        if (bridgeRes && bridgeRes.ok) {
+          markFieldHighlighted(fileInput);
+          return {
+            ok: true,
+            status: forceReplace ? "replaced" : "attached",
+            filename: safeFilename,
+            replacedExisting: existing.alreadyUploaded,
+            viaMainWorldBridge: true,
+          };
+        }
+      }
+    }
+
     if (!DataTransferCtor || !FileCtor) {
       return {
         ok: false,
@@ -1430,7 +1548,7 @@
   // ─── Form Scanning ────────────────────────────────────────────────────────
 
   const FIELD_SELECTORS =
-    'input, select, textarea, [contenteditable="true"], [role="combobox"], [role="textbox"], [aria-haspopup="listbox"]';
+    'input, select, textarea, [contenteditable="true"], [role="combobox"], [role="textbox"], [aria-haspopup="listbox"], [aria-haspopup="menu"], .oj-select-single, .oj-combobox-one, .sapMSelect, .sapMComboBox';
 
   function scanFormFields(doc, url, options = {}) {
     const effectiveUrl = url || (doc && doc.location && doc.location.href) || "";
@@ -1557,9 +1675,78 @@
     };
   }
 
+  function humanizeSlug(slug) {
+    return String(slug || "")
+      .replace(/[-_]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .replace(/\b\w/g, (ch) => ch.toUpperCase());
+  }
+
+  function deriveCompanyFromUrl(rawUrl) {
+    if (!rawUrl) return "";
+    let parsed;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      return "";
+    }
+    const host = parsed.hostname.toLowerCase();
+    const parts = parsed.pathname.split("/").filter(Boolean);
+
+    const wdMatch = host.match(/^([a-z0-9-]+?)(?:\.wd\d+)?\.(?:myworkdayjobs|myworkdaysite)\.com$/i);
+    if (wdMatch && wdMatch[1]) return humanizeSlug(wdMatch[1]);
+
+    if (/(?:boards|job-boards)\.greenhouse\.io$/i.test(host) && parts[0]) {
+      return humanizeSlug(parts[0]);
+    }
+    if (/jobs\.lever\.co$/i.test(host) && parts[0]) {
+      return humanizeSlug(parts[0]);
+    }
+    if (/jobs\.ashbyhq\.com$/i.test(host) && parts[0]) {
+      return humanizeSlug(parts[0]);
+    }
+    if (/apply\.workable\.com$/i.test(host) && parts[0]) {
+      return humanizeSlug(parts[0]);
+    }
+    const oracleMatch = host.match(/^fa-([a-z0-9-]+?)\./i);
+    if (oracleMatch && oracleMatch[1] && /oraclecloud\.com$/i.test(host)) {
+      return humanizeSlug(oracleMatch[1]);
+    }
+    if (/successfactors\.(?:com|eu)$/i.test(host)) {
+      const qsCompany = parsed.searchParams.get("company");
+      if (qsCompany) return humanizeSlug(qsCompany);
+    }
+    const careerSub = host.match(
+      /^(?:careers|jobs|apply|talent|join|hiring)\.([a-z0-9-]+)\.[a-z.]+$/i
+    );
+    if (careerSub && careerSub[1]) return humanizeSlug(careerSub[1]);
+
+    return "";
+  }
+
+  function deriveCompanyFromTitle(titleText) {
+    const text = String(titleText || "").trim();
+    if (!text) return "";
+    const atMatch = text.match(/\bat\s+([^|\-–—]{2,80})$/i);
+    if (atMatch && atMatch[1]) return atMatch[1].trim();
+    const dashMatch = text.match(/(?:\s[-–—|]\s)([^|\-–—]{2,80})$/);
+    if (dashMatch && dashMatch[1]) {
+      const candidate = dashMatch[1].replace(/\b(careers|jobs|apply|application)\b/gi, "").trim();
+      if (candidate.length >= 2) return candidate;
+    }
+    return "";
+  }
+
   function extractPageJobContext(doc, url) {
     const titleEl = doc && typeof doc.querySelector === "function"
       ? doc.querySelector("h1, [data-automation-id='jobPostingHeader'], .posting-headline h2")
+      : null;
+    const companyEl = doc && typeof doc.querySelector === "function"
+      ? doc.querySelector('[data-automation-id="companyName"], .company-name, [data-qa="company-name"]')
+      : null;
+    const siteMeta = doc && typeof doc.querySelector === "function"
+      ? doc.querySelector('meta[property="og:site_name"], meta[name="company"]')
       : null;
     const locEl = doc && typeof doc.querySelector === "function"
       ? doc.querySelector('[data-automation-id="locations"], [data-automation-id="jobPostingLocation"], .location, [class*="location"]')
@@ -1569,6 +1756,13 @@
       : null;
     const effectiveUrl = url || (doc && doc.location && doc.location.href) || "";
     const jobTitle = readElementText(titleEl) || String((doc && doc.title) || "").trim();
+    const companyFromDom =
+      readElementText(companyEl) ||
+      String((siteMeta && siteMeta.getAttribute && siteMeta.getAttribute("content")) || "").trim();
+    const company =
+      companyFromDom ||
+      deriveCompanyFromTitle(String((doc && doc.title) || "") || jobTitle) ||
+      deriveCompanyFromUrl(effectiveUrl);
     const jobLocation = readElementText(locEl);
     const jobDescription = readElementText(descEl).slice(0, 4000);
     const postingCountry =
@@ -1584,7 +1778,7 @@
     return {
       url: effectiveUrl,
       jobTitle,
-      company: "",
+      company,
       jobLocation,
       postingCountry,
       jobDescription,
@@ -1705,7 +1899,7 @@
     }
 
     function fillStandardFields(profilePayload, options = {}) {
-      const { onlyEmpty = true, respectUserEdits = true } = options;
+      const { onlyEmpty = true, respectUserEdits = true, company = "" } = options;
       const scan = scanStep();
       const standardFields = scan._fields.filter((f) => f.category === "standard");
       const hasPhoneCountryCodeField = standardFields.some(
@@ -1733,6 +1927,7 @@
           const targetVal = resolveStandardValue(field, profilePayload, {
             hasPhoneCountryCodeField,
             jobContext: scan.jobContext,
+            company: company || scan.jobContext.company || "",
           });
           if (!targetVal || (Array.isArray(targetVal) && targetVal.length === 0)) continue;
 
@@ -1765,7 +1960,7 @@
     }
 
     async function fillStandardFieldsAsync(profilePayload, options = {}) {
-      const { onlyEmpty = true, respectUserEdits = true } = options;
+      const { onlyEmpty = true, respectUserEdits = true, company = "" } = options;
       const scan = scanStep();
       const standardFields = scan._fields.filter((f) => f.category === "standard");
       const hasPhoneCountryCodeField = standardFields.some(
@@ -1793,6 +1988,7 @@
           const targetVal = resolveStandardValue(field, profilePayload, {
             hasPhoneCountryCodeField,
             jobContext: scan.jobContext,
+            company: company || scan.jobContext.company || "",
           });
           if (!targetVal || (Array.isArray(targetVal) && targetVal.length === 0)) continue;
 
@@ -2151,11 +2347,12 @@
       doc.body.addEventListener("click", onDocumentClick);
     }
 
-    // 3. Observe SPA route / hash transitions
+    // 3. Observe SPA route / hash / pushState transitions
     const onRouteChange = () => scheduleCheck();
     if (win && typeof win.addEventListener === "function") {
       win.addEventListener("popstate", onRouteChange);
       win.addEventListener("hashchange", onRouteChange);
+      win.addEventListener(SPA_ROUTE_CHANGE_EVENT, onRouteChange);
     }
 
     function stop() {
@@ -2173,6 +2370,7 @@
       if (win && typeof win.removeEventListener === "function") {
         win.removeEventListener("popstate", onRouteChange);
         win.removeEventListener("hashchange", onRouteChange);
+        win.removeEventListener(SPA_ROUTE_CHANGE_EVENT, onRouteChange);
       }
     }
 
