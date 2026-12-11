@@ -20,6 +20,7 @@ tsconfig.tsbuildinfo
 # AI Job Search Repositories and reference folders
 AI-Job-Search-Repos/
 reference-*/
+ExtensionCode/
 
 # Local settings / editor / AI tool folders
 .agents/
