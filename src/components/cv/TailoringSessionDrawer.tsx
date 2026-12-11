@@ -50,6 +50,7 @@ import {
   type ResumeProfilesPayload,
 } from "@/lib/resume-profiles-client";
 import { useByokStatus } from "@/lib/llm/byok-client";
+import { enrichKeywordsWithLlmClient } from "@/lib/llm/keyword-enrichment";
 import { LlmClientError } from "@/lib/llm/client";
 import {
   TAILORABLE_SECTIONS,
@@ -428,6 +429,9 @@ export function TailoringSessionDrawer({
   const [isGenerating, setIsGenerating] = useState(false);
   const [isTweaking, setIsTweaking] = useState(false);
   const [isApplyingCv, setIsApplyingCv] = useState(false);
+  const [enrichedKeywords, setEnrichedKeywords] = useState<string[]>([]);
+  const [isEnrichingKeywords, setIsEnrichingKeywords] = useState(false);
+  const [enrichNotice, setEnrichNotice] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [showByokCtaInError, setShowByokCtaInError] = useState(false);
   const [isByokModalOpen, setIsByokModalOpen] = useState(false);
@@ -547,6 +551,9 @@ export function TailoringSessionDrawer({
     setLockedFieldWarnings([]);
     setEditorView("paper");
     setChatMessages([]);
+    setEnrichedKeywords([]);
+    setIsEnrichingKeywords(false);
+    setEnrichNotice(null);
     setErrorMessage(null);
     setShowByokCtaInError(false);
     setShowOverridePicker(false);
@@ -593,6 +600,7 @@ export function TailoringSessionDrawer({
   }, [stage, chatMessages.length]);
 
   // Live Before snapshot (Configure stage) — includes $0-LLM Writing & Keyword diagnostics
+  // plus optional grounded AI-enriched keywords when the user triggers enrichment.
   const beforeDiagnostics = useMemo(() => {
     if (!job || !baseProfile || !baseStructured) return null;
     return computeHarnessDiagnosticsSnapshot({
@@ -601,8 +609,9 @@ export function TailoringSessionDrawer({
       profileMeta: baseProfile,
       job,
       scoringOptions,
+      extraKeywords: enrichedKeywords,
     });
-  }, [job, baseProfile, baseStructured, baseMarkdown, scoringOptions]);
+  }, [job, baseProfile, baseStructured, baseMarkdown, scoringOptions, enrichedKeywords]);
 
   const beforeSnapshot = useMemo(() => {
     if (!beforeDiagnostics) return null;
@@ -637,8 +646,9 @@ export function TailoringSessionDrawer({
       },
       job,
       scoringOptions,
+      extraKeywords: enrichedKeywords,
     });
-  }, [job, baseProfile, scoreDocInput, scoringOptions]);
+  }, [job, baseProfile, scoreDocInput, scoringOptions, enrichedKeywords]);
 
   const afterSnapshot = useMemo(() => {
     if (!afterDiagnostics) return null;
@@ -711,6 +721,33 @@ export function TailoringSessionDrawer({
     setErrorMessage(err instanceof Error ? err.message : fallbackMessage);
     setShowByokCtaInError(false);
   }, []);
+
+  const handleEnrichKeywordsWithAi = async () => {
+    if (!job || !isByokConfigured || isEnrichingKeywords) return;
+    setIsEnrichingKeywords(true);
+    setEnrichNotice(null);
+    try {
+      const res = await enrichKeywordsWithLlmClient({ job });
+      if (res.usedLlm && res.enrichedKeywords.length > 0) {
+        setEnrichedKeywords(res.enrichedKeywords);
+        setEnrichNotice(
+          `Added ${res.enrichedKeywords.length} grounded JD ${
+            res.enrichedKeywords.length === 1 ? "keyword" : "keywords"
+          } via AI Connection.`
+        );
+      } else {
+        setEnrichNotice("Deterministic Keyword Checklist already covers this Job Posting.");
+      }
+    } catch (err) {
+      setEnrichNotice(
+        err instanceof Error
+          ? err.message
+          : "AI keyword enrichment unavailable; deterministic keywords remain active."
+      );
+    } finally {
+      setIsEnrichingKeywords(false);
+    }
+  };
 
   const handleGenerateResume = async () => {
     if (!job || !baseProfile || !baseStructured || !beforeSnapshot) return;
@@ -1379,16 +1416,38 @@ export function TailoringSessionDrawer({
                             sent to AI or fabricated.
                           </p>
                         </div>
-                        {selectedKeywords.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => setSelectedKeywords([])}
-                            className="text-xs font-semibold text-sky-deep hover:underline"
-                          >
-                            Clear ({selectedKeywords.length})
-                          </button>
-                        )}
+                        <div className="flex flex-wrap items-center gap-2">
+                          {isByokConfigured && (
+                            <button
+                              type="button"
+                              disabled={isEnrichingKeywords}
+                              onClick={() => void handleEnrichKeywordsWithAi()}
+                              className="inline-flex items-center gap-1 rounded-full border border-sky-deep/30 bg-sky-soft/50 px-2.5 py-1 text-[11px] font-semibold text-sky-deep transition-colors hover:bg-sky-soft disabled:opacity-50"
+                            >
+                              {isEnrichingKeywords
+                                ? "Enriching…"
+                                : enrichedKeywords.length > 0
+                                  ? `AI-enriched (+${enrichedKeywords.length})`
+                                  : "Enrich with AI"}
+                            </button>
+                          )}
+                          {selectedKeywords.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setSelectedKeywords([])}
+                              className="text-xs font-semibold text-sky-deep hover:underline"
+                            >
+                              Clear ({selectedKeywords.length})
+                            </button>
+                          )}
+                        </div>
                       </div>
+
+                      {enrichNotice && (
+                        <p className="text-[11px] font-medium text-sky-deep">
+                          {enrichNotice}
+                        </p>
+                      )}
 
                       {beforeSnapshot.checklist.presentKeywords.length > 0 && (
                         <div>
@@ -1565,8 +1624,8 @@ export function TailoringSessionDrawer({
                             Connect AI to start AI tailoring
                           </p>
                           <p className="mt-0.5 text-xs text-slate">
-                            Connect OpenRouter (free models available) or an AI provider key once —
-                            verified live and stored encrypted in Supabase.
+                            Paste a direct Google Gemini, Anthropic, or OpenAI API key once —
+                            auto-detected, verified live, and encrypted server-side.
                           </p>
                         </div>
                         <button

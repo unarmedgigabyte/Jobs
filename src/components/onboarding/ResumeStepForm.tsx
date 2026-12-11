@@ -20,7 +20,11 @@ import {
   type StructuredProjectEntry,
   type StructuredResumeContent,
 } from "@/lib/structured-resume";
-import { DEGREE_OPTIONS, FIELD_OF_STUDY_OPTIONS } from "@/lib/structured-inputs";
+import {
+  DEGREE_OPTIONS,
+  FIELD_OF_STUDY_OPTIONS,
+  togglePresentEndDateState,
+} from "@/lib/structured-inputs";
 import type { PdfStyleProfile } from "@/lib/pdf/style-dna";
 import type { LocationOption } from "@/lib/location-types";
 import { LocationSearchInput } from "@/components/geo";
@@ -32,7 +36,6 @@ import {
 import { FIELD, LABEL } from "@/lib/field-styles";
 import { SubmitButton } from "@/components/ui/SubmitButton";
 import { CTA_FULL } from "@/lib/cta-styles";
-import { useByokStatus } from "@/lib/llm/byok-client";
 
 const MAX_RESUME_FILE_BYTES = 10 * 1024 * 1024;
 
@@ -92,11 +95,8 @@ export function ResumeStepForm({
     initialDraft.styleProfile ?? null
   );
   const [parsing, setParsing] = useState(false);
-  const [reParsingAi, setReParsingAi] = useState(false);
   const [parseSuccess, setParseSuccess] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
-  const { status: byokStatus } = useByokStatus();
-  const hasAiConnection = byokStatus.configured;
   const [languageProficiencies, setLanguageProficiencies] = useState<LanguageProficiencyEntry[]>(
     () => normalizeLanguageProficiencies(initialDraft.languageProficiencies)
   );
@@ -108,6 +108,7 @@ export function ResumeStepForm({
   );
 
   const [structured, setStructured] = useState<StructuredResumeContent>(initialStructured);
+  const [previousEndDates, setPreviousEndDates] = useState<Record<string, string>>({});
   const [skillDraft, setSkillDraft] = useState("");
   const [geoHints, setGeoHints] = useState({
     city: initialDraft.city ?? "",
@@ -175,38 +176,6 @@ export function ResumeStepForm({
     }));
     setShowManualEditor(true);
     setParseSuccess(true);
-  }
-
-  async function handleSmartReparseWithAi() {
-    const rawText = geoHints.rawText.trim();
-    if (!rawText || !hasAiConnection || parsing || reParsingAi) return;
-
-    setParseError(null);
-    setReParsingAi(true);
-    try {
-      const res = await fetch("/api/cv/reparse-ai", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ rawText }),
-      });
-      const data = await res.json().catch(() => null);
-
-      if (!res.ok || !data || typeof data !== "object" || typeof data.error === "string") {
-        setParseError(
-          typeof data?.error === "string" && data.error.trim()
-            ? data.error
-            : `Smart Re-parse with AI failed (HTTP ${res.status}).`
-        );
-        return;
-      }
-
-      applyParsedCvPayload(data as Record<string, unknown>, true);
-    } catch (err) {
-      console.error("Smart Re-parse with AI failed:", err);
-      setParseError("Network error during Smart Re-parse with AI. Please try again.");
-    } finally {
-      setReParsingAi(false);
-    }
   }
 
   async function handleFile(e: ChangeEvent<HTMLInputElement>) {
@@ -320,6 +289,12 @@ export function ResumeStepForm({
   }
 
   function removeExperience(id: string) {
+    setPreviousEndDates((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     setStructured((prev) => ({
       ...prev,
       experience: prev.experience.filter((entry) => entry.id !== id),
@@ -672,21 +647,6 @@ export function ResumeStepForm({
                 <strong>{structured.skills.length}</strong> skills. Review or edit anything below.
               </span>
             </div>
-            {geoHints.rawText.trim() && (
-              <button
-                type="button"
-                onClick={handleSmartReparseWithAi}
-                disabled={!hasAiConnection || parsing || reParsingAi}
-                title={
-                  hasAiConnection
-                    ? "Re-extract complex multi-column or stylized layouts using your AI Connection"
-                    : "Configure an AI Connection in Settings to enable Smart Re-parse with AI"
-                }
-                className="shrink-0 rounded-full border border-sky-deep/30 bg-white px-3 py-1 text-[11px] font-semibold text-sky-deep shadow-2xs transition-colors hover:bg-sky-soft/60 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {reParsingAi ? "Re-parsing with AI…" : "Smart Re-parse with AI"}
-              </button>
-            )}
           </div>
         )}
 
@@ -940,20 +900,36 @@ export function ResumeStepForm({
                           <MonthYearPicker
                             label="End date"
                             value={entry.current ? "Present" : entry.endDate}
-                            onChange={(nextDate) =>
+                            onChange={(nextDate) => {
+                              const isNextPresent = nextDate.trim().toLowerCase() === "present";
+                              if (!isNextPresent) {
+                                setPreviousEndDates((prev) => ({
+                                  ...prev,
+                                  [entry.id]: nextDate,
+                                }));
+                              }
                               updateExperience(entry.id, {
                                 endDate: nextDate,
-                                current: nextDate.toLowerCase() === "present",
-                              })
-                            }
+                                current: isNextPresent,
+                              });
+                            }}
                             statusMode="present"
                             isStatusActive={entry.current}
-                            onStatusToggle={(active) =>
+                            onStatusToggle={(active) => {
+                              const nextState = togglePresentEndDateState(
+                                { current: entry.current, endDate: entry.endDate },
+                                previousEndDates[entry.id],
+                                active
+                              );
+                              setPreviousEndDates((prev) => ({
+                                ...prev,
+                                [entry.id]: nextState.previousEndDate,
+                              }));
                               updateExperience(entry.id, {
-                                current: active,
-                                endDate: active ? "Present" : "",
-                              })
-                            }
+                                current: nextState.current,
+                                endDate: nextState.endDate,
+                              });
+                            }}
                           />
                         </div>
                       </div>

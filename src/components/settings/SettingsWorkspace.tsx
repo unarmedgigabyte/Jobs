@@ -402,7 +402,7 @@ export function SettingsWorkspace({
         <div className="mb-5 border-b border-line pb-4">
           <h2 className="text-base font-semibold text-ink">AI Connection</h2>
           <p className="mt-0.5 text-xs text-slate">
-            Connect OpenRouter OAuth, Google AI Studio, or direct Anthropic/OpenAI keys. Credentials are encrypted server-side.
+            Paste a direct Google Gemini, Anthropic, or OpenAI API key. FlowFRU auto-detects your provider, discovers live models, and encrypts your key server-side.
           </p>
         </div>
         <AiConnectionPanel returnTo="/settings" />

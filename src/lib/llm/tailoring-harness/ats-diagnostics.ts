@@ -4,11 +4,15 @@
  * FlowFRU's canonical 4-axis Match Score (`src/lib/scoring.ts`).
  */
 
-import { computeMultidimensionalMatchScore, type ScoringOptions } from "@/lib/scoring";
-import { hasSkillToken } from "@/lib/skill-match";
+import {
+  evaluateUnifiedJobMatch,
+  matcherHasSkillOrAlias,
+  type ScoringOptions,
+} from "@/lib/scoring";
+import { createSkillMatcher, hasSkillToken } from "@/lib/skill-match";
 import { serializeStructuredResumeToMarkdown } from "@/lib/structured-resume";
 import type { JobPosting, ResumeProfile, StructuredResumeContent } from "@/lib/types";
-import { buildKeywordChecklist, type KeywordChecklistSummary } from "../tailoring-engine";
+import type { KeywordChecklistSummary } from "../tailoring-engine";
 import { computeWritingReport } from "./writing-quality";
 import type {
   AtsDiagnostics,
@@ -161,17 +165,33 @@ export function computeAtsDiagnostics(
   structured: StructuredResumeContent,
   job: Partial<JobPosting>,
   checklist: KeywordChecklistSummary,
-  headline?: string | null
+  headline?: string | null,
+  parsedSkills?: readonly string[]
 ): AtsDiagnostics {
   const keywordMatch = computeKeywordCoveragePct(checklist);
 
   const requiredSkills = (job.requiredSkills ?? []).filter(Boolean);
   const fullText = serializeStructuredResumeToMarkdown(structured);
+  const mergedSkills = Array.from(
+    new Set([
+      ...(Array.isArray(parsedSkills) ? parsedSkills : []),
+      ...structured.skills,
+    ])
+  );
+  const mergedSkillsSet = new Set(mergedSkills.map((s) => s.trim().toLowerCase()));
+  const skillsCorpusMatcher = createSkillMatcher(
+    `${fullText}\n${mergedSkills.join("\n")}`
+  );
+
   let skillsCoverage = keywordMatch;
   if (requiredSkills.length > 0) {
-    const matchedCount = requiredSkills.filter((skill) =>
-      hasSkillToken(fullText, skill)
-    ).length;
+    const matchedCount = requiredSkills.filter((skill) => {
+      const lower = skill.trim().toLowerCase();
+      return (
+        mergedSkillsSet.has(lower) ||
+        matcherHasSkillOrAlias(skillsCorpusMatcher, skill)
+      );
+    }).length;
     skillsCoverage = Math.round((matchedCount / requiredSkills.length) * 100);
   }
 
@@ -241,17 +261,31 @@ export function computeAtsDiagnostics(
 export function computeHarnessDiagnosticsSnapshot(params: {
   structured: StructuredResumeContent;
   markdown?: string;
-  profileMeta: Pick<ResumeProfile, "id" | "name" | "targetRole">;
+  profileMeta: Pick<ResumeProfile, "id" | "name" | "targetRole"> & {
+    parsedSkills?: string[];
+  };
   job: Partial<JobPosting>;
   scoringOptions?: ScoringOptions;
+  extraKeywords?: readonly string[];
   language?: string;
 }): HarnessDiagnosticsSnapshot {
-  const { structured, profileMeta, job, scoringOptions, language = "en" } =
-    params;
+  const {
+    structured,
+    profileMeta,
+    job,
+    scoringOptions,
+    extraKeywords,
+    language = "en",
+  } = params;
 
   const effectiveMarkdown =
     params.markdown?.trim() || serializeStructuredResumeToMarkdown(structured);
-  const parsedSkills = [...structured.skills];
+  const parsedSkills = Array.from(
+    new Set([
+      ...(Array.isArray(profileMeta.parsedSkills) ? profileMeta.parsedSkills : []),
+      ...structured.skills,
+    ])
+  );
 
   const ephemeralProfile: ResumeProfile = {
     id: profileMeta.id,
@@ -263,28 +297,39 @@ export function computeHarnessDiagnosticsSnapshot(params: {
     updatedAt: new Date().toISOString(),
   };
 
-  const breakdown = computeMultidimensionalMatchScore(
+  const mergedExtraKeywords = [
+    ...(scoringOptions?.extraKeywords ?? []),
+    ...(extraKeywords ?? []),
+  ];
+  const effectiveScoringOptions: ScoringOptions | undefined =
+    scoringOptions || mergedExtraKeywords.length > 0
+      ? {
+          ...scoringOptions,
+          ...(mergedExtraKeywords.length > 0
+            ? { extraKeywords: mergedExtraKeywords }
+            : {}),
+        }
+      : undefined;
+
+  const unified = evaluateUnifiedJobMatch(
     ephemeralProfile,
     job,
-    scoringOptions
+    effectiveScoringOptions
   );
-  const checklist = buildKeywordChecklist(
-    { content: effectiveMarkdown, parsedSkills },
-    job
-  );
-  const keywordCoveragePct = computeKeywordCoveragePct(checklist);
+  const keywordCoveragePct = computeKeywordCoveragePct(unified.checklist);
   const writingReport = computeWritingReport(structured, language);
   const ats = computeAtsDiagnostics(
     structured,
     job,
-    checklist,
-    profileMeta.targetRole
+    unified.checklist,
+    profileMeta.targetRole,
+    parsedSkills
   );
 
   return {
-    matchScore: breakdown.overall,
-    breakdown,
-    checklist,
+    matchScore: unified.matchScore,
+    breakdown: unified.breakdown,
+    checklist: unified.checklist,
     keywordCoveragePct,
     writingReport,
     ats,
