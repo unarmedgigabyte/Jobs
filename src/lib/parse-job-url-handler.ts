@@ -15,8 +15,9 @@ function json(body: Record<string, unknown>, status: number): NextResponse {
 /**
  * Authenticated, SSRF-hardened Job Posting URL auto-extraction endpoint.
  * Resolves official public ATS JSON APIs first, falls back to schema.org/JobPosting
- * JSON-LD and OpenGraph metadata, and returns a graceful non-blocking fallback
- * for bot-protected portals (LinkedIn, Indeed, Glassdoor, Cloudflare challenges).
+ * JSON-LD, semantic HTML readability (<main>/<article>/headings), and OpenGraph
+ * metadata, and returns a graceful non-blocking fallback for bot-protected portals
+ * (LinkedIn, Indeed, Glassdoor, Cloudflare challenges).
  */
 export async function handlePostParseJobUrl(
   request: NextRequest,

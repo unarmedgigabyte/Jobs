@@ -15,6 +15,7 @@ import {
   upsertJobPostingInFeed,
   type CandidateDashboardContext,
 } from "@/lib/dashboard-jobs";
+import type { FeedPageSize } from "@/lib/feed-pagination";
 import { JobBoard } from "./JobBoard";
 import { CvPanel } from "./CvPanel";
 import { ManualJobEntryModal } from "./ManualJobEntryModal";
@@ -22,6 +23,10 @@ import { TailoringSessionDrawer } from "@/components/cv";
 
 export interface DashboardWorkspaceProps {
   jobs: JobPosting[];
+  initialPage?: number;
+  initialPageSize?: FeedPageSize;
+  totalCount?: number;
+  totalPages?: number;
   totalPublicJobs?: number;
   hasMorePublicJobs?: boolean;
   fullName: string | null;
@@ -41,6 +46,10 @@ export interface DashboardWorkspaceProps {
 
 export function DashboardWorkspace({
   jobs,
+  initialPage,
+  initialPageSize,
+  totalCount,
+  totalPages,
   totalPublicJobs,
   hasMorePublicJobs = false,
   fullName,
@@ -175,6 +184,10 @@ export function DashboardWorkspace({
       >
         <JobBoard
           jobs={feedJobs}
+          initialPage={initialPage}
+          initialPageSize={initialPageSize}
+          totalCount={totalCount}
+          totalPages={totalPages}
           totalPublicJobs={totalPublicJobs}
           hasMorePublicJobs={hasMorePublicJobs}
           profiles={profiles}
