@@ -185,7 +185,7 @@ function renderStructuredAtsVectorPdf(
 
   const doc = new jsPDF({
     unit: "pt",
-    format: "letter",
+    format: style.pageSize === "a4" ? "a4" : "letter",
   });
 
   doc.setProperties({
@@ -198,7 +198,13 @@ function renderStructuredAtsVectorPdf(
     creator: "FlowFRU ATS Vector PDF",
   });
 
-  const margin = preset.margin;
+  const baseMargin =
+    typeof style.marginPt === "number" &&
+    Number.isFinite(style.marginPt) &&
+    preset === DEFAULT_PDF_LAYOUT_PRESET
+      ? Math.max(24, Math.min(64, Math.round(style.marginPt)))
+      : preset.margin;
+  const margin = baseMargin;
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
   const contentWidth = pageWidth - margin * 2;
@@ -595,9 +601,10 @@ export function generateAtsVectorPdf(
     return generateStructuredAtsVectorPdf(resumeInput, options);
   }
   const resumeMarkdown = resumeInput;
+  const style = mergePdfStyleProfile(options.styleProfile, options.styleOverrides);
   const doc = new jsPDF({
     unit: "pt",
-    format: "letter",
+    format: style.pageSize === "a4" ? "a4" : "letter",
   });
 
   // ATS Vector PDF metadata

@@ -515,7 +515,8 @@ export function ResumeProfileManager({
 
       const createPayload = buildParsedCvCreatePayload(data, file.name, profiles.length);
       const styleProfile = (data.styleProfile as PdfStyleProfile | undefined) ?? null;
-      const originalPdfFile = lowerName.endsWith(".pdf") ? file : undefined;
+      const originalPdfFile =
+        lowerName.endsWith(".pdf") || lowerName.endsWith(".docx") ? file : undefined;
 
       if (profiles.length >= MAX_RESUME_PROFILES) {
         openSlotReplacementPicker({

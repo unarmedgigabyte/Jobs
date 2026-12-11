@@ -132,6 +132,9 @@ export type ResumeProfile = {
   isActive?: boolean;
   isMaster?: boolean;
   originalFilePath?: string | null;
+  originalFileMime?: string | null;
+  originalFileName?: string | null;
+  originalDocxPath?: string | null;
   styleProfile?: PdfStyleProfile | null;
   hasUserEdits?: boolean;
   createdAt?: string;
@@ -147,6 +150,9 @@ export type CloudResumeProfile = {
   isActive: boolean;
   isMaster: boolean;
   originalFilePath?: string | null;
+  originalFileMime?: string | null;
+  originalFileName?: string | null;
+  originalDocxPath?: string | null;
   styleProfile?: PdfStyleProfile | null;
   hasUserEdits?: boolean;
   createdAt: string;

@@ -32,6 +32,8 @@ export type OnboardingDraft = {
   resumeFileName?: string;
   styleProfile?: PdfStyleProfile | null;
   originalFilePath?: string | null;
+  originalFileMime?: string | null;
+  originalDocxPath?: string | null;
 
   // Step 2 — Contact & Location
   address?: string;

@@ -220,6 +220,7 @@ export function ResumeStepForm({
             ? data.error
             : `Failed to parse resume (HTTP ${res.status}). Please upload a valid .pdf or .docx file.`
         );
+        e.target.value = "";
         return;
       }
 
@@ -228,9 +229,9 @@ export function ResumeStepForm({
       console.error("Resume parse failed:", err);
       setParseSuccess(false);
       setParseError("Network error while parsing your resume. Please try again.");
+      e.target.value = "";
     } finally {
       setParsing(false);
-      e.target.value = "";
     }
   }
 
@@ -584,7 +585,7 @@ export function ResumeStepForm({
               <p className="text-xs text-slate">
                 {parsing
                   ? "Extracting structured experience, education, projects, and skills…"
-                  : "Up to 10 MB · Parsed privately in memory (file is never stored)"}
+                  : "Up to 10 MB · Original .pdf or .docx preserved privately for layout fidelity"}
               </p>
             </div>
             <input

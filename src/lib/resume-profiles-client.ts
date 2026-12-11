@@ -148,6 +148,8 @@ export function buildResumePdfDownloadUrl(
     company?: string;
     jobTitle?: string;
     fileName?: string;
+    pageSize?: "letter" | "a4";
+    format?: "pdf" | "docx" | "html";
   } = {}
 ): string {
   const params = new URLSearchParams();
@@ -156,6 +158,8 @@ export function buildResumePdfDownloadUrl(
   if (options.company) params.set("company", options.company);
   if (options.jobTitle) params.set("jobTitle", options.jobTitle);
   if (options.fileName) params.set("fileName", options.fileName);
+  if (options.pageSize) params.set("pageSize", options.pageSize);
+  if (options.format) params.set("format", options.format);
   const qs = params.toString();
   return `/api/resumes/${encodeURIComponent(id)}/pdf${qs ? `?${qs}` : ""}`;
 }
