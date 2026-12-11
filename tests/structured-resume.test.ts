@@ -53,6 +53,8 @@ test("additive language proficiency migration and setup-supabase-db.ts register 
     "supabase/migrations/20261203000002_private_external_jobs_rls.sql",
     "supabase/migrations/20261203000003_wave3_resume_pdf_fidelity.sql",
     "supabase/migrations/20261203000004_private_external_jobs_partial_unique.sql",
+    "supabase/migrations/20261207000001_screening_defaults.sql",
+    "supabase/migrations/20261207000002_high_volume_discovery_and_email_apply.sql",
   ];
   assert.deepEqual(
     setupMod.SUPABASE_MIGRATION_FILES?.slice(0, expectedPrefix.length),

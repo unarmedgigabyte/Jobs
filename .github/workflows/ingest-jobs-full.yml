@@ -1,0 +1,71 @@
+name: Scheduled Job Ingest Pipeline (Full 12h & Discovery)
+
+on:
+  schedule:
+    # Full zero-cost catalog & automated board discovery sync every 12 hours (00:00 and 12:00 UTC)
+    # Polls heavy Layer 1 (open-jobs), all Layer 2 feeds, full static + dynamic Company Watchlist,
+    # free public-index ATS board discovery (Common Crawl CDX, open-jobs, GitHub directories),
+    # and optional Search API ATS + public recruiter "hiring" discovery when keys are configured.
+    - cron: "0 */12 * * *"
+  workflow_dispatch:
+    inputs:
+      sector:
+        description: "Optional sector filter (data, tech, or all)"
+        required: false
+        default: "all"
+      exclude_global_remote:
+        description: "Skip global middleman remote boards on this run"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ingest-jobs-full
+  cancel-in-progress: false
+
+jobs:
+  ingest-jobs-full:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Run full 12h Ingest Pipeline & automated ATS discovery sync
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          APP_URL: ${{ secrets.APP_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          # Optional Search API secrets for automated ATS & public recruiter "hiring" discovery
+          BRAVE_SEARCH_API_KEY: ${{ secrets.BRAVE_SEARCH_API_KEY }}
+          SERPER_API_KEY: ${{ secrets.SERPER_API_KEY }}
+          SECTOR_INPUT: ${{ inputs.sector }}
+          EXCLUDE_GLOBAL_REMOTE: ${{ inputs.exclude_global_remote }}
+        run: |
+          set -euo pipefail
+
+          # Preferred path: direct service-role CLI sync (no serverless HTTP timeout)
+          if [ -n "${NEXT_PUBLIC_SUPABASE_URL:-}" ] && [ -n "${SUPABASE_SERVICE_ROLE_KEY:-}" ]; then
+            npm ci --no-audit --no-fund
+            ARGS=(--cadence full)
+            if [ -n "${SECTOR_INPUT:-}" ] && [ "${SECTOR_INPUT}" != "all" ]; then
+              ARGS+=(--sector "${SECTOR_INPUT}")
+            fi
+            if [ "${EXCLUDE_GLOBAL_REMOTE:-false}" = "true" ]; then
+              ARGS+=(--exclude-global-remote)
+            fi
+            npx tsx scripts/sync-jobs.ts "${ARGS[@]}"
+            exit 0
+          fi
+
+          # Fallback path: secret-authenticated POST /api/jobs/sync (shared script)
+          bash scripts/ci-trigger-sync.sh full

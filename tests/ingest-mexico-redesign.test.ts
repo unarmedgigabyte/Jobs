@@ -786,16 +786,22 @@ test("POST /api/jobs/sync forwards cadence and maxQueries under CRON_SECRET auth
   assert.equal(capturedOptions[0].maxQueries, MAX_LAYER3_QUERIES_PER_RUN);
   assert.equal(capturedOptions[0].excludeGlobalRemoteBoards, true);
 
-  // Dual zero-cost GitHub Actions workflows exist with 6h direct & daily quota schedules
+  // Split zero-cost GitHub Actions workflows exist with 2h fast, 12h full, and manual quota schedules
   const root = process.cwd();
-  const directWfPath = join(root, ".github", "workflows", "ingest-jobs.yml");
+  const fastWfPath = join(root, ".github", "workflows", "ingest-jobs.yml");
+  const fullWfPath = join(root, ".github", "workflows", "ingest-jobs-full.yml");
   const quotaWfPath = join(root, ".github", "workflows", "ingest-jobs-quota.yml");
-  assert.equal(existsSync(directWfPath), true);
+  assert.equal(existsSync(fastWfPath), true);
+  assert.equal(existsSync(fullWfPath), true);
   assert.equal(existsSync(quotaWfPath), true);
 
-  const directWf = readFileSync(directWfPath, "utf8");
-  assert.match(directWf, /0 \*\/6 \* \* \*/);
-  assert.match(directWf, /cadence.*direct|--cadence direct/);
+  const fastWf = readFileSync(fastWfPath, "utf8");
+  assert.match(fastWf, /0 \*\/2 \* \* \*/);
+  assert.match(fastWf, /CADENCE_INPUT:-fast|--cadence fast/);
+
+  const fullWf = readFileSync(fullWfPath, "utf8");
+  assert.match(fullWf, /0 \*\/12 \* \* \*/);
+  assert.match(fullWf, /cadence.*full|--cadence full/);
 
   const quotaWf = readFileSync(quotaWfPath, "utf8");
   assert.match(quotaWf, /workflow_dispatch:/);

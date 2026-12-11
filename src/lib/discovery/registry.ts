@@ -41,7 +41,7 @@ export type {
   SmartRecruitersAdapterConfig,
 };
 
-export type CompanyRegistrationOptions =
+export type CompanyRegistrationOptions = (
   | ({ type: "workday" } & WorkdayAdapterConfig)
   | ({ type: "safran-drupal" } & SafranAdapterConfig & { id: string; name: string; sector: string })
   | ({ type: "greenhouse" } & GreenhouseAdapterConfig)
@@ -49,7 +49,11 @@ export type CompanyRegistrationOptions =
   | ({ type: "successfactors" } & SuccessFactorsAdapterConfig)
   | ({ type: "ashby" } & AshbyAdapterConfig)
   | ({ type: "workable" } & WorkableAdapterConfig)
-  | ({ type: "smartrecruiters" } & SmartRecruitersAdapterConfig);
+  | ({ type: "smartrecruiters" } & SmartRecruitersAdapterConfig)
+) & {
+  /** High-priority employer included in the 2-hour fast cadence. */
+  priority?: boolean;
+};
 
 export interface AdapterFilterCriteria {
   sector?: string;
@@ -64,6 +68,27 @@ export interface AdapterFilterCriteria {
 
 export function resolveAdapterCadence(adapter: JobAdapter): IngestCadence {
   return adapter.cadence ?? (adapter.layer === 3 ? "quota" : "direct");
+}
+
+export function matchesAdapterCadence(
+  adapter: JobAdapter,
+  cadence: IngestCadence
+): boolean {
+  const resolved = resolveAdapterCadence(adapter);
+  if (cadence === "quota") {
+    return resolved === "quota";
+  }
+  if (resolved === "quota") {
+    return false;
+  }
+  if (cadence === "fast") {
+    if (adapter.cadence === "fast") return true;
+    if (adapter.layer === 2 && adapter.sourceKind === "latam_feed") return true;
+    if (adapter.layer === 4 && adapter.priority === true) return true;
+    return false;
+  }
+  // "full" and legacy "direct" include all non-quota adapters (Layers 1, 2, 4).
+  return true;
 }
 
 function normalizeCountryToken(value?: string): string {
@@ -125,7 +150,7 @@ export class AdapterRegistry {
       if (enabledOnly && a.enabled === false) return false;
       if (criteria.id && a.id.toLowerCase() !== criteria.id.toLowerCase()) return false;
       if (criteria.layer !== undefined && a.layer !== criteria.layer) return false;
-      if (criteria.cadence && resolveAdapterCadence(a) !== criteria.cadence) return false;
+      if (criteria.cadence && !matchesAdapterCadence(a, criteria.cadence)) return false;
       if (excludedKinds && a.sourceKind && excludedKinds.has(a.sourceKind)) return false;
       if (
         criteria.sector &&
@@ -210,6 +235,13 @@ export class AdapterRegistry {
         const _exhaustiveCheck: never = options;
         throw new Error(`Unsupported adapter type: ${JSON.stringify(_exhaustiveCheck)}`);
       }
+    }
+    if (options.priority !== undefined) {
+      Object.defineProperty(adapter, "priority", {
+        value: options.priority,
+        enumerable: true,
+        configurable: true,
+      });
     }
     this.register(adapter);
     return adapter;
