@@ -378,6 +378,7 @@ export async function handleDownloadResumePdf(
       templateFormatParam === "custom"
         ? templateFormatParam
         : undefined;
+    const candidateName = url.searchParams.get("candidateName") ?? undefined;
     const company = url.searchParams.get("company") ?? undefined;
     const jobTitle = url.searchParams.get("jobTitle") ?? profile.targetRole;
     const fileNameParam = url.searchParams.get("fileName") ?? undefined;
@@ -404,6 +405,7 @@ export async function handleDownloadResumePdf(
     }
 
     const { doc, fileName } = buildCvPdfExport(profile, {
+      candidateName,
       company,
       jobTitle,
       templateFormat,

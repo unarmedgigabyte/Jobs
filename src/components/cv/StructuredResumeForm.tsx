@@ -20,7 +20,11 @@ import {
   type StructuredResumeContact,
   type StructuredResumeContent,
 } from "@/lib/structured-resume";
-import { DEGREE_OPTIONS, FIELD_OF_STUDY_OPTIONS } from "@/lib/structured-inputs";
+import {
+  DEGREE_OPTIONS,
+  FIELD_OF_STUDY_OPTIONS,
+  togglePresentEndDateState,
+} from "@/lib/structured-inputs";
 import { LocationSearchInput } from "@/components/geo";
 import { BilingualCombobox, MonthYearPicker } from "@/components/forms";
 
@@ -66,6 +70,7 @@ export const StructuredResumeForm = memo(function StructuredResumeForm({
   const [collapsedSections, setCollapsedSections] = useState<
     Partial<Record<StructuredResumeSectionKey, boolean>>
   >({});
+  const [previousEndDates, setPreviousEndDates] = useState<Record<string, string>>({});
 
   const show = (key: StructuredResumeSectionKey) => visibleSections.includes(key);
   const toggleSection = (key: StructuredResumeSectionKey) => {
@@ -133,6 +138,14 @@ export const StructuredResumeForm = memo(function StructuredResumeForm({
   };
 
   const removeExperience = (index: number) => {
+    const removed = value.experience[index];
+    const removedKey = removed?.id || `exp-${index}`;
+    setPreviousEndDates((prev) => {
+      if (!(removedKey in prev)) return prev;
+      const next = { ...prev };
+      delete next[removedKey];
+      return next;
+    });
     onChange({
       ...value,
       experience: value.experience.filter((_, idx) => idx !== index),
@@ -555,20 +568,38 @@ export const StructuredResumeForm = memo(function StructuredResumeForm({
                       <MonthYearPicker
                         label="End date"
                         value={entry.current ? "Present" : entry.endDate}
-                        onChange={(nextDate) =>
+                        onChange={(nextDate) => {
+                          const entryKey = entry.id || `exp-${expIdx}`;
+                          const isNextPresent = nextDate.trim().toLowerCase() === "present";
+                          if (!isNextPresent) {
+                            setPreviousEndDates((prev) => ({
+                              ...prev,
+                              [entryKey]: nextDate,
+                            }));
+                          }
                           updateExperience(expIdx, {
                             endDate: nextDate,
-                            current: nextDate.toLowerCase() === "present",
-                          })
-                        }
+                            current: isNextPresent,
+                          });
+                        }}
                         statusMode="present"
                         isStatusActive={entry.current}
-                        onStatusToggle={(active) =>
+                        onStatusToggle={(active) => {
+                          const entryKey = entry.id || `exp-${expIdx}`;
+                          const nextState = togglePresentEndDateState(
+                            { current: entry.current, endDate: entry.endDate },
+                            previousEndDates[entryKey],
+                            active
+                          );
+                          setPreviousEndDates((prev) => ({
+                            ...prev,
+                            [entryKey]: nextState.previousEndDate,
+                          }));
                           updateExperience(expIdx, {
-                            current: active,
-                            endDate: active ? "Present" : "",
-                          })
-                        }
+                            current: nextState.current,
+                            endDate: nextState.endDate,
+                          });
+                        }}
                         compact
                       />
                     </div>
