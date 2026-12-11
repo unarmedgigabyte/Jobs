@@ -1,5 +1,9 @@
 import sectorsData from "../../config/sectors.json";
 import { hasSkillToken, stripDiacritics } from "./skill-match";
+import {
+  BOILERPLATE_SENTENCE_RE,
+  classifyJobHeadingSection,
+} from "./job-description";
 
 export interface HubDefinition {
   id: string;
@@ -544,17 +548,67 @@ export function detectItarRestrictions(text: string): boolean {
   return itarPatterns.some((pattern) => pattern.test(lower));
 }
 
-const ZERO_EXPERIENCE_SIGNAL_RE =
-  /\b(?:sin\s+experiencia(?:\s+previa)?|no\s+(?:prior\s+)?experience\s+(?:required|needed)|0\s*(?:to|a|-|–|—)?\s*0?\s*(?:years?|yrs?|anos?)\s+(?:of\s+|de\s+)?(?:experience|experiencia)|recien\s+egresad[oa]s?|recien\s+graduad[oa]s?|primer\s+empleo|becari[oa]s?|practicantes?|pasantes?|practicas\s+profesionales|estadias\s+profesionales|new\s+grad(?:uate)?s?|(?<!\b(?:mentor|mentoring|manage|managing|supervise|supervising|lead|leading|train|training|coach|coaching|guide|guiding)\s+)interns?\b|\binternships?\b)/i;
+const SPELLED_NUMBER_MAP: Record<string, number> = {
+  zero: 0,
+  cero: 0,
+  one: 1,
+  un: 1,
+  uno: 1,
+  una: 1,
+  two: 2,
+  dos: 2,
+  three: 3,
+  tres: 3,
+  four: 4,
+  cuatro: 4,
+  five: 5,
+  cinco: 5,
+  six: 6,
+  seis: 6,
+  seven: 7,
+  siete: 7,
+  eight: 8,
+  ocho: 8,
+  nine: 9,
+  nueve: 9,
+  ten: 10,
+  diez: 10,
+  eleven: 11,
+  once: 11,
+  twelve: 12,
+  doce: 12,
+  thirteen: 13,
+  trece: 13,
+  fourteen: 14,
+  catorce: 14,
+  fifteen: 15,
+  quince: 15,
+  twenty: 20,
+  veinte: 20,
+};
 
-const YEARS_CANDIDATE_RE =
-  /\b(\d{1,2})\+?\s*(?:(?:to|a|-|–|—)\s*(\d{1,2})\+?\s*)?(?:years?|yrs?|anos?)\b/gi;
+const SPELLED_NUMBER_ALT = Object.keys(SPELLED_NUMBER_MAP)
+  .sort((a, b) => b.length - a.length)
+  .join("|");
+
+const YEAR_COUNT_TOKEN = `(?:\\d{1,2}|${SPELLED_NUMBER_ALT})`;
+
+const ZERO_EXPERIENCE_SIGNAL_RE =
+  /\b(?:sin\s+experiencia(?:\s+previa)?|no\s+(?:prior\s+)?experience\s+(?:required|needed)|0\s*(?:to|a|-|–|—)?\s*0?\s*(?:years?|yrs?|anos?)\s+(?:of\s+|de\s+)?(?:experience|experiencia)|recien\s+egresad[oa]s?|recien\s+graduad[oa]s?|primer\s+empleo|becari[oa]s?|practicantes?|pasantes?|practicas\s+profesionales|estadias\s+profesionales|new\s+grad(?:uate)?s?|(?<!\b(?:mentor|mentoring|manage|managing|supervise|supervising|lead|leading|train|training|coach|coaching|guide|guiding)\s+)interns?\b|(?<!\b(?:host|hosts|hosted|hosting|run|runs|running|sponsor|sponsors|sponsoring|support|supports|supporting|our|company|university|campus)\s+(?:an?\s+|the\s+|our\s+)?(?:annual\s+|summer\s+|local\s+)?)internships?\b)/i;
+
+const BOILERPLATE_INTERNSHIP_LINE_RE =
+  /\b(?:runs?|hosts?|hosted|hosting|sponsors?|supporting|celebrates?)\b[^.\n]{0,60}\binternships?\b/i;
+
+const YEARS_CANDIDATE_RE = new RegExp(
+  `\\b(${YEAR_COUNT_TOKEN})\\+?\\s*(?:(?:to|a|-|–|—)\\s*(${YEAR_COUNT_TOKEN})\\+?\\s*)?(?:\\s|-)?(?:years?|yrs?|anos?)\\b`,
+  "gi"
+);
 
 const COMPANY_AGE_PREFIX_RE =
   /\b(?:founded|established|celebrating|for\s+over|for\s+more\s+than|for\s+nearly|over\s+the\s+past|in\s+the\s+last|company\s+with|firm\s+with|organization\s+with|empresa(?:\s+[a-z]+){0,2}\s+(?:con|tiene)|compania(?:\s+[a-z]+){0,2}\s+(?:con|tiene)|grupo(?:\s+[a-z]+){0,2}\s+con|lider\s+con|durante\s+mas\s+de|desde\s+hace|hace\s+mas\s+de|mayor\s+de|edad(?:\s+de)?|minimo\s+de\s+edad)\s*(?:over\s+|more\s+than\s+|nearly\s+|mas\s+de\s+|casi\s+)?$/i;
 
 const COMPANY_AGE_SUFFIX_RE =
-  /^\s*(?:ago|old|of\s+(?:history|heritage|excellence|innovation|leadership|growth|success|service|market|operations|legacy|serving|helping|building|delivering)|in\s+(?:business|operation|the\s+market|the\s+industry|mexico|latam)|serving|de\s+(?:historia|trayectoria|liderazgo|presencia|existencia|mercado|operaciones|innovacion|excelencia|antiguedad|servicio|edad)|en\s+el\s+mercado|en\s+la\s+industria|en\s+mexico|en\s+latinoamerica|transformando|impulsando|creando|construyendo|ayudando|ofreciendo|brindando)\b/i;
+  /^\s*(?:ago|old|of\s+(?:history|heritage|excellence|innovation|leadership|growth|success|service|market|operations|legacy|serving|helping|building|delivering)|in\s+(?:business|operation|the\s+market|the\s+industry|mexico|latam|latin\s+america|existence)|serving|de\s+(?:historia|trayectoria|liderazgo|presencia|existencia|mercado|operaciones|innovacion|excelencia|antiguedad|servicio|edad)|en\s+el\s+mercado|en\s+la\s+industria|en\s+mexico|en\s+latinoamerica|transformando|impulsando|creando|construyendo|ayudando|ofreciendo|brindando)\b/i;
 
 const NON_EXPERIENCE_PREFIX_RE =
   /\b(?:vesting|cliff|contract|contrato|degree|bachelor|master|phd|diploma|licenciatura|ingenieria|university|college|convenio|fellowship|scholarship|beca|rotational|rotation)\s*(?:of|de|for|por|with|con)?\s*$/i;
@@ -566,23 +620,22 @@ const EXPERIENCE_ANCHOR_PREFIX_RE =
   /\b(?:experience|experiencia|minimum|minimo|min\.?|al\s+menos|at\s+least|requires|requiere|required|requisitos|requirements|experiencia\s+minima)\s*(?:of\s+|de\s+|minima\s+de\s+|laboral\s+de\s+|comprobable\s+de\s+|al\s+menos\s+|at\s+least\s+|mas\s+de\s+|more\s+than\s+|over\s+|:)?\s*$/i;
 
 const EXPERIENCE_ANCHOR_SUFFIX_RE =
-  /^\s*(?:of\s+|de\s+|en\s+)?(?:[a-z0-9/&-]+\s+){0,3}(?:experience|exp\.?|experiencia)\b/i;
+  /^\s*'?(?:,\s*)?(?:of\s+|de\s+|en\s+)?(?:(?:[a-z0-9/&,+'-]+\s+){0,6}(?:experience|exp\.?|experiencia)\b|(?:working|building|developing|designing|leading|managing|shipping|writing|coding|operating|maintaining|architecting|analyzing|modeling|implementing|deploying|programming|using|handling|delivering|scaling|administering|supporting|trabajando|desarrollando|construyendo|disenando|liderando|gestionando|programando|manejando|utilizando|usando|implementando|operando|analizando|administrando)\b|(?:with|using|con)\s+[a-z0-9#+.]|(?:in|en)\s+(?:a\s+|an\s+|el\s+|la\s+)?(?:data|software|tech|technology|engineering|analytics|product|backend|frontend|full[\s-]?stack|cloud|devops|sre|ml|ai|bi|sql|python|java|node|react|mobile|qa|security|cybersecurity|desarrollo|datos|analitica|ciencia|ingenieria|tecnologia|sistemas|nube|seguridad|roles?|similar|related|relevant|production|commercial|professional|enterprise|fintech|saas|ecommerce|b2b|b2c)\b)/i;
 
-const EXP_SECTION_REQUIREMENTS_RE =
-  /^(?:requirements|required(?:\s+(?:skills|qualifications|experience))?|minimum\s+qualifications|qualifications|who\s+you\s+are|what\s+you(?:'|’)?ll\s+(?:bring|need)|must\s+have|skills(?:\s*(?:&|and)\s*experience)?|requisitos(?:\s+(?:minimos|indispensables|basicos|deseados))?|perfil(?:\s+(?:buscado|requerido))?|lo\s+que\s+(?:buscamos|necesitas)|que\s+buscamos|experiencia\s+requerida)\b/i;
-
-const EXP_SECTION_ABOUT_RE =
-  /^(?:about\s+(?:us|the\s+company|our\s+company)|our\s+(?:company|mission|culture|values|story)|why\s+join\s+us|company\s+overview|acerca\s+de\s+(?:nosotros|la\s+empresa)|sobre\s+(?:nosotros|la\s+empresa)|nuestra\s+(?:cultura|mision|historia))\b/i;
-
-const EXP_SECTION_OTHER_RE =
-  /^(?:responsibilities|key\s+responsibilities|what\s+you(?:'|’)?ll\s+(?:do|be\s+doing)|about\s+(?:the|this)\s+(?:role|position)|role\s+overview|nice\s+to\s+have|preferred|benefits|compensation|what\s+we\s+offer|funciones|responsabilidades|beneficios|ofrecemos|prestaciones|descripcion\s+del\s+puesto|acerca\s+del\s+(?:rol|puesto))\b/i;
+function parseYearsCountToken(raw: string): number {
+  const lower = raw.trim().toLowerCase();
+  if (lower in SPELLED_NUMBER_MAP) {
+    return SPELLED_NUMBER_MAP[lower];
+  }
+  return Number.parseInt(lower, 10);
+}
 
 function extractAnchoredYearsFromSegment(segment: string): number | null {
   if (!segment) return null;
   YEARS_CANDIDATE_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = YEARS_CANDIDATE_RE.exec(segment)) !== null) {
-    const parsed = Number.parseInt(match[1], 10);
+    const parsed = parseYearsCountToken(match[1]);
     if (!Number.isFinite(parsed) || parsed < 0 || parsed > 25) {
       continue;
     }
@@ -590,7 +643,7 @@ function extractAnchoredYearsFromSegment(segment: string): number | null {
     const start = match.index;
     const end = start + match[0].length;
     const before = segment.slice(Math.max(0, start - 65), start);
-    const after = segment.slice(end, Math.min(segment.length, end + 55));
+    const after = segment.slice(end, Math.min(segment.length, end + 80));
 
     if (
       COMPANY_AGE_SUFFIX_RE.test(after) ||
@@ -615,8 +668,8 @@ function extractAnchoredYearsFromSegment(segment: string): number | null {
 /**
  * Extracts required years of experience from English or Spanish job text (bounded 0–25 years),
  * requiring real experience context, ignoring degree/vesting/contract/company-age numbers,
- * prioritizing Requirements over About Us, and evaluating internship/0-year signals before
- * general numeric fallback.
+ * evaluating explicit Requirements and experience-anchored clauses before zero-experience
+ * triggers, and excluding company boilerplate from zero-experience triggers.
  */
 export function extractYearsOfExperience(text: string): number | null {
   if (!text) return null;
@@ -634,13 +687,17 @@ export function extractYearsOfExperience(text: string): number | null {
   for (const rawLine of lines) {
     const line = rawLine.trim();
     if (!line) continue;
-    const headingCandidate = line.replace(/[:\-–—]+$/, "").trim();
-    if (headingCandidate.length <= 60) {
-      if (EXP_SECTION_REQUIREMENTS_RE.test(headingCandidate)) {
+    const headingCandidate = line
+      .replace(/^[¿¡•\-*\s]+/, "")
+      .replace(/[:\-–—?!]+$/, "")
+      .trim();
+    if (headingCandidate.length <= 90) {
+      const classifiedHeading = classifyJobHeadingSection(headingCandidate);
+      if (classifiedHeading === "requirements") {
         section = "requirements";
-      } else if (EXP_SECTION_ABOUT_RE.test(headingCandidate)) {
+      } else if (classifiedHeading === "boilerplate") {
         section = "about";
-      } else if (EXP_SECTION_OTHER_RE.test(headingCandidate)) {
+      } else if (classifiedHeading !== null) {
         section = "other";
       }
     }
@@ -652,18 +709,32 @@ export function extractYearsOfExperience(text: string): number | null {
     }
   }
 
+  // 1. Explicit Requirements section experience-anchored clauses
   const reqYears = extractAnchoredYearsFromSegment(reqLines.join("\n"));
   if (reqYears !== null) {
     return reqYears;
   }
 
-  if (ZERO_EXPERIENCE_SIGNAL_RE.test(folded)) {
-    return 0;
-  }
-
+  // 2. General non-boilerplate experience-anchored clauses (evaluated BEFORE zero-exp checks)
   const generalYears = extractAnchoredYearsFromSegment(generalLines.join("\n"));
   if (generalYears !== null) {
     return generalYears;
+  }
+
+  // 3. Zero-experience / internship triggers ONLY on non-boilerplate lines
+  const nonBoilerplateForZeroCheck = [...reqLines, ...generalLines]
+    .filter(
+      (line) =>
+        !BOILERPLATE_SENTENCE_RE.test(line) &&
+        !BOILERPLATE_INTERNSHIP_LINE_RE.test(line)
+    )
+    .join("\n");
+
+  if (
+    nonBoilerplateForZeroCheck &&
+    ZERO_EXPERIENCE_SIGNAL_RE.test(nonBoilerplateForZeroCheck)
+  ) {
+    return 0;
   }
 
   return null;

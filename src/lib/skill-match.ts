@@ -7,9 +7,10 @@ const GO_LANG_RE = /(?<![\p{L}\p{N}_+#.])golang(?![\p{L}\p{N}_+#]|\.[a-z0-9])/iu
 const GO_UPPER_RE =
   /(?<![\p{L}\p{N}_+#.])Go(?![\p{L}\p{N}_+#]|\.[a-z0-9])(?!\s+(?:to|live|beyond|through|into|back|with|from|on|in|for|up|down|out|about|around)\b)/u;
 
-const MAX_REGEX_CACHE_SIZE = 2048;
+const MAX_REGEX_CACHE_SIZE = 4096;
 const SKILL_REGEX_CACHE = new Map<string, RegExp>();
 const FOLDED_SKILL_CACHE = new Map<string, string>();
+const NORMALIZED_SKILL_NEEDLE_CACHE = new Map<string, string>();
 
 export function stripDiacritics(value: string): string {
   if (!NON_ASCII_RE.test(value)) return value;
@@ -37,6 +38,17 @@ function getFoldedSkill(trimmedSkill: string): string {
   }
   FOLDED_SKILL_CACHE.set(trimmedSkill, folded);
   return folded;
+}
+
+function getNormalizedSkillNeedle(foldedSkill: string): string {
+  const cached = NORMALIZED_SKILL_NEEDLE_CACHE.get(foldedSkill);
+  if (cached !== undefined) return cached;
+  const needle = foldedSkill.toLowerCase().replace(/\s+/g, " ");
+  if (NORMALIZED_SKILL_NEEDLE_CACHE.size >= MAX_REGEX_CACHE_SIZE) {
+    NORMALIZED_SKILL_NEEDLE_CACHE.clear();
+  }
+  NORMALIZED_SKILL_NEEDLE_CACHE.set(foldedSkill, needle);
+  return needle;
 }
 
 /**
@@ -95,6 +107,7 @@ export function createSkillMatcher(text: string): SkillTextMatcher {
   const raw = text;
   const foldedRaw = stripDiacritics(raw);
   const rawHasDiacritics = foldedRaw !== raw;
+  const foldedCompactLower = foldedRaw.toLowerCase().replace(/\s+/g, " ");
 
   let cleanedRaw: string | null = null;
   let foldedCleaned: string | null = null;
@@ -119,17 +132,21 @@ export function createSkillMatcher(text: string): SkillTextMatcher {
       const trimmed = skill.trim();
       if (!trimmed) return false;
 
-      const isLeadingDot = trimmed.startsWith(".");
-      const targetText = isLeadingDot ? getCleaned() : raw;
-
       // Special handling for "Go" in free text so English verbs like "go to market" or
       // "go live" do not trigger false positives; match "Golang" or standalone uppercase "Go".
       if (trimmed.length === 2 && trimmed.toLowerCase() === "go") {
-        if (GO_LANG_RE.test(targetText)) return true;
-        return GO_UPPER_RE.test(targetText);
+        if (!foldedCompactLower.includes("go")) return false;
+        if (GO_LANG_RE.test(raw)) return true;
+        return GO_UPPER_RE.test(raw);
       }
 
       const foldedSkill = getFoldedSkill(trimmed);
+      const needle = getNormalizedSkillNeedle(foldedSkill);
+      if (!foldedCompactLower.includes(needle)) {
+        return false;
+      }
+
+      const isLeadingDot = trimmed.startsWith(".");
       const foldedTarget = isLeadingDot ? getFoldedCleaned() : foldedRaw;
       return buildSkillTokenRegex(foldedSkill).test(foldedTarget);
     },

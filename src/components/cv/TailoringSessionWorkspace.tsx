@@ -7,10 +7,10 @@ import type {
   JobPosting,
   ResumeProfile,
 } from "@/lib/types";
+import { evaluateUnifiedJobMatch } from "@/lib/scoring";
 import {
   applyDiffsToResumeContent,
   areAllMissingKeywordsSelected,
-  buildKeywordChecklist,
   mergeAndSaveProfile,
   runTailoringSession,
   toggleAllMissingKeywords,
@@ -155,34 +155,13 @@ export function TailoringSessionWorkspace({
     return propActiveProfile ?? null;
   }, [profiles, selectedProfileId, propActiveProfile]);
 
-  // Extract recommended missing keywords via token-boundary matcher (hasSkillToken)
-  const checklist = useMemo(() => {
-    const handleDownloadPdf = () => {
-    if (!currentProfile) return;
-    const cloudProfile = currentProfile as CloudResumeProfile;
-    const { doc, fileName } = buildCvPdfExport(
-      {
-        name: currentProfile.name,
-        targetRole: job.title || currentProfile.targetRole,
-        content: previewMarkdown,
-        structuredContent: cloudProfile.structuredContent,
-        parsedSkills: currentProfile.parsedSkills,
-        styleProfile: cloudProfile.styleProfile ?? undefined,
-      },
-      {
-        candidateName:
-          cloudProfile.structuredContent?.contact.fullName.trim() ||
-          currentProfile.name,
-        company: job.company,
-        jobTitle: job.title || currentProfile.targetRole,
-        templateFormat: job.company ? "name-company-role" : "name-role",
-        onePageTarget,
-      }
-    );
-    doc.save(fileName);
-  };
+  const unifiedMatch = useMemo(() => {
+    if (!currentProfile) return null;
+    return evaluateUnifiedJobMatch(currentProfile, job);
+  }, [currentProfile, job]);
 
-  if (!currentProfile) {
+  const checklist = useMemo(() => {
+    if (!unifiedMatch) {
       return {
         allKeywords: [],
         presentKeywords: [],
@@ -190,8 +169,8 @@ export function TailoringSessionWorkspace({
         coverageScore: 0,
       };
     }
-    return buildKeywordChecklist(currentProfile, job);
-  }, [currentProfile, job]);
+    return unifiedMatch.checklist;
+  }, [unifiedMatch]);
 
   // Reset unchecked Keyword Checklist and previous session diffs when profile or job changes
   useEffect(() => {
@@ -203,7 +182,7 @@ export function TailoringSessionWorkspace({
 
     if (initialDiffEntries.length > 0 && currentProfile) {
       setAnalysis({
-        matchScore: checklist.coverageScore,
+        matchScore: unifiedMatch?.matchScore ?? checklist.coverageScore,
         presentKeywords: checklist.presentKeywords,
         missingKeywords: checklist.missingKeywords,
         selectedKeywords: [],
