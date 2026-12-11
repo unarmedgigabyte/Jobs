@@ -43,7 +43,6 @@ import {
 } from "@/lib/job-feed-format";
 import { normalizeGeoText } from "@/lib/countries";
 import { getGuestGatedHref } from "@/lib/redirect-next";
-import { buildAtsBrowserSearchLinks } from "@/lib/ats-browser-links";
 import {
   computeFeedTabCounts,
   FEED_TAB_DEFINITIONS,
@@ -493,16 +492,6 @@ export function JobBoard({
     candidate,
   ]);
 
-  const atsBrowserLinks = useMemo(
-    () =>
-      buildAtsBrowserSearchLinks({
-        role: searchQuery,
-        location: locationQuery,
-        sector: activeSector,
-      }),
-    [searchQuery, locationQuery, activeSector]
-  );
-
   // Keep selected Job Posting dynamically scored against the current Active Resume
   const selected = useMemo(() => {
     if (!selectedId) return null;
@@ -908,26 +897,6 @@ export function JobBoard({
               Reset
             </button>
           )}
-        </div>
-
-        {/* 1-Click Browser Google site: ATS Launch Links (zero server-side scraping) */}
-        <div className="flex flex-wrap items-center gap-1.5 border-t border-line/60 pt-2.5 text-[11px]">
-          <span className="font-semibold text-slate">Search ATS in Google:</span>
-          {atsBrowserLinks.map((link) => (
-            <a
-              key={link.id}
-              href={link.href}
-              target="_blank"
-              rel="noopener noreferrer"
-              title={`Open Google search in your browser: ${link.query}`}
-              className="inline-flex items-center gap-1 rounded-full border border-line bg-surface-raised/60 px-2.5 py-0.5 font-medium text-ink/85 transition-colors hover:border-sky-deep/40 hover:bg-sky-soft/50 hover:text-sky-deep"
-            >
-              <span>{link.label}</span>
-              <span aria-hidden="true" className="text-[10px] opacity-75">
-                ↗
-              </span>
-            </a>
-          ))}
         </div>
       </section>
 

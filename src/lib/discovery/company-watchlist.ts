@@ -33,6 +33,8 @@ export type WatchlistEntry = CompanyEntry & {
   domain: string;
   /** Employer segment for documentation and analytics. */
   category?: WatchlistCategory;
+  /** High-priority Mexico/LatAm employer polled on the 2-hour fast cadence. */
+  priority?: boolean;
   /** Retained for a future Sector but excluded from default syncs. */
   dormant?: boolean;
 };
@@ -50,6 +52,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     sector: "data",
     country: "Mexico",
     category: "bank",
+    priority: true,
   },
   {
     company: "Santander",
@@ -60,6 +63,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     sector: "data",
     country: "Mexico",
     category: "bank",
+    priority: true,
   },
   {
     company: "Citi",
@@ -70,6 +74,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     sector: "data",
     country: "Mexico",
     category: "bank",
+    priority: true,
   },
   {
     company: "Mastercard",
@@ -90,6 +95,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     sector: "data",
     country: "Mexico",
     category: "bank",
+    priority: true,
   },
   {
     company: "Capital One",
@@ -100,6 +106,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     sector: "data",
     country: "Mexico",
     category: "bank",
+    priority: true,
   },
   {
     company: "BlackRock",
@@ -193,6 +200,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     sector: "data",
     country: "Mexico",
     category: "fintech",
+    priority: true,
   },
   {
     company: "Bitso",
@@ -203,6 +211,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     sector: "data",
     country: "Mexico",
     category: "fintech",
+    priority: true,
   },
   {
     company: "Kavak",
@@ -213,6 +222,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     sector: "data",
     country: "Mexico",
     category: "fintech",
+    priority: true,
   },
   {
     company: "Kueski",
@@ -223,6 +233,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     sector: "data",
     country: "Mexico",
     category: "fintech",
+    priority: true,
   },
   {
     company: "Clara",
@@ -233,6 +244,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     sector: "data",
     country: "Mexico",
     category: "fintech",
+    priority: true,
   },
   {
     company: "Plata Card",
@@ -243,6 +255,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     sector: "data",
     country: "Mexico",
     category: "fintech",
+    priority: true,
   },
   {
     company: "Belvo",
@@ -253,6 +266,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     sector: "data",
     country: "Mexico",
     category: "fintech",
+    priority: true,
   },
   {
     company: "dLocal",
@@ -263,6 +277,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     sector: "data",
     country: "Mexico",
     category: "fintech",
+    priority: true,
   },
   {
     company: "Yuno",
@@ -273,6 +288,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     sector: "data",
     country: "Mexico",
     category: "fintech",
+    priority: true,
   },
   {
     company: "Revolut",
@@ -283,6 +299,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     sector: "data",
     country: "Mexico",
     category: "fintech",
+    priority: true,
   },
   {
     company: "Stripe",
@@ -293,6 +310,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     sector: "data",
     country: "Mexico",
     category: "fintech",
+    priority: true,
   },
   {
     company: "Brex",
@@ -313,6 +331,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     sector: "data",
     country: "Mexico",
     category: "fintech",
+    priority: true,
   },
   {
     company: "Oportun",
@@ -356,6 +375,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     sector: "tech",
     country: "Mexico",
     category: "consultancy",
+    priority: true,
   },
   {
     company: "NEORIS",
@@ -366,6 +386,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     sector: "tech",
     country: "Mexico",
     category: "consultancy",
+    priority: true,
   },
   {
     company: "Endava",
@@ -386,6 +407,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     sector: "tech",
     country: "Mexico",
     category: "consultancy",
+    priority: true,
   },
   {
     company: "Kyndryl",
@@ -409,6 +431,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     sector: "tech",
     country: "Mexico",
     category: "tech",
+    priority: true,
   },
   {
     company: "Tiendanube",
@@ -419,6 +442,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     sector: "tech",
     country: "Mexico",
     category: "tech",
+    priority: true,
   },
   {
     company: "Cabify",
@@ -429,6 +453,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     sector: "data",
     country: "Mexico",
     category: "tech",
+    priority: true,
   },
   {
     company: "DiDi",
@@ -439,6 +464,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     sector: "data",
     country: "Mexico",
     category: "tech",
+    priority: true,
   },
   {
     company: "DoorDash Mexico",
@@ -449,6 +475,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     sector: "data",
     country: "Mexico",
     category: "tech",
+    priority: true,
   },
   {
     company: "Wellhub",
@@ -459,6 +486,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     sector: "tech",
     country: "Mexico",
     category: "tech",
+    priority: true,
   },
   {
     company: "Despegar",
@@ -469,6 +497,7 @@ export const COMPANY_WATCHLIST: WatchlistEntry[] = [
     sector: "data",
     country: "Mexico",
     category: "tech",
+    priority: true,
   },
   {
     company: "Airbnb",
@@ -766,6 +795,7 @@ export function registerCompanyWatchlist(
       name: entry.company,
       sector: entry.sector ?? "tech",
       country: entry.country ?? "Mexico",
+      priority: Boolean(entry.priority),
     };
     const { params } = entry;
 

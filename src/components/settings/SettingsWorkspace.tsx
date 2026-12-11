@@ -1,12 +1,12 @@
 "use client";
 
 import React, { useState } from "react";
+import Link from "next/link";
 import type { AccountProviderInfo } from "@/lib/account-settings";
 import type { ExtensionTokenSummary } from "@/lib/extension-auth";
 import { resetByokStatusCache } from "@/lib/llm/byok-client";
 import { FIELD, LABEL } from "@/lib/field-styles";
 import { AiConnectionPanel } from "@/components/llm/LLMSettingsModal";
-import { ExtensionConnectionCard } from "@/components/profile/ExtensionConnectionCard";
 
 export interface SettingsWorkspaceProps {
   account: AccountProviderInfo;
@@ -31,12 +31,21 @@ export function SettingsWorkspace({
   const [signOutAllError, setSignOutAllError] = useState<string | null>(null);
 
   // Privacy & Data state
-  const [showPrivacyPolicy, setShowPrivacyPolicy] = useState(false);
+  const [extensionTokens, setExtensionTokens] = useState<ExtensionTokenSummary[]>(
+    initialExtensionTokens
+  );
+  const [revokingExtension, setRevokingExtension] = useState(false);
+  const [extensionFeedback, setExtensionFeedback] = useState<{
+    type: "success" | "error";
+    message: string;
+  } | null>(null);
   const [clearingEeo, setClearingEeo] = useState(false);
   const [eeoFeedback, setEeoFeedback] = useState<{
     type: "success" | "error";
     message: string;
   } | null>(null);
+
+  const activeExtensionTokens = extensionTokens.filter((t) => !t.revokedAt);
 
   // Delete account state
   const [deleteConfirmation, setDeleteConfirmation] = useState("");
@@ -131,6 +140,69 @@ export function SettingsWorkspace({
     }
   };
 
+  const handleRevokeExtensionAccess = async () => {
+    if (activeExtensionTokens.length === 0) return;
+    setExtensionFeedback(null);
+    setRevokingExtension(true);
+    try {
+      const results = await Promise.all(
+        activeExtensionTokens.map(async (token) => {
+          const res = await fetch(
+            `/api/extension/tokens/${encodeURIComponent(token.id)}`,
+            { method: "DELETE" }
+          );
+          const data = (await res.json().catch(() => ({}))) as {
+            tokenRecord?: ExtensionTokenSummary;
+            error?: string;
+          };
+          return { id: token.id, ok: res.ok, tokenRecord: data.tokenRecord, error: data.error };
+        })
+      );
+
+      const revokedById = new Map<string, ExtensionTokenSummary>();
+      let failedMessage: string | null = null;
+      for (const result of results) {
+        if (result.ok) {
+          if (result.tokenRecord) {
+            revokedById.set(result.id, result.tokenRecord);
+          } else {
+            const existing = extensionTokens.find((t) => t.id === result.id);
+            if (existing) {
+              revokedById.set(result.id, {
+                ...existing,
+                revokedAt: new Date().toISOString(),
+              });
+            }
+          }
+        } else if (!failedMessage) {
+          failedMessage = result.error || "Failed to revoke Browser Extension access.";
+        }
+      }
+
+      if (revokedById.size > 0) {
+        setExtensionTokens((prev) =>
+          prev.map((item) => revokedById.get(item.id) ?? item)
+        );
+      }
+
+      if (failedMessage) {
+        setExtensionFeedback({ type: "error", message: failedMessage });
+      } else {
+        setExtensionFeedback({
+          type: "success",
+          message: "Browser Extension access revoked.",
+        });
+      }
+    } catch {
+      setExtensionFeedback({
+        type: "error",
+        message: "Network error while revoking Browser Extension access.",
+      });
+    } finally {
+      setRevokingExtension(false);
+    }
+  };
+
   const handleClearEeo = async () => {
     setEeoFeedback(null);
     setClearingEeo(true);
@@ -190,7 +262,7 @@ export function SettingsWorkspace({
           Settings
         </h1>
         <p className="mt-1 text-sm text-slate">
-          Manage your account security, AI Connection, Browser Extension tokens, and privacy &amp; data controls.
+          Manage your account security, AI Connection, and privacy &amp; data controls.
         </p>
       </div>
 
@@ -336,10 +408,7 @@ export function SettingsWorkspace({
         <AiConnectionPanel returnTo="/settings" />
       </section>
 
-      {/* Section 3: Browser Extension */}
-      <ExtensionConnectionCard initialTokens={initialExtensionTokens} />
-
-      {/* Section 4: Privacy & Data */}
+      {/* Section 3: Privacy & Data */}
       <section
         id="privacy-data"
         className="rounded-3xl border border-line bg-white p-6 shadow-md shadow-ink/5 sm:p-7"
@@ -365,31 +434,13 @@ export function SettingsWorkspace({
                   How FlowFRU encrypts credentials, isolates EEO Responses, and protects your career data.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowPrivacyPolicy((prev) => !prev)}
-                aria-expanded={showPrivacyPolicy}
+              <Link
+                href="/privacy"
                 className="rounded-full border border-line bg-white px-3.5 py-1.5 text-xs font-semibold text-ink transition-colors hover:bg-surface-raised"
               >
-                {showPrivacyPolicy ? "Hide policy" : "Read Privacy Policy"}
-              </button>
+                Read Privacy Policy
+              </Link>
             </div>
-            {showPrivacyPolicy && (
-              <div className="mt-3 space-y-2 border-t border-line pt-3 text-xs leading-relaxed text-slate">
-                <p>
-                  <strong className="text-ink">Server-Side Encryption:</strong>{" "}
-                  AI Connection keys, street address, phone number, and Voluntary EEO Responses are encrypted at rest with AES-256-GCM before storage and are never exposed to the browser in plaintext for AI credentials.
-                </p>
-                <p>
-                  <strong className="text-ink">Zero-Cache EEO Isolation:</strong>{" "}
-                  Voluntary EEO Responses live in a separate isolated table, are never cached by the Browser Extension, and can be cleared at any time.
-                </p>
-                <p>
-                  <strong className="text-ink">Full Ownership &amp; Erasure:</strong>{" "}
-                  You can export a complete JSON copy of your profile, Resume Profiles, Career Memory, External Jobs, and job states, or permanently delete your account at any time.
-                </p>
-              </div>
-            )}
           </div>
 
           {/* Export My Data & Clear Voluntary EEO */}
@@ -447,6 +498,45 @@ export function SettingsWorkspace({
               </div>
             </div>
           </div>
+
+          {/* Discreet Browser Extension token revoke link (only shown when connected) */}
+          {(activeExtensionTokens.length > 0 || extensionFeedback) && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-4 text-xs text-slate">
+              {activeExtensionTokens.length > 0 ? (
+                <>
+                  <span>
+                    {activeExtensionTokens.length === 1
+                      ? "1 active Browser Extension connection"
+                      : `${activeExtensionTokens.length} active Browser Extension connections`}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={revokingExtension}
+                    onClick={handleRevokeExtensionAccess}
+                    className="font-medium text-slate underline decoration-line underline-offset-4 transition-colors hover:text-rose-700 hover:decoration-rose-300 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {revokingExtension
+                      ? "Revoking access…"
+                      : activeExtensionTokens.length === 1
+                        ? "Revoke Browser Extension access"
+                        : "Revoke all Browser Extension access"}
+                  </button>
+                </>
+              ) : null}
+              {extensionFeedback && (
+                <p
+                  role={extensionFeedback.type === "error" ? "alert" : "status"}
+                  className={`w-full text-xs font-medium ${
+                    extensionFeedback.type === "error"
+                      ? "text-rose-700"
+                      : "text-emerald-700"
+                  }`}
+                >
+                  {extensionFeedback.message}
+                </p>
+              )}
+            </div>
+          )}
 
           {/* Delete Account */}
           <form
