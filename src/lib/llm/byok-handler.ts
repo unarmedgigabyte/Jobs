@@ -3,9 +3,13 @@ import { EncryptionConfigError } from "@/lib/encryption";
 import {
   ALLOWED_LLM_MODELS,
   ALLOWED_LLM_PROVIDERS,
+  DIRECT_PROVIDER_LABELS,
+  detectDirectProviderFromApiKey,
   getDefaultModelForProvider,
+  getProviderDisplayLabel,
   isAllowedModel,
   isAllowedProvider,
+  isDirectProvider,
   type LLMProvider,
 } from "./types";
 import {
@@ -156,32 +160,94 @@ export async function handleTestByok(
     }
 
     const body = parsed as Record<string, unknown>;
-    if (!isAllowedProvider(body.provider)) {
-      return NextResponse.json(
-        {
-          ok: false,
-          error: `Invalid LLM provider. Supported providers: ${ALLOWED_LLM_PROVIDERS.join(", ")}.`,
-        },
-        { status: 400 }
-      );
-    }
-
-    const provider: LLMProvider = body.provider;
     const candidateApiKey =
       typeof body.apiKey === "string" ? body.apiKey.trim() : "";
     const candidateBaseUrl =
       typeof body.baseUrl === "string" ? body.baseUrl.trim() : "";
 
+    const rawProviderProvided =
+      body.provider !== undefined &&
+      body.provider !== null &&
+      !(typeof body.provider === "string" && !body.provider.trim());
+
     let stored = null;
+    let provider: LLMProvider;
+
+    if (rawProviderProvided) {
+      if (body.provider === "openrouter") {
+        return NextResponse.json(
+          {
+            ok: false,
+            error:
+              "OpenRouter is no longer supported. Paste a direct API key from Google Gemini (AIza...), Anthropic (sk-ant-...), or OpenAI (sk-proj-... / sk-...).",
+          },
+          { status: 400 }
+        );
+      }
+      if (!isAllowedProvider(body.provider)) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: `Invalid LLM provider. Supported providers: ${ALLOWED_LLM_PROVIDERS.join(", ")}.`,
+          },
+          { status: 400 }
+        );
+      }
+      provider = body.provider;
+      if (isDirectProvider(provider) && candidateApiKey) {
+        const detected = detectDirectProviderFromApiKey(candidateApiKey);
+        if (!detected.ok) {
+          return NextResponse.json(
+            { ok: false, error: detected.error, code: detected.code },
+            { status: 400 }
+          );
+        }
+        if (detected.provider !== provider) {
+          return NextResponse.json(
+            {
+              ok: false,
+              error: `This API key belongs to ${detected.providerLabel}, not ${DIRECT_PROVIDER_LABELS[provider]}. Paste a matching key or let FlowFRU auto-detect the provider.`,
+            },
+            { status: 400 }
+          );
+        }
+      }
+    } else if (candidateApiKey) {
+      const detected = detectDirectProviderFromApiKey(candidateApiKey);
+      if (!detected.ok) {
+        return NextResponse.json(
+          { ok: false, error: detected.error, code: detected.code },
+          { status: 400 }
+        );
+      }
+      provider = detected.provider;
+    } else {
+      stored = await loadDecryptedByokCredentialsForUser(supabase, user.id);
+      if (!stored?.activeProvider) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error:
+              "No AI Connection configured yet. Paste a Google Gemini (AIza...), Anthropic (sk-ant-...), or OpenAI (sk-proj-... / sk-...) API key to test.",
+          },
+          { status: 422 }
+        );
+      }
+      provider = stored.activeProvider;
+    }
+
     if (
-      !candidateApiKey ||
-      (provider === "custom_openai" && !candidateBaseUrl) ||
-      body.model === undefined ||
-      body.model === null ||
-      body.model === ""
+      !stored &&
+      (!candidateApiKey ||
+        (provider === "custom_openai" && !candidateBaseUrl) ||
+        body.model === undefined ||
+        body.model === null ||
+        body.model === "")
     ) {
       stored = await loadDecryptedByokCredentialsForUser(supabase, user.id);
     }
+
+    const providerLabel = getProviderDisplayLabel(provider);
 
     const storedProviderCreds = stored?.providers[provider];
     const requestedModel =
@@ -266,10 +332,11 @@ export async function handleTestByok(
           {
             ok: false,
             provider,
+            providerLabel,
             model: requestedModel,
             error:
               result.error ||
-              `Connection to ${provider} (${requestedModel}) failed with status ${result.status}.`,
+              `Connection to ${providerLabel} (${requestedModel}) failed with status ${result.status}.`,
           },
           { status: mappedStatus }
         );
@@ -279,9 +346,10 @@ export async function handleTestByok(
         {
           ok: true,
           provider,
+          providerLabel,
           model: requestedModel,
           latencyMs,
-          message: `Connected successfully to ${requestedModel}.`,
+          message: `Connected successfully to ${providerLabel} (${requestedModel}).`,
         },
         { status: 200 }
       );
@@ -291,19 +359,21 @@ export async function handleTestByok(
           {
             ok: false,
             provider,
+            providerLabel,
             model: requestedModel,
-            error: `Connection test to ${provider} timed out after ${Math.round(timeoutMs / 1000)} seconds. Please check your key or try again.`,
+            error: `Connection test to ${providerLabel} timed out after ${Math.round(timeoutMs / 1000)} seconds. Please check your key or try again.`,
           },
           { status: 504 }
         );
       }
-      console.error("BYOK connection test error:", error);
+      console.error("AI Connection test error:", error);
       return NextResponse.json(
         {
           ok: false,
           provider,
+          providerLabel,
           model: requestedModel,
-          error: `Could not reach ${provider}. Please check your network and try again.`,
+          error: `Could not reach ${providerLabel}. Please check your network and try again.`,
         },
         { status: 502 }
       );

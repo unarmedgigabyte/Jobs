@@ -292,7 +292,7 @@ test("Slice 3: handleExportAccountData enforces auth and returns complete JSON e
   await serviceClient.from("users").insert({
     id: userId,
     email: "export-user@flowfru.test",
-    byok_credentials_encrypted: { openrouter: { ciphertext: "secret" } },
+    byok_credentials_encrypted: { gemini: { ciphertext: "secret" } },
   });
   await serviceClient.from("profiles").insert({
     user_id: userId,
@@ -614,8 +614,10 @@ test("Slice 4: SettingsWorkspace renders Account & Security, AI Connection, Brow
   assert.match(html, /Google/);
   assert.match(html, /Sign Out of All Devices/);
   assert.match(html, /AI Connection/);
-  assert.match(html, /OpenRouter/);
-  assert.match(html, /Google AI Studio/);
+  assert.match(html, /Google Gemini/);
+  assert.match(html, /Anthropic/);
+  assert.match(html, /OpenAI/);
+  assert.equal(/OpenRouter/i.test(html), false);
   assert.match(html, /Browser Extension/);
   assert.match(html, /Personal Chrome/);
   assert.match(html, /Privacy &amp; Data/);

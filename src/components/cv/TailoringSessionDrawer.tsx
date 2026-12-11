@@ -1565,8 +1565,8 @@ export function TailoringSessionDrawer({
                             Connect AI to start AI tailoring
                           </p>
                           <p className="mt-0.5 text-xs text-slate">
-                            Connect OpenRouter (free models available) or an AI provider key once —
-                            verified live and stored encrypted in Supabase.
+                            Paste a direct Google Gemini, Anthropic, or OpenAI API key once —
+                            auto-detected, verified live, and encrypted server-side.
                           </p>
                         </div>
                         <button
