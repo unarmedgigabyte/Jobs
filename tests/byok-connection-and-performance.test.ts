@@ -34,11 +34,7 @@ function withMasterKey<T>(key: string | undefined, fn: () => Promise<T>): Promis
   });
 }
 
-test("Slice 1: refreshed model allowlists expose current OpenRouter, Anthropic, OpenAI, and Google Gemini models", () => {
-  // OpenRouter current models
-  assert.ok(ALLOWED_LLM_MODELS.openrouter.includes("openrouter/free"));
-  assert.equal(getDefaultModelForProvider("openrouter"), "openrouter/free");
-
+test("Slice 1: refreshed model allowlists expose current Anthropic, OpenAI, and Google Gemini models", () => {
   // Anthropic current models
   assert.ok(ALLOWED_LLM_MODELS.anthropic.includes("claude-sonnet-4-5-20250929"));
   assert.ok(ALLOWED_LLM_MODELS.anthropic.includes("claude-sonnet-4-20250514"));
@@ -62,7 +58,7 @@ test("Slice 1: refreshed model allowlists expose current OpenRouter, Anthropic, 
   assert.equal(getDefaultModelForProvider("gemini"), "gemini-2.5-flash");
 
   // Every provider has at least one recommended model
-  for (const provider of ["openrouter", "anthropic", "openai", "gemini"] as const) {
+  for (const provider of ["anthropic", "openai", "gemini"] as const) {
     assert.ok(
       SUPPORTED_MODELS[provider].some((m) => m.recommended),
       `${provider} must declare a recommended model`

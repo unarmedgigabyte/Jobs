@@ -48,7 +48,9 @@ function parseLayer(raw: unknown): IngestLayer | undefined {
 function parseCadence(raw: unknown): IngestCadence | undefined {
   if (typeof raw !== "string") return undefined;
   const val = raw.trim().toLowerCase();
-  if (val === "direct" || val === "quota") return val;
+  if (val === "fast" || val === "full" || val === "direct" || val === "quota") {
+    return val;
+  }
   return undefined;
 }
 

@@ -480,12 +480,12 @@ test("Ticket #74: CareerInterviewModal renders stably without Maximum update dep
       "Connect AI CTA button must render when AI Connection is inactive"
     );
 
-    // 2. Connect OpenRouter via BYOK status event -> must unlock immediately without reload
+    // 2. Connect direct provider via BYOK status event -> must unlock immediately without reload
     await act(async () => {
       const connected = createEmptyByokStatus();
       connected.configured = true;
-      connected.activeProvider = "openrouter";
-      connected.activeModel = "openrouter/free";
+      connected.activeProvider = "gemini";
+      connected.activeModel = "gemini-2.5-flash";
       dom.window.dispatchEvent(
         new CustomEvent(BYOK_STATUS_CHANGED_EVENT, { detail: connected })
       );
@@ -642,8 +642,8 @@ test("Ticket #74: TailoringSessionDrawer disables Generate Resume with a Connect
     await act(async () => {
       const connected = createEmptyByokStatus();
       connected.configured = true;
-      connected.activeProvider = "openrouter";
-      connected.activeModel = "openrouter/free";
+      connected.activeProvider = "gemini";
+      connected.activeModel = "gemini-2.5-flash";
       dom.window.dispatchEvent(
         new CustomEvent(BYOK_STATUS_CHANGED_EVENT, { detail: connected })
       );
@@ -728,8 +728,8 @@ test("Ticket #90: CareerInterviewModal brands Burble, renders recommended answer
     if (url.includes("/api/byok")) {
       const configured = createEmptyByokStatus();
       configured.configured = true;
-      configured.activeProvider = "openrouter";
-      configured.activeModel = "openrouter/free";
+      configured.activeProvider = "gemini";
+      configured.activeModel = "gemini-2.5-flash";
       return new Response(JSON.stringify(configured), {
         status: 200,
         headers: { "Content-Type": "application/json" },
@@ -787,8 +787,8 @@ test("Ticket #90: CareerInterviewModal brands Burble, renders recommended answer
                   promptTokens: 50,
                   completionTokens: 20,
                   totalTokens: 70,
-                  provider: "openrouter",
-                  model: "openrouter/free",
+                  provider: "gemini",
+                  model: "gemini-2.5-flash",
                 },
               })}\n\n`
             )

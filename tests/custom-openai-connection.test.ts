@@ -649,7 +649,7 @@ test("Slice 4: all server-side LLM consumers route cleanly through active custom
   }
 });
 
-test("Slice 5: AiConnectionPanel renders three top-level tabs including Custom OpenAI-Compatible and client passes baseUrl", async () => {
+test("Slice 5: AiConnectionPanel renders single unified direct API key box (no multi-tab/OpenRouter/OmniRoute UI) and client helpers still forward baseUrl when called directly", async () => {
   const React = await import("react");
   const { renderToStaticMarkup } = await import("react-dom/server");
   const { AiConnectionPanel } = await import(
@@ -668,16 +668,12 @@ test("Slice 5: AiConnectionPanel renders three top-level tabs including Custom O
     React.createElement(AiConnectionPanel, { isActive: false })
   );
 
-  // Three top-level tabs
-  assert.ok(html.includes("OpenRouter"));
-  assert.ok(html.includes("Google AI Studio"));
-  assert.ok(html.includes("Custom OpenAI-Compatible"));
-  assert.ok(html.includes("OmniRoute / Gateway"));
-
-  // Direct Anthropic & OpenAI remain collapsed under Advanced
-  assert.ok(html.includes("Advanced: Direct Anthropic &amp; OpenAI keys"));
-  assert.equal(html.includes("Claude (Direct)"), false);
-  assert.equal(html.includes("OpenAI (Direct)"), false);
+  // Single unified direct API key input without OpenRouter or multi-tab controls
+  assert.ok(html.includes('id="ai-connection-key-input"'));
+  assert.equal(html.includes("OpenRouter"), false);
+  assert.equal(html.includes("Custom OpenAI-Compatible"), false);
+  assert.equal(html.includes("OmniRoute / Gateway"), false);
+  assert.equal(html.includes("Advanced: Direct Anthropic"), false);
 
   // Client helpers forward baseUrl for custom_openai
   const calls: Array<{ url: string; body: Record<string, unknown> | null }> = [];

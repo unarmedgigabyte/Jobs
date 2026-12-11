@@ -13,6 +13,11 @@ import { createSearchApiDiscoveryAdapter } from "./adapters/search-api-discovery
 import { runZeroCostBoardDiscovery, type WatchlistSupabaseClient } from "./board-discovery";
 import { mapJobPostingRow } from "@/lib/public-jobs";
 import { createServiceRoleClient } from "@/lib/supabase/service-role";
+import {
+  isMissingOptionalColumnError,
+  OPTIONAL_JOB_POSTING_EMAIL_COLUMNS,
+  stripOptionalColumns,
+} from "@/lib/supabase/schema-cache-fallback";
 import type { TableInsert, TableRow, TableUpdate } from "@/lib/db-types";
 import type { JobPosting } from "@/lib/types";
 import type { IngestCadence, IngestLayer, JobAdapter, JobFilter, RawJob } from "./types";
@@ -29,15 +34,20 @@ export interface IngestSupabaseClient {
       in(
         column: "source_url" | "id",
         values: string[]
-      ): PromiseLike<{
-        data: Array<
-          Pick<
-            TableRow<"job_postings">,
-            "id" | "source_url" | "first_seen_at" | "posted_at" | "status"
-          >
-        > | null;
-        error: { message: string } | null;
-      }>;
+      ): {
+        is(
+          column: "submitted_by_user_id",
+          value: null
+        ): PromiseLike<{
+          data: Array<
+            Pick<
+              TableRow<"job_postings">,
+              "id" | "source_url" | "first_seen_at" | "posted_at" | "status"
+            >
+          > | null;
+          error: { code?: string; message: string } | null;
+        }>;
+      };
     };
     upsert(
       values: TableInsert<"job_postings">[],
@@ -45,7 +55,7 @@ export interface IngestSupabaseClient {
     ): {
       select(columns?: string): PromiseLike<{
         data: TableRow<"job_postings">[] | null;
-        error: { message: string } | null;
+        error: { code?: string; message: string } | null;
       }>;
     };
     update(values: TableUpdate<"job_postings">): {
@@ -57,10 +67,15 @@ export interface IngestSupabaseClient {
           column: "source_url" | "id",
           values: string[]
         ): {
-          select(columns?: string): PromiseLike<{
-            data: Array<{ id: string }> | null;
-            error: { message: string } | null;
-          }>;
+          is(
+            column: "submitted_by_user_id",
+            value: null
+          ): {
+            select(columns?: string): PromiseLike<{
+              data: Array<{ id: string }> | null;
+              error: { code?: string; message: string } | null;
+            }>;
+          };
         };
         lte(
           column: "last_seen_at",
@@ -72,12 +87,12 @@ export interface IngestSupabaseClient {
           ): {
             select(columns?: string): PromiseLike<{
               data: Array<{ id: string }> | null;
-              error: { message: string } | null;
+              error: { code?: string; message: string } | null;
             }>;
           };
           select(columns?: string): PromiseLike<{
             data: Array<{ id: string }> | null;
-            error: { message: string } | null;
+            error: { code?: string; message: string } | null;
           }>;
         };
       };
@@ -224,7 +239,8 @@ export async function upsertNormalizedJobPostings(
     const { data, error } = await supabase
       .from("job_postings")
       .select("id, source_url, first_seen_at, posted_at, status")
-      .in("source_url", urlChunk);
+      .in("source_url", urlChunk)
+      .is("submitted_by_user_id", null);
 
     if (error) {
       throw new Error(`Failed reading existing job_postings: ${error.message}`);
@@ -246,7 +262,8 @@ export async function upsertNormalizedJobPostings(
     const { data, error } = await supabase
       .from("job_postings")
       .select("id, source_url, first_seen_at, posted_at, status")
-      .in("id", idChunk);
+      .in("id", idChunk)
+      .is("submitted_by_user_id", null);
 
     if (error) {
       throw new Error(`Failed reading existing job_postings by id: ${error.message}`);
@@ -257,8 +274,7 @@ export async function upsertNormalizedJobPostings(
     }
   }
 
-  const upsertByIdRows: TableInsert<"job_postings">[] = [];
-  const upsertByUrlRows: TableInsert<"job_postings">[] = [];
+  const upsertRows: TableInsert<"job_postings">[] = [];
   const seenRowIds = new Set<string>();
   const seenSourceUrls = new Set<string>();
 
@@ -287,37 +303,47 @@ export async function upsertNormalizedJobPostings(
     }
     seenRowIds.add(normalized.id);
     seenSourceUrls.add(normalized.source_url);
-
-    // When an existing row matched by external key / id now arrives under a rotated URL,
-    // conflict on `id` so Postgres updates `source_url` cleanly instead of failing pkey.
-    if (!existingUrlRow && existingIdRow && existingIdRow.source_url !== normalized.source_url) {
-      upsertByIdRows.push(normalized);
-    } else {
-      upsertByUrlRows.push(normalized);
-    }
+    upsertRows.push(normalized);
   }
 
-  if (upsertByIdRows.length === 0 && upsertByUrlRows.length === 0) {
+  if (upsertRows.length === 0) {
     return { rows: [], upserted: 0 };
   }
 
+  // Always resolve conflicts on primary key `id` (never partial-indexed `source_url`)
+  // so PostgreSQL does not fail with 42P10 under idx_job_postings_public_source_url_unique.
   const persistedRows: TableRow<"job_postings">[] = [];
-  for (const chunk of chunkArray(upsertByIdRows, DB_CHUNK_SIZE)) {
-    const { data, error } = await supabase
+  let omitEmailColumns = false;
+  const stripEmailCols = (rows: TableInsert<"job_postings">[]) =>
+    rows.map(
+      (row) =>
+        stripOptionalColumns(
+          row as Record<string, unknown>,
+          OPTIONAL_JOB_POSTING_EMAIL_COLUMNS
+        ).stripped as TableInsert<"job_postings">
+    );
+
+  for (const chunk of chunkArray(upsertRows, DB_CHUNK_SIZE)) {
+    const payload = omitEmailColumns ? stripEmailCols(chunk) : chunk;
+    let { data, error } = await supabase
       .from("job_postings")
-      .upsert(chunk, { onConflict: "id" })
+      .upsert(payload, { onConflict: "id" })
       .select("*");
 
-    if (error) {
-      throw new Error(`Failed upserting job_postings: ${error.message}`);
+    if (
+      error &&
+      !omitEmailColumns &&
+      isMissingOptionalColumnError(error, OPTIONAL_JOB_POSTING_EMAIL_COLUMNS)
+    ) {
+      omitEmailColumns = true;
+      console.warn(
+        "[job_postings] Missing optional columns (apply_method, recruiter_email) on target schema; retrying upsert without them. Apply migration 20261207000002_high_volume_discovery_and_email_apply.sql and NOTIFY pgrst, 'reload schema'."
+      );
+      ({ data, error } = await supabase
+        .from("job_postings")
+        .upsert(stripEmailCols(chunk), { onConflict: "id" })
+        .select("*"));
     }
-    persistedRows.push(...(data ?? []));
-  }
-  for (const chunk of chunkArray(upsertByUrlRows, DB_CHUNK_SIZE)) {
-    const { data, error } = await supabase
-      .from("job_postings")
-      .upsert(chunk, { onConflict: "source_url" })
-      .select("*");
 
     if (error) {
       throw new Error(`Failed upserting job_postings: ${error.message}`);
@@ -351,6 +377,7 @@ export async function closeRemovedJobPostings(
       .update({ status: "closed" })
       .eq("status", "active")
       .in("source_url", chunk)
+      .is("submitted_by_user_id", null)
       .select("id");
 
     if (error) {
@@ -370,6 +397,7 @@ export async function closeRemovedJobPostings(
       .update({ status: "closed" })
       .eq("status", "active")
       .in("id", chunk)
+      .is("submitted_by_user_id", null)
       .select("id");
 
     if (error) {
@@ -518,28 +546,35 @@ export async function runJobSync(options: SyncOptions = {}): Promise<SyncResult>
   const runZeroCostDiscovery =
     options.discoverBoards === true ||
     (options.registry === undefined &&
-      options.cadence === "direct" &&
+      (options.cadence === "full" || options.cadence === "direct") &&
       !options.adapterId &&
       options.discoverBoards !== false);
 
   if (runZeroCostDiscovery) {
     adaptersRun.push("zero-cost-board-discovery");
-    const discoveryRes = await runZeroCostBoardDiscovery({
-      fetchImpl: options.fetchImpl,
-      supabase: options.supabase as WatchlistSupabaseClient | undefined,
-      filter: filterParam,
-    });
-    totalRawCount += discoveryRes.jobs.length;
-    for (const raw of discoveryRes.jobs) {
-      fetchedItems.push({ raw, adapterId: "zero-cost-board-discovery" });
+    try {
+      const discoveryRes = await runZeroCostBoardDiscovery({
+        fetchImpl: options.fetchImpl,
+        supabase: options.supabase as WatchlistSupabaseClient | undefined,
+        filter: filterParam,
+      });
+      totalRawCount += discoveryRes.jobs.length;
+      for (const raw of discoveryRes.jobs) {
+        fetchedItems.push({ raw, adapterId: "zero-cost-board-discovery" });
+      }
+      errors.push(...discoveryRes.errors);
+    } catch (err) {
+      errors.push({
+        adapterId: "zero-cost-board-discovery",
+        message: (err as Error).message,
+      });
     }
-    errors.push(...discoveryRes.errors);
   }
 
   const runSearchDiscovery =
     options.searchDiscovery === true ||
     (options.registry === undefined &&
-      options.cadence === "quota" &&
+      (options.cadence === "quota" || options.cadence === "full") &&
       !options.adapterId &&
       options.searchDiscovery !== false);
 
@@ -551,14 +586,21 @@ export async function runJobSync(options: SyncOptions = {}): Promise<SyncResult>
     });
     if (searchAdapter.enabled) {
       adaptersRun.push(searchAdapter.id);
-      const searchRes = await searchAdapter.fetchJobs(filterParam);
-      if (searchRes.status === "ok") {
-        totalRawCount += searchRes.jobs.length;
-        for (const raw of searchRes.jobs) {
-          fetchedItems.push({ raw, adapterId: searchAdapter.id });
+      try {
+        const searchRes = await searchAdapter.fetchJobs(filterParam);
+        if (searchRes.status === "ok") {
+          totalRawCount += searchRes.jobs.length;
+          for (const raw of searchRes.jobs) {
+            fetchedItems.push({ raw, adapterId: searchAdapter.id });
+          }
+        } else if (searchRes.status === "error") {
+          errors.push({ adapterId: searchAdapter.id, message: searchRes.message });
         }
-      } else if (searchRes.status === "error") {
-        errors.push({ adapterId: searchAdapter.id, message: searchRes.message });
+      } catch (err) {
+        errors.push({
+          adapterId: searchAdapter.id,
+          message: (err as Error).message,
+        });
       }
     }
   }

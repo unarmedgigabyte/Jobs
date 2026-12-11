@@ -273,7 +273,7 @@ test("POST /api/llm/generate enforces auth, ignores client-supplied apiKey, and 
     assert.equal(noKeyRes.status, 422);
     assert.equal(fetchCalled, false, "Must never call upstream provider without server-stored BYOK Key");
     const noKeyBody = await noKeyRes.json();
-    assert.match(noKeyBody.error, /BYOK/i);
+    assert.match(noKeyBody.error, /AI Connection|BYOK/i);
   });
 });
 

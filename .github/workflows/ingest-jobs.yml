@@ -1,32 +1,27 @@
-name: Scheduled Job Ingest Pipeline (Direct 6h)
+name: Scheduled Job Ingest Pipeline (Fast 2h)
 
 on:
   schedule:
-    # Unlimited zero-cost direct sync every 6 hours (00:00, 06:00, 12:00, 18:00 UTC)
-    # Polls Layer 1 (open-jobs), Layer 2 (freehire.me, Get on Board, Torre multi-query, remote feeds),
-    # and Layer 4 (expanded Company Watchlist across Workday, Greenhouse, Lever, Ashby, Workable, SmartRecruiters).
-    - cron: "0 */6 * * *"
+    # Fast zero-cost Mexico/LatAm sync every 2 hours
+    # Polls fast Layer 2 Mexico/LatAm feeds (freehire.me, Get on Board, Torre)
+    # and priority Layer 4 Company Watchlist employers across official ATS Adapters.
+    - cron: "0 */2 * * *"
   workflow_dispatch:
     inputs:
       sector:
         description: "Optional sector filter (data, tech, or all)"
         required: false
         default: "all"
-      exclude_global_remote:
-        description: "Skip global middleman remote boards on this run"
-        required: false
-        type: boolean
-        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ingest-jobs-direct
+  group: ingest-jobs-fast
   cancel-in-progress: false
 
 jobs:
-  ingest-jobs-direct:
+  ingest-jobs-fast:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -38,30 +33,26 @@ jobs:
           node-version: "22"
           cache: "npm"
 
-      - name: Run zero-cost direct Ingest Pipeline sync
+      - name: Run fast 2h Mexico/LatAm & priority Company Watchlist Ingest Pipeline sync
         env:
           NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           APP_URL: ${{ secrets.APP_URL }}
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
           SECTOR_INPUT: ${{ inputs.sector }}
-          EXCLUDE_GLOBAL_REMOTE: ${{ inputs.exclude_global_remote }}
         run: |
           set -euo pipefail
 
           # Preferred path: direct service-role CLI sync (no serverless HTTP timeout)
           if [ -n "${NEXT_PUBLIC_SUPABASE_URL:-}" ] && [ -n "${SUPABASE_SERVICE_ROLE_KEY:-}" ]; then
             npm ci --no-audit --no-fund
-            ARGS=(--cadence direct)
+            ARGS=(--cadence fast)
             if [ -n "${SECTOR_INPUT:-}" ] && [ "${SECTOR_INPUT}" != "all" ]; then
               ARGS+=(--sector "${SECTOR_INPUT}")
-            fi
-            if [ "${EXCLUDE_GLOBAL_REMOTE:-false}" = "true" ]; then
-              ARGS+=(--exclude-global-remote)
             fi
             npx tsx scripts/sync-jobs.ts "${ARGS[@]}"
             exit 0
           fi
 
           # Fallback path: secret-authenticated POST /api/jobs/sync (shared script)
-          bash scripts/ci-trigger-sync.sh direct
+          bash scripts/ci-trigger-sync.sh fast

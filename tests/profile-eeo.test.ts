@@ -355,6 +355,8 @@ test("loadCandidateProfileAndEeo and updateCandidateProfile normalize, persist, 
       governmentOfficial: false,
       previousEmployerRestriction: false,
       activeInfonavitFonacotLoan: false,
+      workedAtCompanies: [],
+      relativesAtCompanies: [],
     });
 
     await updateCandidateProfile(
@@ -366,11 +368,13 @@ test("loadCandidateProfileAndEeo and updateCandidateProfile normalize, persist, 
           age18Plus: true,
           meetsBasicQualifications: true,
           acceptPrivacyNotice: true,
-          workedHereBefore: true,
+          workedHereBefore: false,
           relativesAtCompany: false,
           governmentOfficial: false,
           previousEmployerRestriction: true,
           activeInfonavitFonacotLoan: true,
+          workedAtCompanies: ["Konfío", "konfio", "Kavak"],
+          relativesAtCompanies: ["Mercado Libre"],
         }),
       }),
       { supabase }
@@ -382,11 +386,13 @@ test("loadCandidateProfileAndEeo and updateCandidateProfile normalize, persist, 
       age18Plus: true,
       meetsBasicQualifications: true,
       acceptPrivacyNotice: true,
-      workedHereBefore: true,
+      workedHereBefore: false,
       relativesAtCompany: false,
       governmentOfficial: false,
       previousEmployerRestriction: true,
       activeInfonavitFonacotLoan: true,
+      workedAtCompanies: ["Konfío", "Kavak"],
+      relativesAtCompanies: ["Mercado Libre"],
     });
 
     // Omitting screeningDefaults from a subsequent FormData submission preserves stored values
@@ -401,7 +407,14 @@ test("loadCandidateProfileAndEeo and updateCandidateProfile normalize, persist, 
 
     const loadedPreserved = await loadCandidateProfileAndEeo({ supabase });
     assert.ok(loadedPreserved);
-    assert.equal(loadedPreserved.profile.screeningDefaults.workedHereBefore, true);
+    assert.equal(loadedPreserved.profile.screeningDefaults.workedHereBefore, false);
+    assert.deepEqual(loadedPreserved.profile.screeningDefaults.workedAtCompanies, [
+      "Konfío",
+      "Kavak",
+    ]);
+    assert.deepEqual(loadedPreserved.profile.screeningDefaults.relativesAtCompanies, [
+      "Mercado Libre",
+    ]);
     assert.equal(loadedPreserved.profile.screeningDefaults.activeInfonavitFonacotLoan, true);
   });
 });
