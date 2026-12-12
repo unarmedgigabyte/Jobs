@@ -9,11 +9,11 @@
     "start": "next start",
     "lint": "next lint",
     "test": "node --import tsx --test tests/**/*.test.ts",
-    "discover": "tsx scripts/sync-jobs.ts",
-    "sync": "tsx scripts/sync-jobs.ts",
+    "discover": "node --env-file-if-exists=.env --import tsx scripts/sync-jobs.ts",
+    "sync": "node --env-file-if-exists=.env --import tsx scripts/sync-jobs.ts",
     "sync:issues": "tsx scripts/sync-tickets-to-issues.ts",
     "db:setup": "tsx scripts/setup-supabase-db.ts",
-    "db:verify": "tsx scripts/verify-postgres-migration.ts"
+    "db:verify": "node --env-file-if-exists=.env --import tsx scripts/verify-postgres-migration.ts"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.7",
