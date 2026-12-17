@@ -23,12 +23,22 @@ import {
   extractJobPostingFromPage,
   mergeExtractedJobFrames,
 } from "./lib/clipper.js";
+import {
+  DEFAULT_FLOWFRU_ORIGIN,
+  isRestrictedBrowserUrl,
+  sendRuntimeMessageSafe,
+  sendTabMessageSafe,
+} from "./lib/flowfru-origin.js";
 import { normalizeAppBaseUrl } from "./lib/storage.js";
 import {
   buildExtensionWebAiReviewUrl,
   detectWebAiProvider,
   extractWebAiOutputFromPage,
 } from "./lib/web-ai-capture.js";
+
+const extApi =
+  (typeof globalThis !== "undefined" && (globalThis.browser || globalThis.chrome)) ||
+  chrome;
 
 const $ = (id) => document.getElementById(id);
 
@@ -39,19 +49,17 @@ const viewMain = $("view-main");
 
 const btnOpenSettings = $("btn-open-settings");
 const btnDisconnectWipe = $("btn-disconnect-wipe");
+const btnCloseDrawer = $("btn-close-drawer");
 
 const consentEeoOptIn = $("consent-eeo-opt-in");
 const consentPendingHandoff = $("consent-pending-handoff");
 const consentError = $("consent-error");
 const btnAcceptConsent = $("btn-accept-consent");
 
-const btnAutoConnect = $("btn-auto-connect");
-const btnOpenProfileConnect = $("btn-open-profile-connect");
-const formConnect = $("form-connect");
-const inputAppBaseUrl = $("input-app-base-url");
-const inputExtensionToken = $("input-extension-token");
+const btnSignInFlowFru = $("btn-sign-in-flowfru");
+const btnSignUpFlowFru = $("btn-sign-up-flowfru");
+const btnCheckConnection = $("btn-check-connection");
 const connectError = $("connect-error");
-const btnConnectToken = $("btn-connect-token");
 
 const statusEmail = $("status-email");
 const statusResume = $("status-resume");
@@ -113,9 +121,33 @@ let lastExtractedJob = null;
 let lastSavedDashboardUrl = "";
 let lastWebAiReviewUrl = "";
 let activeTabId = null;
+let hostTabId = null;
+let isDrawerEmbedded = false;
 let activeTabFrameIds = [];
 let activeAtsFrameId = null;
 let lastAutofillScan = null;
+
+function getResolvedBaseUrl() {
+  return normalizeAppBaseUrl(
+    currentStatus?.resolvedAppBaseUrl ||
+      currentStatus?.appBaseUrl ||
+      DEFAULT_FLOWFRU_ORIGIN
+  );
+}
+
+function openTab(url) {
+  const tabsApi = (extApi && extApi.tabs) || (typeof chrome !== "undefined" ? chrome.tabs : null);
+  if (tabsApi && typeof tabsApi.create === "function") {
+    void Promise.resolve(tabsApi.create({ url })).catch(() => {});
+  }
+}
+
+function executeScriptInTab(details) {
+  if (extApi && extApi.scripting && typeof extApi.scripting.executeScript === "function") {
+    return extApi.scripting.executeScript(details);
+  }
+  return chrome.scripting.executeScript(details);
+}
 
 function show(el) {
   if (el) el.classList.remove("hidden");
@@ -153,60 +185,16 @@ function selectWorkspaceTab(mode) {
 }
 
 function isRestrictedUrl(url) {
-  return (
-    !url ||
-    url.startsWith("chrome://") ||
-    url.startsWith("edge://") ||
-    url.startsWith("about:") ||
-    url.startsWith("chrome-extension://") ||
-    url.startsWith("moz-extension://") ||
-    url.startsWith("view-source:")
-  );
+  return isRestrictedBrowserUrl(url);
 }
 
 function sendBackgroundMessage(type, payload = {}) {
-  return new Promise((resolve) => {
-    chrome.runtime.sendMessage({ type, payload }, (response) => {
-      if (chrome.runtime.lastError) {
-        resolve({
-          ok: false,
-          error:
-            chrome.runtime.lastError.message ||
-            "Extension service worker unavailable.",
-        });
-        return;
-      }
-      resolve(
-        response || {
-          ok: false,
-          error: "Empty response from extension background.",
-        }
-      );
-    });
-  });
+  return sendRuntimeMessageSafe(extApi, { type, payload });
 }
 
 function sendTabMessage(tabId, type, payload = {}, frameId = null) {
-  return new Promise((resolve) => {
-    const callback = (response) => {
-      if (chrome.runtime.lastError) {
-        resolve({
-          ok: false,
-          error:
-            chrome.runtime.lastError.message ||
-            "Could not reach active tab autofill runtime.",
-        });
-        return;
-      }
-      resolve(response || { ok: false, error: "Empty response from tab." });
-    };
-
-    if (typeof frameId === "number") {
-      chrome.tabs.sendMessage(tabId, { type, payload }, { frameId }, callback);
-    } else {
-      chrome.tabs.sendMessage(tabId, { type, payload }, callback);
-    }
-  });
+  const options = typeof frameId === "number" ? { frameId } : undefined;
+  return sendTabMessageSafe(extApi, tabId, { type, payload }, options);
 }
 
 function scoreFrameScan(scan) {
@@ -254,7 +242,28 @@ async function scanAllInjectedFrames(tabId) {
 
 async function getActiveWebTab() {
   try {
-    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+    const tabRes = await sendBackgroundMessage("GET_ACTIVE_TAB");
+    if (tabRes && tabRes.ok) {
+      if (tabRes.isDrawerEmbedded && tabRes.tab && typeof tabRes.tab.id === "number") {
+        isDrawerEmbedded = true;
+        hostTabId = tabRes.tab.id;
+      }
+      const tab = tabRes.tab;
+      if (tab && tab.id && !isRestrictedUrl(tab.url || "")) {
+        activeTabId = tab.id;
+        return tab;
+      }
+      if (tab && tab.id && isRestrictedUrl(tab.url || "")) {
+        return null;
+      }
+    }
+  } catch {
+    // Fall back to direct tabs.query
+  }
+
+  try {
+    const tabsApi = (extApi && extApi.tabs) || chrome.tabs;
+    const tabs = await tabsApi.query({ active: true, currentWindow: true });
     const tab = tabs && tabs[0] ? tabs[0] : null;
     if (!tab || !tab.id || isRestrictedUrl(tab.url || "")) return null;
     activeTabId = tab.id;
@@ -268,7 +277,7 @@ async function ensureAutofillRuntimeInjected(tabId) {
   try {
     // Inject clean-room MAIN-world ATS framework bridge (best-effort across Chrome & Firefox MV3)
     try {
-      await chrome.scripting.executeScript({
+      await executeScriptInTab({
         target: { tabId, allFrames: true },
         world: "MAIN",
         files: ["lib/main-world-bridge.js"],
@@ -277,7 +286,7 @@ async function ensureAutofillRuntimeInjected(tabId) {
       // Fall back gracefully if browser version restricts MAIN world injection
     }
 
-    const results = await chrome.scripting.executeScript({
+    const results = await executeScriptInTab({
       target: { tabId, allFrames: true },
       files: AUTOFILL_RUNTIME_FILES,
     });
@@ -607,8 +616,14 @@ async function scanActiveTabJobPosting() {
 
   let tab = null;
   try {
-    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-    tab = tabs && tabs[0] ? tabs[0] : null;
+    const resolved = await sendBackgroundMessage("GET_ACTIVE_TAB");
+    if (resolved && resolved.ok && resolved.tab) {
+      tab = resolved.tab;
+    } else {
+      const tabsApi = (extApi && extApi.tabs) || chrome.tabs;
+      const tabs = await tabsApi.query({ active: true, currentWindow: true });
+      tab = tabs && tabs[0] ? tabs[0] : null;
+    }
   } catch {
     tab = null;
   }
@@ -636,7 +651,7 @@ async function scanActiveTabJobPosting() {
 
   let results = null;
   try {
-    results = await chrome.scripting.executeScript({
+    results = await executeScriptInTab({
       target: { tabId: tab.id, allFrames: true },
       func: extractJobPostingFromPage,
     });
@@ -724,8 +739,6 @@ async function renderByStatus(status) {
 
   if (!status.connected) {
     hide(connectError);
-    inputAppBaseUrl.value = status.appBaseUrl || "http://localhost:3000";
-    inputExtensionToken.value = "";
     showView(viewConnect);
     return;
   }
@@ -980,14 +993,20 @@ btnUndoAutofill.addEventListener("click", async () => {
 });
 
 btnOpenSettings.addEventListener("click", () => {
-  const baseUrl = normalizeAppBaseUrl(currentStatus?.appBaseUrl || inputAppBaseUrl.value);
-  chrome.tabs.create({ url: `${baseUrl}/settings` });
+  const baseUrl = getResolvedBaseUrl();
+  openTab(`${baseUrl}/settings`);
 });
+
+if (btnCloseDrawer) {
+  btnCloseDrawer.addEventListener("click", () => {
+    void sendBackgroundMessage("CLOSE_DRAWER");
+  });
+}
 
 if (btnStartBurble) {
   btnStartBurble.addEventListener("click", () => {
-    const baseUrl = normalizeAppBaseUrl(currentStatus?.appBaseUrl || inputAppBaseUrl.value);
-    chrome.tabs.create({ url: `${baseUrl}/memory` });
+    const baseUrl = getResolvedBaseUrl();
+    openTab(`${baseUrl}/memory`);
   });
 }
 
@@ -1029,64 +1048,42 @@ btnAcceptConsent.addEventListener("click", async () => {
   await renderByStatus(res);
 });
 
-if (btnAutoConnect) {
-  btnAutoConnect.addEventListener("click", async () => {
+if (btnSignInFlowFru) {
+  btnSignInFlowFru.addEventListener("click", async () => {
     hide(connectError);
-    btnAutoConnect.disabled = true;
-    btnAutoConnect.textContent = "Checking FlowFRU Session…";
-    const appBaseUrl = normalizeAppBaseUrl(inputAppBaseUrl.value);
-    const res = await sendBackgroundMessage("AUTO_CONNECT", { appBaseUrl });
-    btnAutoConnect.disabled = false;
-    btnAutoConnect.textContent = "Auto-Connect with FlowFRU Session";
+    const prep = await sendBackgroundMessage("PREPARE_AUTH_HANDOFF");
+    const baseUrl = normalizeAppBaseUrl(prep?.appBaseUrl || getResolvedBaseUrl());
+    openTab(`${baseUrl}/login`);
+  });
+}
+
+if (btnSignUpFlowFru) {
+  btnSignUpFlowFru.addEventListener("click", async () => {
+    hide(connectError);
+    const prep = await sendBackgroundMessage("PREPARE_AUTH_HANDOFF");
+    const baseUrl = normalizeAppBaseUrl(prep?.appBaseUrl || getResolvedBaseUrl());
+    openTab(`${baseUrl}/signup`);
+  });
+}
+
+if (btnCheckConnection) {
+  btnCheckConnection.addEventListener("click", async () => {
+    hide(connectError);
+    btnCheckConnection.disabled = true;
+    btnCheckConnection.textContent = "Checking FlowFRU session…";
+    const res = await sendBackgroundMessage("AUTO_CONNECT");
+    btnCheckConnection.disabled = false;
+    btnCheckConnection.textContent = "Already signed in? Check connection";
     if (!res.ok || !res.connected) {
       connectError.textContent =
         res.autoConnectResult?.error ||
-        "No active FlowFRU web session found. Sign in to FlowFRU in this browser first.";
+        "No signed-in FlowFRU session found yet. Sign in to FlowFRU above and this panel will connect automatically.";
       show(connectError);
       return;
     }
     await renderByStatus(res);
   });
 }
-
-btnOpenProfileConnect.addEventListener("click", () => {
-  const baseUrl = normalizeAppBaseUrl(inputAppBaseUrl.value);
-  chrome.tabs.create({ url: `${baseUrl}/settings` });
-});
-
-formConnect.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  hide(connectError);
-
-  const appBaseUrl = normalizeAppBaseUrl(inputAppBaseUrl.value);
-  const token = inputExtensionToken.value.trim();
-
-  if (!token) {
-    connectError.textContent = "Paste an Extension Token from FlowFRU /profile.";
-    show(connectError);
-    return;
-  }
-
-  btnConnectToken.disabled = true;
-  btnConnectToken.textContent = "Verifying…";
-
-  const res = await sendBackgroundMessage("CONNECT_TOKEN", {
-    appBaseUrl,
-    token,
-  });
-
-  btnConnectToken.disabled = false;
-  btnConnectToken.textContent = "Verify & Connect";
-
-  if (!res.ok) {
-    connectError.textContent = res.error || "Could not connect to FlowFRU.";
-    show(connectError);
-    return;
-  }
-
-  inputExtensionToken.value = "";
-  await renderByStatus(res);
-});
 
 btnRescanJob.addEventListener("click", () => {
   void scanActiveTabJobPosting();
@@ -1130,8 +1127,7 @@ btnCreateExternalJob.addEventListener("click", async () => {
   }
 
   lastSavedDashboardUrl =
-    res.dashboardUrl ||
-    `${currentStatus?.appBaseUrl || "http://localhost:3000"}/dashboard`;
+    res.dashboardUrl || `${getResolvedBaseUrl()}/dashboard`;
 
   if (res.status === "duplicate") {
     clipResultBadge.textContent = "Already Saved";
@@ -1149,7 +1145,7 @@ btnCreateExternalJob.addEventListener("click", async () => {
 
 btnOpenTailor.addEventListener("click", () => {
   if (!lastSavedDashboardUrl) return;
-  chrome.tabs.create({ url: lastSavedDashboardUrl });
+  openTab(lastSavedDashboardUrl);
 });
 
 if (btnCaptureWebAi) {
@@ -1171,7 +1167,7 @@ if (btnCaptureWebAi) {
 
     let extracted = null;
     try {
-      const results = await chrome.scripting.executeScript({
+      const results = await executeScriptInTab({
         target: { tabId: tab.id },
         func: extractWebAiOutputFromPage,
       });
@@ -1209,7 +1205,7 @@ if (btnCaptureWebAi) {
 
     const baseReviewUrl =
       importRes.reviewUrl ||
-      `${currentStatus?.appBaseUrl || "http://localhost:3000"}/memory?review=extension`;
+      `${getResolvedBaseUrl()}/memory?review=extension`;
     const reviewHandoff = buildExtensionWebAiReviewUrl(baseReviewUrl, {
       ...importRes,
       sourceProvider: importRes.sourceProvider || provider.id,
@@ -1228,43 +1224,81 @@ if (btnCaptureWebAi) {
 if (btnReviewWebAi) {
   btnReviewWebAi.addEventListener("click", () => {
     if (!lastWebAiReviewUrl) return;
-    chrome.tabs.create({ url: lastWebAiReviewUrl });
+    openTab(lastWebAiReviewUrl);
   });
 }
 
-// Listen for multi-step ATS wizard transitions reported by the active tab runtime
-if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage) {
-  chrome.runtime.onMessage.addListener((message) => {
+function resetTabScanState() {
+  activeTabFrameIds = [];
+  activeAtsFrameId = null;
+  lastExtractedJob = null;
+  lastAutofillScan = null;
+}
+
+// Listen for ATS step transitions and automatic post-login connection broadcasts
+const runtimeOnMessage =
+  (extApi && extApi.runtime && extApi.runtime.onMessage) ||
+  (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage);
+if (runtimeOnMessage) {
+  runtimeOnMessage.addListener((message) => {
     if (message && message.type === "FLOWFRU_STEP_CHANGED" && message.payload) {
       renderAutofillScan(message.payload, { showStepBanner: true });
+    } else if (message && message.type === "FLOWFRU_EXTENSION_CONNECTED" && message.payload) {
+      void renderByStatus(message.payload);
     }
   });
 }
 
-// Keep Side Panel synchronized when user switches tabs or navigates across ATS steps
-if (typeof chrome !== "undefined" && chrome.tabs) {
-  if (chrome.tabs.onActivated) {
-    chrome.tabs.onActivated.addListener((activeInfo) => {
-      activeTabId = activeInfo.tabId;
-      if (currentStatus?.connected) {
-        void refreshActiveTabWorkspace();
-      }
-    });
-  }
-  if (chrome.tabs.onUpdated) {
-    chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-      if (
-        tabId === activeTabId &&
-        currentStatus?.connected &&
-        (changeInfo.status === "complete" || typeof changeInfo.url === "string")
-      ) {
-        void refreshActiveTabWorkspace();
-      }
-    });
-  }
+// Keep workspace synchronized across tab switches and page navigations
+const tabsOnActivated =
+  (extApi && extApi.tabs && extApi.tabs.onActivated) ||
+  (typeof chrome !== "undefined" && chrome.tabs && chrome.tabs.onActivated);
+if (tabsOnActivated) {
+  tabsOnActivated.addListener((activeInfo) => {
+    if (isDrawerEmbedded && hostTabId !== null && activeInfo.tabId !== hostTabId) {
+      return;
+    }
+    activeTabId = activeInfo.tabId;
+    resetTabScanState();
+    if (currentStatus?.connected) {
+      void refreshActiveTabWorkspace();
+    }
+  });
 }
 
+const tabsOnUpdated =
+  (extApi && extApi.tabs && extApi.tabs.onUpdated) ||
+  (typeof chrome !== "undefined" && chrome.tabs && chrome.tabs.onUpdated);
+if (tabsOnUpdated) {
+  tabsOnUpdated.addListener((tabId, changeInfo) => {
+    const targetId = isDrawerEmbedded && hostTabId !== null ? hostTabId : activeTabId;
+    if (
+      tabId === targetId &&
+      currentStatus?.connected &&
+      (changeInfo.status === "complete" || typeof changeInfo.url === "string")
+    ) {
+      if (typeof changeInfo.url === "string") {
+        resetTabScanState();
+      }
+      void refreshActiveTabWorkspace();
+    }
+  });
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible") return;
+  if (currentStatus?.consent?.consentAccepted && !currentStatus.connected) {
+    void init();
+  } else if (currentStatus?.connected) {
+    void refreshActiveTabWorkspace();
+  }
+});
+
 async function init() {
+  if (typeof window !== "undefined" && window.self !== window.top) {
+    isDrawerEmbedded = true;
+    show(btnCloseDrawer);
+  }
   showView(viewLoading);
   const status = await sendBackgroundMessage("GET_STATUS");
   if (!status.ok) {

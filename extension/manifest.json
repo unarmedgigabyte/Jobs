@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "FlowFRU Browser Extension",
-  "version": "0.1.0",
-  "description": "Capture Job Postings on demand into FlowFRU with privacy-hardened zero-leak storage and opt-in Application Autofill.",
+  "version": "0.3.0",
+  "description": "Capture Job Postings on demand into FlowFRU, perform privacy-hardened Application Autofill, and hand off Web AI tailoring outputs from a right-docked drawer.",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
@@ -16,34 +16,38 @@
       "128": "icons/icon128.png"
     }
   },
-  "side_panel": {
-    "default_path": "popup.html"
-  },
   "background": {
     "service_worker": "background.js",
     "type": "module"
   },
-  "permissions": ["activeTab", "scripting", "sidePanel", "storage"],
+  "permissions": ["activeTab", "scripting", "storage", "tabs"],
   "host_permissions": [
-    "http://localhost:3000/*",
-    "http://127.0.0.1:3000/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*",
     "https://flowfru.com/*",
-    "https://*.flowfru.com/*"
+    "https://*.flowfru.com/*",
+    "https://*.vercel.app/*",
+    "https://gemini.google.com/*",
+    "https://chatgpt.com/*",
+    "https://claude.ai/*"
   ],
   "content_scripts": [
     {
       "matches": [
-        "http://localhost:3000/profile*",
-        "http://127.0.0.1:3000/profile*",
-        "https://flowfru.com/profile*",
-        "https://*.flowfru.com/profile*",
-        "http://localhost:3000/settings*",
-        "http://127.0.0.1:3000/settings*",
-        "https://flowfru.com/settings*",
-        "https://*.flowfru.com/settings*"
+        "http://localhost/*",
+        "http://127.0.0.1/*",
+        "https://flowfru.com/*",
+        "https://*.flowfru.com/*",
+        "https://*.vercel.app/*"
       ],
       "js": ["connect-bridge.js"],
       "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["popup.html"],
+      "matches": ["http://*/*", "https://*/*"]
     }
   ],
   "commands": {
@@ -52,14 +56,14 @@
         "default": "Alt+Shift+J",
         "mac": "Alt+Shift+J"
       },
-      "description": "Open FlowFRU Browser Extension and clip the current Job Posting"
+      "description": "Open FlowFRU Browser Extension drawer"
     },
     "clip-job-posting": {
       "suggested_key": {
         "default": "Alt+Shift+K",
         "mac": "Alt+Shift+K"
       },
-      "description": "Clip current Job Posting into FlowFRU"
+      "description": "Open FlowFRU Browser Extension and scan current Job Posting"
     }
   }
 }
