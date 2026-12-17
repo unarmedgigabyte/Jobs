@@ -13,7 +13,7 @@
  *   NEVER written to chrome.storage.local or chrome.storage.session.
  */
 
-export const DEFAULT_APP_BASE_URL = "http://localhost:3000";
+export const DEFAULT_APP_BASE_URL = "https://flowfru.com";
 export const CONSENT_VERSION = 1;
 export const PROFILE_CACHE_TTL_MS = 15 * 60 * 1000;
 export const SESSION_PROFILE_CACHE_KEY = "candidateProfileCache";
@@ -223,8 +223,12 @@ export async function getConnectionConfig(chromeApi) {
     "hasVerifiedCareerMemory",
   ]);
 
+  const hasStoredAppBaseUrl =
+    typeof stored.appBaseUrl === "string" && stored.appBaseUrl.trim().length > 0;
+
   return {
     appBaseUrl: normalizeAppBaseUrl(stored.appBaseUrl),
+    hasStoredAppBaseUrl,
     extensionToken:
       typeof stored.extensionToken === "string" ? stored.extensionToken.trim() : "",
     tokenPrefix:

@@ -40,9 +40,9 @@ function writeTargetManifest(manifestSourcePath: string, targetDir: string): voi
 
 /**
  * Packages the shared FlowFRU Browser Extension codebase into target-specific
- * Chrome MV3 (`side_panel`, `background.service_worker`) and Firefox MV3
- * (`sidebar_action`, `background.scripts`, `browser_specific_settings.gecko`)
- * build directories.
+ * Chrome MV3 (`background.service_worker`) and Firefox MV3 (`background.scripts`,
+ * `browser_specific_settings.gecko`) build directories with right-docked
+ * Shadow DOM drawer hosting (ADR-0009).
  */
 export function buildExtensionTargets(
   options: BuildExtensionOptions = {}

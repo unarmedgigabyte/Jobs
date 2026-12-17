@@ -587,7 +587,7 @@ test("Slice 3b: handleDeleteAccount fallback buckets include resume-originals wh
   ]);
 });
 
-test("Slice 4: SettingsWorkspace hides Browser Extension card, links Privacy Policy to /privacy, and shows discreet revoke action only when active tokens exist", () => {
+test("Slice 4: SettingsWorkspace mounts backup Browser Extension card, links Privacy Policy to /privacy, and keeps ProfileWorkspace clean", () => {
   const htmlWithActiveToken = renderToStaticMarkup(
     React.createElement(SettingsWorkspace, {
       account: {
@@ -627,16 +627,13 @@ test("Slice 4: SettingsWorkspace hides Browser Extension card, links Privacy Pol
   assert.match(htmlWithActiveToken, /Delete Account/);
   assert.match(htmlWithActiveToken, /placeholder="DELETE"/);
 
-  // Browser Extension management card must be removed from Settings
-  assert.ok(!htmlWithActiveToken.includes('id="extension-connection"'));
-  assert.ok(!htmlWithActiveToken.includes("Connect Extension"));
-  assert.ok(!htmlWithActiveToken.includes("Extension Connection"));
-  assert.ok(!htmlWithActiveToken.includes("Personal Chrome"));
+  // Backup Browser Extension card is mounted in Settings (Ticket #111 / ADR-0009)
+  assert.ok(htmlWithActiveToken.includes('id="extension-connection"'));
+  assert.ok(htmlWithActiveToken.includes("Connect Extension"));
+  assert.ok(htmlWithActiveToken.includes("Personal Chrome"));
+  assert.ok(htmlWithActiveToken.includes("Revoke"));
 
-  // Discreet revoke action appears inside Privacy & Data when active tokens exist
-  assert.match(htmlWithActiveToken, /Revoke Browser Extension access/);
-
-  // When no active tokens exist (empty or only revoked), no revoke link appears
+  // When no active tokens exist, card stays visible with Not connected status for reconnect/troubleshooting
   const htmlNoTokens = renderToStaticMarkup(
     React.createElement(SettingsWorkspace, {
       account: {
@@ -657,9 +654,9 @@ test("Slice 4: SettingsWorkspace hides Browser Extension card, links Privacy Pol
       ],
     })
   );
-  assert.ok(!htmlNoTokens.includes("Revoke Browser Extension"));
-  assert.ok(!htmlNoTokens.includes("active Browser Extension"));
-  assert.ok(!htmlNoTokens.includes('id="extension-connection"'));
+  assert.ok(htmlNoTokens.includes('id="extension-connection"'));
+  assert.match(htmlNoTokens, /Not connected/);
+  assert.ok(htmlNoTokens.includes("Connect Extension"));
 
   const loadingHtml = renderToStaticMarkup(React.createElement(SettingsLoading));
   assert.match(loadingHtml, /role="status"/);
@@ -671,8 +668,8 @@ test("Slice 4: SettingsWorkspace hides Browser Extension card, links Privacy Pol
     "utf8"
   );
   assert.ok(
-    !settingsWorkspaceSource.includes("ExtensionConnectionCard"),
-    "SettingsWorkspace must no longer render ExtensionConnectionCard"
+    settingsWorkspaceSource.includes("ExtensionConnectionCard"),
+    "SettingsWorkspace must mount ExtensionConnectionCard"
   );
 
   const profileWorkspaceSource = readFileSync(
@@ -681,6 +678,6 @@ test("Slice 4: SettingsWorkspace hides Browser Extension card, links Privacy Pol
   );
   assert.ok(
     !profileWorkspaceSource.includes("ExtensionConnectionCard"),
-    "ProfileWorkspace must no longer render ExtensionConnectionCard"
+    "ProfileWorkspace must no longer duplicate ExtensionConnectionCard"
   );
 });

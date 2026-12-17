@@ -173,14 +173,18 @@ export function ExtensionConnectionCard({
             <h2 className="text-base font-semibold text-ink">
               Browser Extension
             </h2>
-            {activeCount > 0 && (
+            {activeCount > 0 ? (
               <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
-                {activeCount} active {activeCount === 1 ? "token" : "tokens"}
+                Connected · {activeCount} active {activeCount === 1 ? "token" : "tokens"}
+              </span>
+            ) : (
+              <span className="rounded-full border border-line bg-surface-raised px-2.5 py-0.5 text-[11px] font-semibold text-slate">
+                Not connected
               </span>
             )}
           </div>
           <p className="mt-0.5 text-xs text-slate">
-            Connect the Chrome/Edge Browser Extension for Job Posting clipping and Application Autofill. Tokens are stored hashed (SHA-256), EEO Responses stay zero-cache opt-in, and BYOK Keys remain strictly server-side.
+            Connect the Chrome and Firefox Browser Extension for Job Posting capture, Application Autofill, and Web AI handoff. Tokens are stored hashed (SHA-256), EEO Responses stay zero-cache opt-in, and AI Connection keys remain strictly server-side.
           </p>
         </div>
         <span className="inline-flex items-center rounded-full border border-sky-deep/20 bg-sky-soft/60 px-2.5 py-1 text-[11px] font-semibold text-sky-deep">
@@ -273,7 +277,7 @@ export function ExtensionConnectionCard({
           <p className="text-xs text-slate">Loading Extension Tokens…</p>
         ) : tokens.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-line bg-surface-raised/40 px-4 py-5 text-center text-xs text-slate">
-            No Extension Tokens created yet. Click <strong>Connect Extension</strong> above to pair your Chrome or Edge browser.
+            No Extension Tokens created yet. Click <strong>Connect Extension</strong> above to pair or reconnect your Chrome or Firefox browser.
           </div>
         ) : (
           <ul className="space-y-2">
