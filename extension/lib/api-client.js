@@ -700,3 +700,87 @@ export async function importWebAiCapture(deps, params = {}) {
     reviewUrl,
   };
 }
+
+/**
+ * Uploads an explicit user-triggered Web AI closing JSON block (`tailoredResume`
+ * + optional `newCareerMemories`) to FlowFRU's pending tailored CV endpoint
+ * (`POST /api/extension/pending-tailored-cv`) under ADR-0009.
+ * Never writes resume/memory data to local storage and never mutates Resume Profiles
+ * directly — FlowFRU surfaces a 1-click Yes/No confirmation prompt upon return.
+ */
+export async function uploadPendingTailoredCv(deps, params = {}) {
+  const conn = await requireConnection(deps.chromeApi);
+  if (!conn.ok) return conn;
+
+  const hasRaw =
+    typeof params.rawOutput === "string" && params.rawOutput.trim().length > 0;
+  const hasResumeObj =
+    params.tailoredResume &&
+    typeof params.tailoredResume === "object" &&
+    !Array.isArray(params.tailoredResume);
+
+  if (!hasRaw && !hasResumeObj) {
+    return {
+      ok: false,
+      code: "INVALID_INPUT",
+      error:
+        "No valid closing JSON block containing tailoredResume was found in the active Web AI response yet.",
+    };
+  }
+
+  const rawJob =
+    params.job && typeof params.job === "object" && !Array.isArray(params.job)
+      ? params.job
+      : null;
+
+  const body = {
+    ...(hasRaw ? { rawOutput: params.rawOutput.trim() } : {}),
+    ...(hasResumeObj ? { tailoredResume: params.tailoredResume } : {}),
+    ...(Array.isArray(params.newCareerMemories)
+      ? { newCareerMemories: params.newCareerMemories }
+      : {}),
+    ...(typeof params.assistantReply === "string" && params.assistantReply.trim()
+      ? { assistantReply: params.assistantReply.trim() }
+      : {}),
+    ...(typeof params.sourceProvider === "string" && params.sourceProvider.trim()
+      ? { sourceProvider: params.sourceProvider.trim().toLowerCase() }
+      : {}),
+    ...(typeof params.baseProfileId === "string" && params.baseProfileId.trim()
+      ? { baseProfileId: params.baseProfileId.trim() }
+      : {}),
+    ...(rawJob ? { job: rawJob } : {}),
+    ...(typeof params.name === "string" && params.name.trim()
+      ? { name: params.name.trim() }
+      : {}),
+  };
+
+  const res = await requestExtensionApi(deps, {
+    appBaseUrl: conn.config.appBaseUrl,
+    token: conn.config.extensionToken,
+    path: "/api/extension/pending-tailored-cv",
+    method: "POST",
+    body,
+  });
+
+  if (!res.ok) return res;
+
+  return {
+    ok: true,
+    message:
+      typeof res.data?.message === "string" && res.data.message.trim()
+        ? res.data.message.trim()
+        : "CV info saved",
+    pending: res.data?.pending ?? null,
+    memoryCount:
+      typeof res.data?.memoryCount === "number"
+        ? res.data.memoryCount
+        : Array.isArray(res.data?.pending?.newCareerMemories)
+          ? res.data.pending.newCareerMemories.length
+          : 0,
+    warnings: Array.isArray(res.data?.warnings) ? res.data.warnings : [],
+    lockedFieldViolations: Array.isArray(res.data?.lockedFieldViolations)
+      ? res.data.lockedFieldViolations
+      : [],
+    appBaseUrl: conn.config.appBaseUrl,
+  };
+}

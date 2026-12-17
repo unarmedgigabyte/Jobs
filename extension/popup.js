@@ -31,7 +31,6 @@ import {
 } from "./lib/flowfru-origin.js";
 import { normalizeAppBaseUrl } from "./lib/storage.js";
 import {
-  buildExtensionWebAiReviewUrl,
   detectWebAiProvider,
   extractWebAiOutputFromPage,
 } from "./lib/web-ai-capture.js";
@@ -703,14 +702,30 @@ async function syncActiveWebAiPanel() {
     return null;
   }
 
-  webAiProviderBadge.textContent = `${provider.label} (${provider.host})`;
+  let badgeText = `${provider.label} (${provider.host})`;
+  try {
+    const sessionRes = await sendBackgroundMessage("GET_WEB_AI_SESSION", {
+      tabId: tab.id,
+      provider: provider.id,
+    });
+    const sessionJob = sessionRes?.ok ? sessionRes.session?.job : null;
+    if (sessionJob?.title && sessionJob?.company) {
+      badgeText = `${provider.label} · ${sessionJob.title} — ${sessionJob.company}`;
+    } else if (sessionJob?.title) {
+      badgeText = `${provider.label} · ${sessionJob.title}`;
+    }
+  } catch {
+    // Keep default provider badge
+  }
+
+  webAiProviderBadge.textContent = badgeText;
   show(panelWebAi);
   return provider;
 }
 
 async function refreshActiveTabWorkspace() {
-  // On Web AI tabs (Gemini / ChatGPT / Claude), NEVER inject scripts or scrape
-  // automatically — wait strictly for explicit user click on "Capture to FlowFRU".
+  // On Web AI tabs (Gemini / ChatGPT / Claude), NEVER scrape chats automatically —
+  // wait strictly for explicit user click on "Finish and upload to your profile".
   const webAiProvider = await syncActiveWebAiPanel();
   if (webAiProvider) {
     return;
@@ -1163,7 +1178,7 @@ if (btnCaptureWebAi) {
     }
 
     btnCaptureWebAi.disabled = true;
-    btnCaptureWebAi.textContent = "Capturing…";
+    btnCaptureWebAi.textContent = "Uploading…";
 
     let extracted = null;
     try {
@@ -1178,45 +1193,54 @@ if (btnCaptureWebAi) {
 
     if (!extracted || !extracted.ok) {
       btnCaptureWebAi.disabled = false;
-      btnCaptureWebAi.textContent = "Capture to FlowFRU";
+      btnCaptureWebAi.textContent = "Finish and upload to your profile";
       webAiError.textContent =
         (extracted && extracted.error) ||
-        "Could not find a FlowFRU JSON block in the active Web AI response.";
+        "No valid closing JSON block was found in the latest AI response yet. Finish your chat until the AI outputs the closing JSON block, then try again.";
       show(webAiError);
       return;
     }
 
-    const importRes = await sendBackgroundMessage("IMPORT_WEB_AI_CAPTURE", {
+    if (!extracted.parsed || !extracted.parsed.tailoredResume) {
+      btnCaptureWebAi.disabled = false;
+      btnCaptureWebAi.textContent = "Finish and upload to your profile";
+      webAiError.textContent =
+        "No tailored CV JSON block (tailoredResume) was found in the latest AI response yet. Ask the AI to output the closing tailored resume JSON, then try again.";
+      show(webAiError);
+      return;
+    }
+
+    const uploadRes = await sendBackgroundMessage("UPLOAD_PENDING_TAILORED_CV", {
+      tabId: tab.id,
       rawOutput: extracted.rawJson,
       sourceProvider: provider.id,
       sourceUrl: tab.url || "",
-      saveMemories: true,
     });
 
     btnCaptureWebAi.disabled = false;
-    btnCaptureWebAi.textContent = "Capture to FlowFRU";
+    btnCaptureWebAi.textContent = "Finish and upload to your profile";
 
-    if (!importRes.ok) {
+    if (!uploadRes.ok) {
       webAiError.textContent =
-        importRes.error || "Could not import captured Web AI output into FlowFRU.";
+        uploadRes.error || "Could not upload tailored CV to FlowFRU.";
       show(webAiError);
       return;
     }
 
-    const baseReviewUrl =
-      importRes.reviewUrl ||
-      `${getResolvedBaseUrl()}/memory?review=extension`;
-    const reviewHandoff = buildExtensionWebAiReviewUrl(baseReviewUrl, {
-      ...importRes,
-      sourceProvider: importRes.sourceProvider || provider.id,
-      providerLabel: provider.label,
-    });
-    lastWebAiReviewUrl = reviewHandoff.url;
+    const flowFruOrigin = normalizeAppBaseUrl(
+      uploadRes.appBaseUrl || getResolvedBaseUrl()
+    );
+    lastWebAiReviewUrl = `${flowFruOrigin}/dashboard`;
 
-    webAiResultBadge.textContent = reviewHandoff.tooLarge
-      ? "Paste Needed"
-      : "Ready for Review";
-    webAiResultText.textContent = reviewHandoff.previewSummary;
+    const savedMessage = uploadRes.message || "CV info saved";
+    const memoryCount = Number(uploadRes.memoryCount || 0);
+    webAiResultBadge.textContent = savedMessage;
+    webAiResultText.textContent =
+      memoryCount > 0
+        ? `${savedMessage} (+${memoryCount} Career Memory ${
+            memoryCount === 1 ? "card" : "cards"
+          }). Return to FlowFRU to confirm.`
+        : `${savedMessage}. Return to FlowFRU to make it your Active Resume.`;
     show(webAiResult);
   });
 }

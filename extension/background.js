@@ -75,10 +75,8 @@ if (extApi.tabs && extApi.tabs.onActivated) {
 }
 
 if (extApi.tabs && extApi.tabs.onUpdated) {
-  extApi.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
-    if (tab && (typeof changeInfo.url === "string" || changeInfo.status === "complete")) {
-      void controller.syncActionPopupForTab(tab);
-    }
+  extApi.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+    void controller.handleTabUpdated(tabId, changeInfo, tab);
   });
 }
 

@@ -22,19 +22,25 @@ import {
   getCandidateProfileWithSessionCache,
   importWebAiCapture,
   learnOpenEndedAnswer,
+  uploadPendingTailoredCv,
   verifyExtensionHealth,
 } from "./api-client.js";
 import {
   clearPendingConnectHandoffSession,
+  clearPendingWebAiPaste,
   disconnectAndWipe,
   ensureTrustedSessionAccessLevel,
   getConnectionConfig,
   getConsentState,
   getPendingConnectHandoffSession,
+  getPendingWebAiPaste,
+  getWebAiTabSession,
   normalizeAppBaseUrl,
   saveConnectionConfig,
   saveConsentState,
   savePendingConnectHandoffSession,
+  savePendingWebAiPaste,
+  saveWebAiTabSession,
   setEeoAutofillOptIn,
 } from "./storage.js";
 import {
@@ -46,6 +52,11 @@ import {
   sendRuntimeMessageSafe,
   sendTabMessageSafe,
 } from "./flowfru-origin.js";
+import {
+  detectWebAiProvider,
+  getWebAiProviderUrl,
+  pastePromptIntoWebAiPage,
+} from "./web-ai-capture.js";
 
 /**
  * @param {{ chromeApi?: any, fetchImpl?: any, now?: () => Date }} [options]
@@ -54,6 +65,7 @@ export function createBackgroundController(options = {}) {
   const { chromeApi, fetchImpl, now = () => new Date() } = options;
   const deps = { chromeApi, fetchImpl, now };
   let suppressAutoConnect = false;
+  const pasteInFlightByTab = new Set();
 
   async function findOpenFlowFruTabs() {
     if (!chromeApi?.tabs?.query) return [];
@@ -285,6 +297,184 @@ export function createBackgroundController(options = {}) {
     if (!tab || typeof tab.id !== "number") return;
     const restricted = isRestrictedBrowserUrl(tab.url || "");
     await setTabPopupSafe(tab.id, restricted ? "popup.html" : "");
+  }
+
+  async function attemptPendingWebAiPasteForTab(tabId, tabUrl = "") {
+    if (typeof tabId !== "number") {
+      return { ok: false, skipped: true, reason: "invalid-tab-id" };
+    }
+    if (pasteInFlightByTab.has(tabId)) {
+      return { ok: false, skipped: true, reason: "in-flight" };
+    }
+
+    const pending = await getPendingWebAiPaste(chromeApi, tabId, now);
+    if (!pending || !pending.prompt) {
+      return { ok: false, skipped: true, reason: "no-pending-paste" };
+    }
+
+    if (tabUrl) {
+      const detected = detectWebAiProvider(tabUrl);
+      if (!detected || (pending.provider && detected.id !== pending.provider)) {
+        return { ok: false, skipped: true, reason: "provider-url-mismatch" };
+      }
+    }
+
+    if (!chromeApi?.scripting || typeof chromeApi.scripting.executeScript !== "function") {
+      return {
+        ok: false,
+        pasted: false,
+        code: "SCRIPTING_UNAVAILABLE",
+        error: "Extension scripting API is unavailable for prompt auto-paste.",
+      };
+    }
+
+    pasteInFlightByTab.add(tabId);
+    try {
+      const results = await chromeApi.scripting.executeScript({
+        target: { tabId },
+        func: pastePromptIntoWebAiPage,
+        args: [pending.prompt, { provider: pending.provider }],
+      });
+      const outcome = Array.isArray(results) && results[0] ? results[0].result : null;
+      if (outcome && outcome.ok === true && outcome.pasted === true) {
+        await clearPendingWebAiPaste(chromeApi, tabId);
+        return outcome;
+      }
+      return (
+        outcome || {
+          ok: false,
+          pasted: false,
+          error: "Could not paste prompt into Web AI composer.",
+        }
+      );
+    } catch (err) {
+      return {
+        ok: false,
+        pasted: false,
+        error: err instanceof Error ? err.message : "Could not inject Web AI paste script.",
+      };
+    } finally {
+      pasteInFlightByTab.delete(tabId);
+    }
+  }
+
+  async function handleTabUpdated(tabId, changeInfo = {}, tab = null) {
+    if (tab && (typeof changeInfo.url === "string" || changeInfo.status === "complete")) {
+      await syncActionPopupForTab(tab);
+    }
+    if (changeInfo?.status === "complete" || tab?.status === "complete") {
+      return attemptPendingWebAiPasteForTab(tabId, tab?.url || changeInfo?.url || "");
+    }
+    return { ok: false, skipped: true, reason: "not-complete" };
+  }
+
+  async function handleLaunchWebAiPrompt(payload = {}, sender = {}) {
+    const senderUrl = sender?.url || sender?.tab?.url || "";
+    const senderOrigin = extractOrigin(senderUrl);
+    if (!senderOrigin || !isAllowedFlowFruOrigin(senderOrigin)) {
+      return {
+        ok: false,
+        handled: false,
+        code: "ORIGIN_MISMATCH",
+        error: "Web AI launch is only accepted from an authorized FlowFRU origin.",
+      };
+    }
+
+    const [consent, config] = await Promise.all([
+      getConsentState(chromeApi),
+      getConnectionConfig(chromeApi),
+    ]);
+    if (!consent.consentAccepted) {
+      return {
+        ok: false,
+        handled: false,
+        code: "CONSENT_REQUIRED",
+        error: "Complete extension privacy consent before launching Web AI.",
+      };
+    }
+    if (!config.extensionToken) {
+      return {
+        ok: false,
+        handled: false,
+        code: "NOT_CONNECTED",
+        error: "Connect the FlowFRU Browser Extension to auto-paste prompts.",
+      };
+    }
+
+    const provider =
+      typeof payload.provider === "string" ? payload.provider.trim().toLowerCase() : "";
+    const prompt = typeof payload.prompt === "string" ? payload.prompt : "";
+    const targetUrl = getWebAiProviderUrl(provider, payload.providerUrl);
+    if (!targetUrl || !prompt.trim()) {
+      return {
+        ok: false,
+        handled: false,
+        code: "INVALID_PAYLOAD",
+        error: "Valid Web AI provider and prompt text are required.",
+      };
+    }
+
+    if (!chromeApi?.tabs || typeof chromeApi.tabs.create !== "function") {
+      return {
+        ok: false,
+        handled: false,
+        code: "TABS_UNAVAILABLE",
+        error: "Extension tabs API is unavailable.",
+      };
+    }
+
+    let createdTab;
+    try {
+      createdTab = await Promise.resolve(
+        chromeApi.tabs.create({ url: targetUrl, active: true })
+      );
+    } catch (err) {
+      return {
+        ok: false,
+        handled: false,
+        code: "TAB_CREATE_FAILED",
+        error: err instanceof Error ? err.message : "Could not open Web AI tab.",
+      };
+    }
+
+    const tabId = typeof createdTab?.id === "number" ? createdTab.id : null;
+    if (tabId === null) {
+      return {
+        ok: false,
+        handled: false,
+        code: "TAB_CREATE_FAILED",
+        error: "Created Web AI tab did not return a tab id.",
+      };
+    }
+
+    await Promise.all([
+      saveWebAiTabSession(
+        chromeApi,
+        tabId,
+        {
+          provider,
+          depth: payload.depth,
+          baseProfileId: payload.baseProfileId,
+          job: payload.job,
+          appBaseUrl: senderOrigin,
+        },
+        now
+      ),
+      savePendingWebAiPaste(chromeApi, tabId, { provider, prompt }, now),
+    ]);
+
+    if (createdTab.status === "complete") {
+      void attemptPendingWebAiPasteForTab(tabId, createdTab.url || targetUrl);
+    }
+
+    return {
+      ok: true,
+      handled: true,
+      requestId: typeof payload.requestId === "string" ? payload.requestId : null,
+      tabId,
+      provider,
+      url: targetUrl,
+    };
   }
 
   async function toggleDrawerForTab(tab) {
@@ -581,6 +771,53 @@ export function createBackgroundController(options = {}) {
       case "LEARN_OPEN_ENDED_ANSWER":
         return learnOpenEndedAnswer(deps, payload);
 
+      case "LAUNCH_WEB_AI_PROMPT":
+        return handleLaunchWebAiPrompt(payload, sender);
+
+      case "GET_WEB_AI_SESSION": {
+        const resolved = await resolveActiveTab(sender);
+        const tabId =
+          typeof payload.tabId === "number"
+            ? payload.tabId
+            : resolved.tab?.id ?? null;
+        const provider =
+          typeof payload.provider === "string" && payload.provider.trim()
+            ? payload.provider.trim().toLowerCase()
+            : detectWebAiProvider(resolved.tab?.url || "")?.id || null;
+        const session = await getWebAiTabSession(chromeApi, { tabId, provider }, now);
+        return { ok: true, session };
+      }
+
+      case "UPLOAD_PENDING_TAILORED_CV": {
+        const resolved = await resolveActiveTab(sender);
+        const tabId =
+          typeof payload.tabId === "number"
+            ? payload.tabId
+            : resolved.tab?.id ?? null;
+        const sourceProvider =
+          typeof payload.sourceProvider === "string" && payload.sourceProvider.trim()
+            ? payload.sourceProvider.trim().toLowerCase()
+            : detectWebAiProvider(payload.sourceUrl || resolved.tab?.url || "")?.id ||
+              undefined;
+        const session = await getWebAiTabSession(
+          chromeApi,
+          { tabId, provider: sourceProvider },
+          now
+        );
+        return uploadPendingTailoredCv(deps, {
+          ...payload,
+          sourceProvider: sourceProvider || session?.provider || undefined,
+          baseProfileId:
+            typeof payload.baseProfileId === "string" && payload.baseProfileId.trim()
+              ? payload.baseProfileId.trim()
+              : session?.baseProfileId || undefined,
+          job:
+            payload.job && typeof payload.job === "object"
+              ? payload.job
+              : session?.job || undefined,
+        });
+      }
+
       case "IMPORT_WEB_AI_CAPTURE":
         return importWebAiCapture(deps, payload);
 
@@ -598,5 +835,6 @@ export function createBackgroundController(options = {}) {
     buildStatusResponse,
     toggleDrawerForTab,
     syncActionPopupForTab,
+    handleTabUpdated,
   };
 }
