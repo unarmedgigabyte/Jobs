@@ -71,15 +71,15 @@ test("Ticket #105 Slice 1: Chrome and Firefox MV3 manifests and cross-browser pa
   const chromeManifest = JSON.parse(readFileSync(chromeManifestPath, "utf8")) as Record<string, any>;
   const firefoxManifest = JSON.parse(readFileSync(firefoxManifestPath, "utf8")) as Record<string, any>;
 
-  // Chrome MV3 contract
+  // Chrome MV3 contract (ADR-0009 right-docked Shadow DOM drawer)
   assert.equal(chromeManifest.manifest_version, 3);
-  assert.equal(chromeManifest.side_panel?.default_path, "popup.html");
+  assert.equal(chromeManifest.side_panel, undefined);
   assert.equal(chromeManifest.background?.service_worker, "background.js");
   assert.equal(chromeManifest.background?.type, "module");
 
-  // Firefox MV3 contract
+  // Firefox MV3 contract (ADR-0009 right-docked Shadow DOM drawer)
   assert.equal(firefoxManifest.manifest_version, 3);
-  assert.equal(firefoxManifest.sidebar_action?.default_panel, "popup.html");
+  assert.equal(firefoxManifest.sidebar_action, undefined);
   assert.deepEqual(firefoxManifest.background?.scripts, ["background.js"]);
   assert.equal(firefoxManifest.background?.type, "module");
   assert.equal(firefoxManifest.background?.service_worker, undefined);
@@ -95,23 +95,28 @@ test("Ticket #105 Slice 1: Chrome and Firefox MV3 manifests and cross-browser pa
   );
   assert.deepEqual(
     [...(firefoxManifest.permissions ?? [])].sort(),
-    ["activeTab", "scripting", "storage"]
+    ["activeTab", "scripting", "storage", "tabs"]
+  );
+  assert.deepEqual(
+    [...(chromeManifest.permissions ?? [])].sort(),
+    ["activeTab", "scripting", "storage", "tabs"]
   );
 
-  // Neither manifest may request <all_urls> or inject persistent content scripts on Web AI / ATS domains
+  // Neither manifest may request <all_urls> or inject persistent content scripts on ATS/job-board domains
   for (const [label, manifest] of [
     ["chrome", chromeManifest],
     ["firefox", firefoxManifest],
   ] as const) {
     for (const perm of manifest.host_permissions ?? []) {
       assert.ok(!perm.includes("<all_urls>"), `${label} must not request <all_urls>`);
-      assert.ok(!/gemini\.google\.com|chatgpt\.com|claude\.ai/i.test(perm));
+      assert.ok(!perm.includes("*://*/*"), `${label} must not request *://*/*`);
+      assert.ok(!/linkedin|indeed|greenhouse|workday|lever/i.test(perm));
     }
     for (const cs of manifest.content_scripts ?? []) {
       for (const match of cs.matches ?? []) {
         assert.ok(
-          match.includes("/profile") || match.includes("/settings"),
-          `${label} content_scripts must stay scoped to FlowFRU /profile and /settings, found: ${match}`
+          /localhost|127\.0\.0\.1|flowfru\.com|vercel\.app/i.test(match),
+          `${label} content_scripts must stay scoped to FlowFRU origins, found: ${match}`
         );
       }
     }
@@ -130,6 +135,7 @@ test("Ticket #105 Slice 1: Chrome and Firefox MV3 manifests and cross-browser pa
     assert.ok(!existsSync(path.join(built.chromeDir, "manifest.firefox.json")));
     assert.ok(!existsSync(path.join(built.firefoxDir, "manifest.firefox.json")));
     assert.ok(existsSync(path.join(built.firefoxDir, "background.js")));
+    assert.ok(existsSync(path.join(built.firefoxDir, "drawer-host.js")));
     assert.ok(existsSync(path.join(built.firefoxDir, "popup.html")));
 
     const builtChrome = JSON.parse(
@@ -138,17 +144,17 @@ test("Ticket #105 Slice 1: Chrome and Firefox MV3 manifests and cross-browser pa
     const builtFirefox = JSON.parse(
       readFileSync(path.join(built.firefoxDir, "manifest.json"), "utf8")
     ) as Record<string, any>;
-    assert.equal(builtChrome.side_panel?.default_path, "popup.html");
-    assert.equal(builtFirefox.sidebar_action?.default_panel, "popup.html");
+    assert.equal(builtChrome.side_panel, undefined);
+    assert.equal(builtFirefox.sidebar_action, undefined);
     assert.deepEqual(builtFirefox.background?.scripts, ["background.js"]);
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });
   }
 
-  // Background script supports both Chrome sidePanel and Firefox sidebarAction
+  // Background script toggles right-docked Shadow DOM drawer with restricted-page fallback
   const bgSrc = readFileSync(path.join(EXTENSION_DIR, "background.js"), "utf8");
-  assert.ok(bgSrc.includes("sidePanel"));
-  assert.ok(bgSrc.includes("sidebarAction"));
+  assert.ok(bgSrc.includes("toggleDrawerForTab"));
+  assert.ok(bgSrc.includes("syncActionPopupForTab"));
 });
 
 test("Ticket #105 Slice 2: clean-room MAIN-world bridge drives React/Vue controlled inputs, Workday/Ashby/Oracle/SuccessFactors dropdowns, and page-world File attachment without clicking Submit", async () => {
