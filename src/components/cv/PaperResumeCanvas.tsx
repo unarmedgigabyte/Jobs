@@ -1,295 +1,289 @@
 "use client";
 
-import { memo, useCallback, useMemo } from "react";
-import type { CvDiffEntry } from "@/lib/types";
+import { memo, useMemo } from "react";
+import type { CvDiffEntry, StructuredResumeContent } from "@/lib/types";
 import {
   buildDiffHighlightSet,
   isResumeLineHighlighted,
 } from "@/lib/cv-diff-highlight";
-import {
-  formatResumeLanguagesSummary,
-  type ResumeLanguageEntry,
-} from "@/lib/structured-resume";
-import { shouldShowProjectedLanguagesFooter } from "@/lib/structured-inputs";
+import type { ResumeLanguageEntry } from "@/lib/structured-resume";
 import {
   PDF_PAGE_DIMENSIONS,
-  mergePdfStyleProfile,
   type PdfPageSize,
   type PdfStyleProfile,
 } from "@/lib/pdf/style-profile";
+import {
+  buildLetterPreviewDocument,
+  type LetterPreviewBlock,
+} from "@/lib/pdf/letter-preview-layout";
 
-interface PaperResumeCanvasProps {
+export interface PaperResumeCanvasProps {
   content: string;
+  structuredContent?: StructuredResumeContent | null;
   diffEntries?: CvDiffEntry[];
   projectedLanguages?: readonly ResumeLanguageEntry[];
+  /** @deprecated Standardized on US Letter (8.5 × 11) per ADR-0010. */
   pageSize?: PdfPageSize;
   styleProfile?: Partial<PdfStyleProfile> | null;
-  onChange: (content: string) => void;
+  /** @deprecated Preview is read-only per ADR-0010; editing happens in the left structured form. */
+  onChange?: (content: string) => void;
 }
 
 const EMPTY_DIFF_ENTRIES: CvDiffEntry[] = [];
 
+function renderBlocks(
+  blocks: LetterPreviewBlock[],
+  style: PdfStyleProfile,
+  changed: Set<string>
+) {
+  const isCustomAccent = style.accentColor !== "#0f172a";
+  const accentColor = style.accentColor;
+  const dividerColor = isCustomAccent ? accentColor : "#cbd5e1";
+
+  return blocks.map((block, idx) => {
+    if (block.kind === "entry-spacer") {
+      return <div key={block.key} style={{ height: "0.75cqi" }} aria-hidden="true" />;
+    }
+
+    if (block.kind === "section-heading") {
+      const headingText =
+        style.headingStyle === "clean-bold" ? block.title : block.title.toUpperCase();
+      const baseStyle: React.CSSProperties = {
+        color: accentColor,
+        fontSize: "clamp(9px, 1.88cqi, 15.3px)",
+        lineHeight: 1.25,
+        marginTop: idx === 0 ? 0 : "1.8cqi",
+        marginBottom: "0.95cqi",
+        letterSpacing: style.headingStyle === "clean-bold" ? "0.01em" : "0.05em",
+      };
+
+      if (style.headingStyle === "accent-bar") {
+        baseStyle.borderLeft = `3.5px solid ${accentColor}`;
+        baseStyle.paddingLeft = "1.2cqi";
+      } else if (style.headingStyle === "centered") {
+        baseStyle.textAlign = "center";
+        baseStyle.borderBottom = `1px solid ${dividerColor}`;
+        baseStyle.paddingBottom = "0.45cqi";
+      } else if (style.headingStyle === "uppercase-rule") {
+        baseStyle.borderBottom = `1px solid ${dividerColor}`;
+        baseStyle.paddingBottom = "0.45cqi";
+      }
+
+      return (
+        <h2
+          key={block.key}
+          style={baseStyle}
+          className="min-w-0 font-bold break-words [overflow-wrap:anywhere]"
+        >
+          {headingText}
+        </h2>
+      );
+    }
+
+    if (block.kind === "entry-header") {
+      const isHighlighted =
+        Boolean(block.heading) && isResumeLineHighlighted(block.heading, changed);
+      return (
+        <div
+          key={block.key}
+          className={`min-w-0 ${
+            isHighlighted ? "rounded-xs border-l-2 border-emerald-500 bg-emerald-50/80 pl-1" : ""
+          }`}
+          style={{ marginBottom: "0.45cqi" }}
+        >
+          {block.heading && (
+            <h3
+              style={{
+                fontSize: "clamp(8.5px, 1.72cqi, 14px)",
+                lineHeight: 1.3,
+                color: "#1e293b",
+              }}
+              className="min-w-0 font-bold break-words [overflow-wrap:anywhere]"
+            >
+              {block.heading}
+            </h3>
+          )}
+          {block.meta && (
+            <p
+              style={{
+                fontSize: "clamp(7.5px, 1.47cqi, 12px)",
+                lineHeight: 1.3,
+                color: style.mutedColor,
+              }}
+              className="min-w-0 italic break-words [overflow-wrap:anywhere]"
+            >
+              {block.meta}
+            </p>
+          )}
+        </div>
+      );
+    }
+
+    if (block.kind === "bullet") {
+      const isHighlighted = isResumeLineHighlighted(block.text, changed);
+      return (
+        <div
+          key={block.key}
+          className={`flex min-w-0 items-start gap-[1.1cqi] ${
+            isHighlighted ? "rounded-xs border-l-2 border-emerald-500 bg-emerald-50/80 pl-1" : ""
+          }`}
+          style={{
+            fontSize: "clamp(8px, 1.55cqi, 12.7px)",
+            lineHeight: 1.35,
+            color: style.textColor,
+            paddingLeft: "1cqi",
+            marginBottom: "0.45cqi",
+          }}
+        >
+          <span
+            aria-hidden="true"
+            className="shrink-0 select-none font-bold"
+            style={{ color: isCustomAccent ? accentColor : style.textColor }}
+          >
+            •
+          </span>
+          <p className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
+            {block.text}
+          </p>
+        </div>
+      );
+    }
+
+    const isHighlighted = isResumeLineHighlighted(block.text, changed);
+    return (
+      <p
+        key={block.key}
+        style={{
+          fontSize: "clamp(8px, 1.55cqi, 12.7px)",
+          lineHeight: 1.35,
+          color: style.textColor,
+          marginBottom: "0.65cqi",
+        }}
+        className={`min-w-0 break-words [overflow-wrap:anywhere] ${
+          isHighlighted ? "rounded-xs border-l-2 border-emerald-500 bg-emerald-50/80 pl-1" : ""
+        }`}
+      >
+        {block.text}
+      </p>
+    );
+  });
+}
+
 export const PaperResumeCanvas = memo(function PaperResumeCanvas({
   content,
+  structuredContent,
   diffEntries = EMPTY_DIFF_ENTRIES,
   projectedLanguages,
-  pageSize,
   styleProfile,
-  onChange,
 }: PaperResumeCanvasProps) {
-  const lines = useMemo(() => content.split("\n"), [content]);
-  const resolvedStyle = useMemo(
-    () => (styleProfile ? mergePdfStyleProfile(styleProfile) : null),
-    [styleProfile]
+  const previewDoc = useMemo(
+    () =>
+      buildLetterPreviewDocument({
+        content,
+        structuredContent,
+        projectedLanguages,
+        styleProfile,
+      }),
+    [content, structuredContent, projectedLanguages, styleProfile]
   );
-  const resolvedPageSize: PdfPageSize =
-    pageSize ?? resolvedStyle?.pageSize ?? "letter";
-  const pageDims = PDF_PAGE_DIMENSIONS[resolvedPageSize];
-  const fontClass =
-    resolvedStyle?.fontFamily === "serif"
-      ? "font-serif"
-      : resolvedStyle?.fontFamily === "mono"
-        ? "font-mono"
-        : "font-sans";
-  const hasCustomAccent =
-    Boolean(resolvedStyle?.accentColor) && resolvedStyle?.accentColor !== "#0f172a";
-  const accentColor = resolvedStyle?.accentColor;
-  const headingStyle = resolvedStyle?.headingStyle ?? "uppercase-rule";
-  const isCenteredHeader =
-    headingStyle === "centered" || resolvedStyle?.headerAlignment === "center";
 
   const changed = useMemo(() => buildDiffHighlightSet(diffEntries), [diffEntries]);
-  const showProjectedLanguages = useMemo(
-    () => shouldShowProjectedLanguagesFooter(content, projectedLanguages),
-    [content, projectedLanguages]
-  );
-  const projectedLanguagesSummary = useMemo(
-    () => (projectedLanguages ? formatResumeLanguagesSummary(projectedLanguages) : ""),
-    [projectedLanguages]
-  );
-
-  const handleLineChange = useCallback(
-    (index: number, newText: string, prefix = "") => {
-      const nextLine = prefix ? `${prefix}${newText}` : newText;
-      if (nextLine === lines[index]) return;
-      const next = [...lines];
-      next[index] = nextLine;
-      onChange(next.join("\n"));
-    },
-    [lines, onChange]
-  );
-
-  const handleAddBulletAfter = useCallback(
-    (index: number) => {
-      const next = [...lines];
-      next.splice(index + 1, 0, "- New achievement or responsibility bullet point");
-      onChange(next.join("\n"));
-    },
-    [lines, onChange]
-  );
-
-  const handleRemoveLine = useCallback(
-    (index: number) => {
-      const next = [...lines];
-      next.splice(index, 1);
-      onChange(next.join("\n"));
-    },
-    [lines, onChange]
-  );
+  const letterDims = PDF_PAGE_DIMENSIONS.letter;
+  const fontClass =
+    previewDoc.style.fontFamily === "serif"
+      ? "font-serif"
+      : previewDoc.style.fontFamily === "mono"
+        ? "font-mono"
+        : "font-sans";
+  const isCustomAccent = previewDoc.style.accentColor !== "#0f172a";
+  const pageCount = previewDoc.pages.length;
 
   return (
-    <div className="flex flex-col items-center">
-      {/* Paper Container — Exact Standard PDF Aspect Ratio (8.5 × 11 Letter or A4) */}
-      <article
-        data-testid="cv-paper-page"
-        data-page-size={resolvedPageSize}
-        data-aspect-ratio={pageDims.aspectRatio}
-        style={{
-          aspectRatio: pageDims.aspectRatio,
-          ...(resolvedStyle?.textColor ? { color: resolvedStyle.textColor } : {}),
-        }}
-        className={`relative w-full ${
-          resolvedPageSize === "a4" ? "max-w-[794px]" : "max-w-[816px]"
-        } bg-white px-[7.8%] py-[6.5%] text-ink shadow-2xl shadow-ink/15 ring-1 ring-ink/10 rounded-sm ${fontClass} transition-all`}
-      >
-        <div
-          data-testid="cv-single-page-guide"
-          aria-hidden="true"
-          className="no-print pointer-events-none absolute right-3 top-2 rounded bg-surface-raised/90 px-2 py-0.5 text-[10px] font-medium text-slate ring-1 ring-line/70"
+    <div className="flex w-full min-w-0 flex-col items-center gap-5">
+      {previewDoc.pages.map((page) => (
+        <article
+          key={`letter-page-${page.pageNumber}`}
+          data-testid="cv-paper-page"
+          data-page-number={page.pageNumber}
+          data-page-count={pageCount}
+          data-page-size="letter"
+          data-aspect-ratio={letterDims.aspectRatio}
+          data-layout={previewDoc.style.layout}
+          data-heading-style={previewDoc.style.headingStyle}
+          data-font-family={previewDoc.style.fontFamily}
+          style={{
+            aspectRatio: letterDims.aspectRatio,
+            containerType: "inline-size",
+            color: previewDoc.style.textColor,
+            fontFamily: previewDoc.fontStack,
+            paddingLeft: `${previewDoc.marginXPercent}%`,
+            paddingRight: `${previewDoc.marginXPercent}%`,
+            paddingTop: `${previewDoc.marginYPercent}%`,
+            paddingBottom: `${previewDoc.marginYPercent}%`,
+          }}
+          className={`resume-preview-document relative w-full min-w-0 max-w-[816px] overflow-x-hidden rounded-sm bg-white shadow-xl shadow-ink/10 ring-1 ring-ink/10 ${fontClass}`}
         >
-          {pageDims.label}
-        </div>
-        {lines.map((line, index) => {
-          const isChanged = isResumeLineHighlighted(line, changed);
-          const isH1 = line.startsWith("# ");
-          const isH2 = line.startsWith("## ");
-          const isH3 = line.startsWith("### ");
-          const isBullet = line.startsWith("- ") || line.startsWith("* ");
-          const isDivider = line.trim() === "---";
+          <div
+            data-testid={page.pageNumber === 1 ? "cv-single-page-guide" : undefined}
+            aria-hidden="true"
+            className="no-print pointer-events-none absolute right-2.5 top-2 rounded bg-surface-raised/90 px-2 py-0.5 text-[10px] font-medium text-slate ring-1 ring-line/70"
+          >
+            {pageCount > 1
+              ? `US Letter · Page ${page.pageNumber} of ${pageCount}`
+              : letterDims.label}
+          </div>
 
-          // Extract clean text without markdown prefix
-          let cleanText = line;
-          let prefix = "";
-          if (isH1) {
-            cleanText = line.slice(2);
-            prefix = "# ";
-          } else if (isH2) {
-            cleanText = line.slice(3);
-            prefix = "## ";
-          } else if (isH3) {
-            cleanText = line.slice(4);
-            prefix = "### ";
-          } else if (isBullet) {
-            cleanText = line.slice(2);
-            prefix = "- ";
-          }
-
-          if (isDivider) {
-            return (
-              <div key={`line-${index}`} className="my-3 border-b border-line/60" />
-            );
-          }
-
-          if (!line.trim()) {
-            return <div key={`line-${index}`} className="h-2" />;
-          }
-
-          return (
-            <div
-              key={`line-${index}`}
-              className={`group relative rounded px-1 transition-colors ${
-                isChanged ? "border-l-4 border-emerald-500 bg-emerald-50/80" : ""
-              } hover:bg-sky-soft/40`}
+          {page.hasHeader && (previewDoc.fullName || previewDoc.contactLine) && (
+            <header
+              className={`min-w-0 ${
+                previewDoc.headerAlign === "center" ? "text-center" : "text-left"
+              }`}
+              style={{ marginBottom: "1.8cqi" }}
             >
-              {isH1 ? (
+              {previewDoc.fullName && (
                 <h1
-                  contentEditable
-                  suppressContentEditableWarning
-                  onBlur={(e) => {
-                    handleLineChange(index, e.currentTarget.textContent || "", prefix);
+                  style={{
+                    fontSize: "clamp(13px, 2.94cqi, 24px)",
+                    lineHeight: 1.2,
+                    color: isCustomAccent ? previewDoc.style.accentColor : "#141821",
+                    marginBottom: "0.5cqi",
                   }}
-                  style={hasCustomAccent && accentColor ? { color: accentColor } : undefined}
-                  className={`text-2xl sm:text-3xl font-bold tracking-tight text-ink outline-none border-b-2 border-ink/10 pb-1 mb-2 ${
-                    isCenteredHeader ? "text-center" : ""
-                  }`}
+                  className="min-w-0 font-bold tracking-tight break-words [overflow-wrap:anywhere]"
                 >
-                  {cleanText}
+                  {previewDoc.fullName}
                 </h1>
-              ) : isH2 ? (
-                <h2
-                  contentEditable
-                  suppressContentEditableWarning
-                  onBlur={(e) => {
-                    handleLineChange(index, e.currentTarget.textContent || "", prefix);
-                  }}
-                  style={
-                    hasCustomAccent && accentColor
-                      ? {
-                          color: accentColor,
-                          borderColor: accentColor,
-                        }
-                      : undefined
-                  }
-                  className={`mt-4 mb-2 text-sm sm:text-base font-bold tracking-wider outline-none ${
-                    headingStyle === "clean-bold" ? "" : "uppercase"
-                  } ${
-                    headingStyle === "accent-bar"
-                      ? "border-l-4 pl-2 text-sky-deep border-sky-deep"
-                      : headingStyle === "centered"
-                        ? "text-center text-sky-deep border-b border-sky-deep/30 pb-0.5"
-                        : headingStyle === "clean-bold"
-                          ? "text-sky-deep"
-                          : "text-sky-deep border-b border-sky-deep/30 pb-0.5"
-                  }`}
-                >
-                  {cleanText}
-                </h2>
-              ) : isH3 ? (
-                <h3
-                  contentEditable
-                  suppressContentEditableWarning
-                  onBlur={(e) => {
-                    handleLineChange(index, e.currentTarget.textContent || "", prefix);
-                  }}
-                  className="mt-2 text-sm sm:text-base font-semibold text-ink outline-none"
-                >
-                  {cleanText}
-                </h3>
-              ) : isBullet ? (
-                <div className="flex items-start gap-2 py-0.5 text-xs sm:text-sm leading-relaxed text-ink/90">
-                  <span
-                    className="select-none text-sky-deep font-bold leading-5"
-                    style={hasCustomAccent && accentColor ? { color: accentColor } : undefined}
-                  >
-                    •
-                  </span>
-                  <div
-                    contentEditable
-                    suppressContentEditableWarning
-                    onBlur={(e) => {
-                      handleLineChange(index, e.currentTarget.textContent || "", prefix);
-                    }}
-                    className="flex-1 outline-none"
-                  >
-                    {cleanText}
-                  </div>
-                </div>
-              ) : (
+              )}
+              {previewDoc.contactLine && (
                 <p
-                  contentEditable
-                  suppressContentEditableWarning
-                  onBlur={(e) => {
-                    handleLineChange(index, e.currentTarget.textContent || "", prefix);
+                  style={{
+                    fontSize: "clamp(7.5px, 1.47cqi, 12px)",
+                    lineHeight: 1.35,
+                    color: previewDoc.style.mutedColor,
                   }}
-                  className="py-0.5 text-xs sm:text-sm text-slate leading-relaxed outline-none"
+                  className="min-w-0 break-words [overflow-wrap:anywhere]"
                 >
-                  {cleanText}
+                  {previewDoc.contactLine}
                 </p>
               )}
+            </header>
+          )}
 
-              {/* Action buttons on hover */}
-              <div className="no-print absolute right-0 top-0 hidden -translate-y-1/2 items-center gap-1 rounded-md bg-white px-1.5 py-0.5 shadow-md border border-line text-[10px] text-slate group-hover:flex">
-                {isBullet && (
-                  <button
-                    type="button"
-                    onClick={() => handleAddBulletAfter(index)}
-                    className="hover:text-sky-deep font-bold"
-                    title="Add bullet point below"
-                  >
-                    + Bullet
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => handleRemoveLine(index)}
-                  className="hover:text-red-500 ml-1"
-                  title="Remove this line"
-                >
-                  ✕
-                </button>
+          {previewDoc.style.layout === "two-column" ? (
+            <div className="grid min-w-0 grid-cols-[minmax(0,34%)_minmax(0,1fr)] items-start gap-[3.27%]">
+              <aside data-testid="cv-paper-sidebar" className="min-w-0">
+                {renderBlocks(page.sidebarBlocks, previewDoc.style, changed)}
+              </aside>
+              <div data-testid="cv-paper-main" className="min-w-0">
+                {renderBlocks(page.mainBlocks, previewDoc.style, changed)}
               </div>
             </div>
-          );
-        })}
-
-        {showProjectedLanguages && projectedLanguagesSummary && (
-          <div className="mt-4 px-1">
-            <h2
-              style={
-                hasCustomAccent && accentColor
-                  ? { color: accentColor, borderColor: accentColor }
-                  : undefined
-              }
-              className="mb-2 border-b border-sky-deep/30 pb-0.5 text-sm font-bold uppercase tracking-wider text-sky-deep sm:text-base"
-            >
-              Languages
-            </h2>
-            <p className="py-0.5 text-xs leading-relaxed text-slate sm:text-sm">
-              {projectedLanguagesSummary}
-            </p>
-          </div>
-        )}
-      </article>
+          ) : (
+            <div data-testid="cv-paper-single-column" className="min-w-0">
+              {renderBlocks(page.singleColumnBlocks, previewDoc.style, changed)}
+            </div>
+          )}
+        </article>
+      ))}
     </div>
   );
 });

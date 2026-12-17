@@ -159,7 +159,7 @@ test("Slice 2: generateAtsVectorPdf applies styleProfile & styleOverrides (color
   assert.match(parsed.text, /Reduced pipeline latency by 40%/);
 });
 
-test("Slice 3: uploading original PDF stores user-scoped binary, unedited download returns exact original bytes, and edited download renders style-matched vector PDF", async () => {
+test("Slice 3: uploading original PDF stores user-scoped binary, and both unedited and edited downloads render style-matched US Letter vector PDF (ADR-0010)", async () => {
   const { jsPDF } = await import("jspdf");
   const {
     handleCreateResumeProfile,
@@ -235,7 +235,7 @@ test("Slice 3: uploading original PDF stores user-scoped binary, unedited downlo
   );
   assert.equal(crossDownload.status, 404);
 
-  // 4. Unedited download streams EXACT original PDF bytes untouched
+  // 4. Unedited download renders style-matched US Letter ATS Vector PDF (no Tier-1 raw passthrough per ADR-0010)
   const rawDownloadRes = await handleDownloadResumePdf(
     new Request(`http://localhost/api/resumes/${profileId}/pdf`),
     profileId,
@@ -243,9 +243,12 @@ test("Slice 3: uploading original PDF stores user-scoped binary, unedited downlo
   );
   assert.equal(rawDownloadRes.status, 200);
   assert.equal(rawDownloadRes.headers.get("content-type"), "application/pdf");
-  assert.equal(rawDownloadRes.headers.get("x-flowfru-pdf-source"), "original");
-  const downloadedOriginal = Buffer.from(await rawDownloadRes.arrayBuffer());
-  assert.deepEqual(downloadedOriginal, originalPdfBytes);
+  assert.equal(rawDownloadRes.headers.get("x-flowfru-pdf-source"), "vector-styled");
+  const downloadedUnedited = Buffer.from(await rawDownloadRes.arrayBuffer());
+  assert.notDeepEqual(downloadedUnedited, originalPdfBytes);
+  const rawUnedited = downloadedUnedited.toString("latin1");
+  assert.match(rawUnedited, /\/F(?:9|10)\s+[\d.]+\s+Tf/);
+  assert.match(rawUnedited, /0\.11\d*\s+0\.30\d*\s+0\.84\d*\s+(?:rg|RG)/);
 
   // 5. Editing the Resume Profile flips hasUserEdits=true and switches download to style-matched vector PDF
   const patchReq = new Request(`http://localhost/api/resumes/${profileId}`, {

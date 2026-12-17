@@ -105,8 +105,11 @@ export function buildStyledResumeHtmlClone(
   structured: StructuredResumeContent,
   options: HtmlCloneOptions = {}
 ): StyledResumeHtmlClone {
-  const style = mergePdfStyleProfile(options.styleProfile, options.styleOverrides);
-  const pageSize: PdfPageSize = style.pageSize === "a4" ? "a4" : "letter";
+  const style = mergePdfStyleProfile(options.styleProfile, {
+    ...options.styleOverrides,
+    pageSize: "letter",
+  });
+  const pageSize: PdfPageSize = "letter";
   const dims = PDF_PAGE_DIMENSIONS[pageSize];
   const marginPt =
     typeof style.marginPt === "number" && Number.isFinite(style.marginPt)

@@ -507,36 +507,22 @@ test("Slice 6: PdfExportBar renders live resolved filenames directly underneath 
     })
   );
 
-  assert.ok(htmlDefault.includes('id="pdf-template"'), "Expected pdf-template container");
-
-  // Each naming option must display its live resolved filename directly inside its option card
+  assert.ok(htmlDefault.includes('id="pdf-template"'), "Expected pdf-template selector");
   assert.match(
     htmlDefault,
-    /data-template-option="name-role"[\s\S]*?Name - Role - Resume[\s\S]*?Sofía Garza - Staff Data Analyst - Resume\.pdf/
-  );
-  assert.match(
-    htmlDefault,
-    /data-template-option="name-company-role"[\s\S]*?aria-checked="true"[\s\S]*?Name - Company - Role[\s\S]*?Sofía Garza - Nubank - Staff Data Analyst\.pdf/
-  );
-  assert.match(
-    htmlDefault,
-    /data-template-option="name-resume"[\s\S]*?Name - Resume[\s\S]*?Sofía Garza - Resume\.pdf/
-  );
-  assert.match(
-    htmlDefault,
-    /data-template-option="custom"[\s\S]*?Custom[\s\S]*?Sofía Garza - Resume\.pdf/
+    /<select[^>]*id="pdf-template"[\s\S]*?<option[^>]*value="name-role"[^>]*>Name - Role<\/option>[\s\S]*?<option[^>]*value="name-company-role"[^>]*selected=""[^>]*>Name - Company - Role<\/option>[\s\S]*?<option[^>]*value="name-resume"[^>]*>Name - Resume<\/option>[\s\S]*?<option[^>]*value="custom"[^>]*>Custom<\/option>/
   );
 
   // Must NOT use raw uploaded profile.name when contact.fullName is populated
   assert.doesNotMatch(htmlDefault, /sofia_garza_cv_final_v3/);
 
-  // Active filename preview reflects selected option
+  // Line 1 editable filename input reflects selected option
   assert.match(
     htmlDefault,
-    /data-testid="pdf-active-filename"[^>]*>Sofía Garza - Nubank - Staff Data Analyst\.pdf</
+    /data-testid="pdf-filename-input"[^>]*value="Sofía Garza - Nubank - Staff Data Analyst\.pdf"/
   );
 
-  // 2. Switching selected option updates aria-checked and active live filename visibly
+  // 2. Switching selected option updates Line 1 editable filename visibly
   const htmlNameResume = renderToStaticMarkup(
     React.createElement(pdfBarMod.PdfExportBar, {
       profile: profileWithContactName,
@@ -547,14 +533,14 @@ test("Slice 6: PdfExportBar renders live resolved filenames directly underneath 
   );
   assert.match(
     htmlNameResume,
-    /data-template-option="name-resume"[^>]*aria-checked="true"/
+    /<option[^>]*value="name-resume"[^>]*selected=""/
   );
   assert.match(
     htmlNameResume,
-    /data-testid="pdf-active-filename"[^>]*>Sofía Garza - Resume\.pdf</
+    /data-testid="pdf-filename-input"[^>]*value="Sofía Garza - Resume\.pdf"/
   );
 
-  // 3. Selecting custom option updates custom option preview and active filename live
+  // 3. Selecting custom option renders custom filename directly in Line 1 input
   const htmlCustom = renderToStaticMarkup(
     React.createElement(pdfBarMod.PdfExportBar, {
       profile: profileWithContactName,
@@ -566,11 +552,11 @@ test("Slice 6: PdfExportBar renders live resolved filenames directly underneath 
   );
   assert.match(
     htmlCustom,
-    /data-template-option="custom"[\s\S]*?Sofia_Nubank_2026\.pdf/
+    /<option[^>]*value="custom"[^>]*selected=""/
   );
   assert.match(
     htmlCustom,
-    /data-testid="pdf-active-filename"[^>]*>Sofia_Nubank_2026\.pdf</
+    /data-testid="pdf-filename-input"[^>]*value="Sofia_Nubank_2026\.pdf"/
   );
 
   // 4. When contact fullName is empty, falls back cleanly to profile.name
@@ -582,7 +568,7 @@ test("Slice 6: PdfExportBar renders live resolved filenames directly underneath 
   );
   assert.match(
     htmlFallback,
-    /data-template-option="name-role"[\s\S]*?Fallback Profile CV - Senior Data Analyst - Resume\.pdf/
+    /data-testid="pdf-filename-input"[^>]*value="Fallback Profile CV - Senior Data Analyst - Resume\.pdf"/
   );
 });
 
