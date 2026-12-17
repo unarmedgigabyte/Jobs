@@ -733,6 +733,13 @@ export async function uploadPendingTailoredCv(deps, params = {}) {
       ? params.job
       : null;
 
+  const selectedKeywords = Array.isArray(params.selectedKeywords)
+    ? params.selectedKeywords
+        .filter((k) => typeof k === "string" && k.trim())
+        .map((k) => k.trim().slice(0, 80))
+        .slice(0, 60)
+    : [];
+
   const body = {
     ...(hasRaw ? { rawOutput: params.rawOutput.trim() } : {}),
     ...(hasResumeObj ? { tailoredResume: params.tailoredResume } : {}),
@@ -748,6 +755,7 @@ export async function uploadPendingTailoredCv(deps, params = {}) {
     ...(typeof params.baseProfileId === "string" && params.baseProfileId.trim()
       ? { baseProfileId: params.baseProfileId.trim() }
       : {}),
+    ...(selectedKeywords.length > 0 ? { selectedKeywords } : {}),
     ...(rawJob ? { job: rawJob } : {}),
     ...(typeof params.name === "string" && params.name.trim()
       ? { name: params.name.trim() }

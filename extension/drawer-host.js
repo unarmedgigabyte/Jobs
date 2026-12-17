@@ -90,28 +90,6 @@
       overflow: hidden;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     }
-    .flowfru-drawer-close {
-      position: absolute;
-      top: 10px;
-      right: 10px;
-      z-index: 2;
-      width: 26px;
-      height: 26px;
-      border-radius: 999px;
-      border: 1px solid #e2e8f0;
-      background: #ffffff;
-      color: #475569;
-      font-size: 14px;
-      line-height: 1;
-      cursor: pointer;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-    }
-    .flowfru-drawer-close:hover {
-      background: #f1f5f9;
-      color: #0f172a;
-    }
     .flowfru-drawer-frame {
       flex: 1;
       width: 100%;
@@ -206,17 +184,6 @@
       shell.setAttribute("data-flowfru-drawer-panel", "true");
       shell.setAttribute("role", "complementary");
       shell.setAttribute("aria-label", "FlowFRU Browser Extension");
-
-      const closeBtn = doc.createElement("button");
-      closeBtn.setAttribute("type", "button");
-      closeBtn.setAttribute("class", "flowfru-drawer-close");
-      closeBtn.setAttribute("data-flowfru-drawer-close", "true");
-      closeBtn.setAttribute("aria-label", "Close FlowFRU drawer");
-      closeBtn.textContent = "×";
-      closeBtn.addEventListener("click", () => {
-        close();
-      });
-      shell.appendChild(closeBtn);
 
       const iframe = doc.createElement("iframe");
       iframe.setAttribute("class", "flowfru-drawer-frame");

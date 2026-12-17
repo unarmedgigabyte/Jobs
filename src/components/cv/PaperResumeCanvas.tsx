@@ -9,7 +9,6 @@ import {
 import type { ResumeLanguageEntry } from "@/lib/structured-resume";
 import {
   PDF_PAGE_DIMENSIONS,
-  type PdfPageSize,
   type PdfStyleProfile,
 } from "@/lib/pdf/style-profile";
 import {
@@ -22,11 +21,7 @@ export interface PaperResumeCanvasProps {
   structuredContent?: StructuredResumeContent | null;
   diffEntries?: CvDiffEntry[];
   projectedLanguages?: readonly ResumeLanguageEntry[];
-  /** @deprecated Standardized on US Letter (8.5 × 11) per ADR-0010. */
-  pageSize?: PdfPageSize;
   styleProfile?: Partial<PdfStyleProfile> | null;
-  /** @deprecated Preview is read-only per ADR-0010; editing happens in the left structured form. */
-  onChange?: (content: string) => void;
 }
 
 const EMPTY_DIFF_ENTRIES: CvDiffEntry[] = [];

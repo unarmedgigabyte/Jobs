@@ -262,13 +262,16 @@ export function reattachLockedFieldsFromBaseResume(
     };
   });
 
-  const mergedSkills = Array.from(
-    new Set(
-      [...baseStructured.skills, ...tailored.skills]
-        .map((s) => s.trim())
-        .filter(Boolean)
-    )
-  );
+  const seenSkills = new Set<string>();
+  const mergedSkills: string[] = [];
+  for (const rawSkill of [...tailored.skills, ...baseStructured.skills]) {
+    const trimmed = rawSkill.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seenSkills.has(key)) continue;
+    seenSkills.add(key);
+    mergedSkills.push(trimmed);
+  }
 
   const finalStructured: StructuredResumeContent = {
     contact: { ...baseStructured.contact },
@@ -469,12 +472,28 @@ export async function createPendingTailoredCvForUser(
         }
       : undefined;
 
+  const selectedKeywords: string[] = [];
+  if (Array.isArray(body.selectedKeywords)) {
+    const seenKeywords = new Set<string>();
+    for (const raw of body.selectedKeywords) {
+      if (typeof raw !== "string") continue;
+      const trimmed = raw.trim().slice(0, 80);
+      if (!trimmed) continue;
+      const key = trimmed.toLowerCase();
+      if (seenKeywords.has(key)) continue;
+      seenKeywords.add(key);
+      selectedKeywords.push(trimmed);
+      if (selectedKeywords.length >= 60) break;
+    }
+  }
+
   const rawInput = extractRawWebAiImportInput(body);
 
   let validated;
   try {
     validated = parseAndValidateWebAiImport(rawInput, {
       baseStructured,
+      selectedKeywords,
       verifiedMemories,
       job: jobContext,
       onePageTarget: true,
@@ -497,10 +516,12 @@ export async function createPendingTailoredCvForUser(
     );
   }
 
-  const reattached = reattachLockedFieldsFromBaseResume(
-    validated.tailoredResume,
-    baseStructured
-  );
+  // parseAndValidateWebAiImport already enforces and restores locked biographical,
+  // contact, education, certifications, languages, and experience/project identity fields
+  // from baseStructured via enforceLockedFieldsAndVerify (no redundant double re-attachment).
+  const finalStructured = validated.tailoredResume;
+  const finalMarkdown =
+    validated.tailoredMarkdown || serializeStructuredResumeToMarkdown(finalStructured);
 
   const suggestedName = buildSuggestedPendingName({
     explicitName,
@@ -535,8 +556,8 @@ export async function createPendingTailoredCvForUser(
     job_company: jobCompany,
     suggested_name: suggestedName,
     target_role: targetRole,
-    tailored_resume_json: reattached.structured as unknown as Json,
-    tailored_markdown: reattached.markdown,
+    tailored_resume_json: finalStructured as unknown as Json,
+    tailored_markdown: finalMarkdown,
     new_career_memories_json: validated.newCareerMemories as unknown as Json,
     assistant_reply: validated.assistantReply,
     resume_changes_json: validated.resumeChanges as unknown as Json,

@@ -237,7 +237,14 @@
       }
       seenLaunchRequestIds.set(requestId, now);
 
-      const response = await sendRuntimeMessageSafe(extApi, {
+      const selectedKeywords = Array.isArray(detail.selectedKeywords)
+        ? detail.selectedKeywords
+            .filter((k) => typeof k === "string" && k.trim())
+            .map((k) => k.trim().slice(0, 80))
+            .slice(0, 60)
+        : [];
+
+      const launchMessage = {
         type: "LAUNCH_WEB_AI_PROMPT",
         payload: {
           requestId,
@@ -248,31 +255,50 @@
           depth: detail.depth === "quick" || detail.depth === "deep" ? detail.depth : null,
           baseProfileId:
             typeof detail.baseProfileId === "string" ? detail.baseProfileId : "",
+          selectedKeywords,
           job:
             detail.job && typeof detail.job === "object" && !Array.isArray(detail.job)
               ? detail.job
               : null,
           appBaseUrl: origin,
         },
-      });
+      };
 
+      let response = await sendRuntimeMessageSafe(extApi, launchMessage);
+
+      // Retry once after a brief delay if an MV3 service worker was cold-waking
       if (
-        response &&
-        response.ok === true &&
-        response.handled === true &&
-        win &&
-        typeof win.postMessage === "function"
+        !response ||
+        (response.ok !== true && !response.code && response.handled !== false)
       ) {
-        win.postMessage(
-          {
-            type: WEB_AI_LAUNCH_ACK_TYPE,
-            version: 1,
-            requestId,
-            handled: true,
-            tabId: typeof response.tabId === "number" ? response.tabId : null,
-          },
-          origin
-        );
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        response = await sendRuntimeMessageSafe(extApi, launchMessage);
+      }
+
+      if (win && typeof win.postMessage === "function") {
+        if (response && response.ok === true && response.handled === true) {
+          win.postMessage(
+            {
+              type: WEB_AI_LAUNCH_ACK_TYPE,
+              version: 1,
+              requestId,
+              handled: true,
+              tabId: typeof response.tabId === "number" ? response.tabId : null,
+            },
+            origin
+          );
+        } else if (response && response.handled === false) {
+          win.postMessage(
+            {
+              type: WEB_AI_LAUNCH_ACK_TYPE,
+              version: 1,
+              requestId,
+              handled: false,
+              code: typeof response.code === "string" ? response.code : null,
+            },
+            origin
+          );
+        }
       }
 
       return response;

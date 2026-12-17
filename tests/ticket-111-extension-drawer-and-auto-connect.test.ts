@@ -183,14 +183,31 @@ test("Ticket #111 Slice 2: right-docked Shadow DOM drawer hosts an isolated cros
   assert.equal(drawer.isOpen(), false);
   assert.equal(doc.querySelectorAll('[data-flowfru-drawer-host="true"]').length, 0);
 
-  // 3. Toggle opens, then closes via close button
+  // 3. Toggle opens, renders NO duplicate overlapping host close button over iframe #btn-close-drawer,
+  //    and closes cleanly via FLOWFRU_DRAWER_CLOSE (dispatched by #btn-close-drawer in popup.js)
   const toggledOpen = drawer.handleMessage({ type: "FLOWFRU_DRAWER_TOGGLE" });
   assert.equal(toggledOpen.open, true);
-  const closeBtn = doc
+  const hostShadow = doc
     .querySelector('[data-flowfru-drawer-host="true"]')
-    ?.shadowRoot?.querySelector('[data-flowfru-drawer-close="true"]');
-  assert.ok(closeBtn, "Drawer shell must expose a close button");
-  closeBtn.click();
+    ?.shadowRoot;
+  assert.equal(
+    hostShadow?.querySelector('[data-flowfru-drawer-close="true"]'),
+    null,
+    "Drawer host must not render a duplicate floating close button overlapping iframe #btn-close-drawer"
+  );
+  assert.equal(
+    hostShadow?.querySelector("button"),
+    null,
+    "Drawer host shell must not inject duplicate overlay buttons over the extension header"
+  );
+  const popupHtml = readFileSync(path.join(EXTENSION_DIR, "popup.html"), "utf8");
+  const popupJs = readFileSync(path.join(EXTENSION_DIR, "popup.js"), "utf8");
+  assert.ok(popupHtml.includes('id="btn-close-drawer"'), "Extension header must expose #btn-close-drawer");
+  assert.ok(popupJs.includes('sendBackgroundMessage("CLOSE_DRAWER")'), "#btn-close-drawer must dispatch CLOSE_DRAWER");
+
+  const closedByMsg = drawer.handleMessage({ type: "FLOWFRU_DRAWER_CLOSE" });
+  assert.equal(closedByMsg.ok, true);
+  assert.equal(closedByMsg.open, false);
   assert.equal(drawer.isOpen(), false);
 
   // 4. Background controller routes standard tabs to right-drawer and restricted tabs to toolbar popup fallback

@@ -455,6 +455,9 @@ export function createBackgroundController(options = {}) {
           provider,
           depth: payload.depth,
           baseProfileId: payload.baseProfileId,
+          selectedKeywords: Array.isArray(payload.selectedKeywords)
+            ? payload.selectedKeywords
+            : [],
           job: payload.job,
           appBaseUrl: senderOrigin,
         },
@@ -804,6 +807,12 @@ export function createBackgroundController(options = {}) {
           { tabId, provider: sourceProvider },
           now
         );
+        const selectedKeywords =
+          Array.isArray(payload.selectedKeywords) && payload.selectedKeywords.length > 0
+            ? payload.selectedKeywords
+            : Array.isArray(session?.selectedKeywords)
+              ? session.selectedKeywords
+              : [];
         return uploadPendingTailoredCv(deps, {
           ...payload,
           sourceProvider: sourceProvider || session?.provider || undefined,
@@ -811,6 +820,7 @@ export function createBackgroundController(options = {}) {
             typeof payload.baseProfileId === "string" && payload.baseProfileId.trim()
               ? payload.baseProfileId.trim()
               : session?.baseProfileId || undefined,
+          selectedKeywords,
           job:
             payload.job && typeof payload.job === "object"
               ? payload.job
