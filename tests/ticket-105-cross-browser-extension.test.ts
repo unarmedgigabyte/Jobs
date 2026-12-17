@@ -722,15 +722,15 @@ test("Ticket #105 Slice 4: explicit-click-only Web AI capture extracts newCareer
   assert.ok(!localDump.includes("Real-Time Fraud Feature Store"));
   assert.ok(!localDump.includes("Lead Analytics Engineer with proven dbt"));
 
-  // 4. Static sidebar UI & explicit-click-only privacy checks
+  // 4. Static drawer UI & explicit-click-only privacy checks (updated for ADR-0009 pending CV handoff)
   const popupHtml = readFileSync(path.join(EXTENSION_DIR, "popup.html"), "utf8");
   const popupJs = readFileSync(path.join(EXTENSION_DIR, "popup.js"), "utf8");
   const webAiCaptureJs = readFileSync(path.join(EXTENSION_DIR, "lib", "web-ai-capture.js"), "utf8");
 
   assert.ok(popupHtml.includes('id="panel-web-ai"'));
   assert.ok(popupHtml.includes('id="btn-capture-web-ai"'));
-  assert.ok(popupHtml.includes("Capture to FlowFRU"));
-  assert.ok(popupJs.includes("IMPORT_WEB_AI_CAPTURE"));
+  assert.ok(popupHtml.includes("Finish and upload to your profile"));
+  assert.ok(popupJs.includes("UPLOAD_PENDING_TAILORED_CV"));
   assert.ok(popupJs.includes("extractWebAiOutputFromPage"));
 
   // Zero automated Send loops or background scraping timers on Web AI tabs

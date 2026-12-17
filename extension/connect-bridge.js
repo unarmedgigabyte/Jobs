@@ -48,6 +48,9 @@
   const CONNECT_MESSAGE_TYPE = "FLOWFRU_EXTENSION_CONNECT";
   const CONNECT_ACK_TYPE = "FLOWFRU_EXTENSION_CONNECT_ACK";
   const CONNECT_EVENT_NAME = "flowfru:extension-connect";
+  const WEB_AI_LAUNCH_MESSAGE_TYPE = "FLOWFRU_EXTENSION_WEB_AI_LAUNCH";
+  const WEB_AI_LAUNCH_ACK_TYPE = "FLOWFRU_EXTENSION_WEB_AI_LAUNCH_ACK";
+  const WEB_AI_LAUNCH_EVENT_NAME = "flowfru:extension-web-ai-launch";
   const BRIDGE_AUTO_CONNECT_TYPE = "FLOWFRU_BRIDGE_AUTO_CONNECT";
 
   const LOCALHOST_ORIGIN_RE = /^http:\/\/(localhost|127\.0\.0\.1)(?::\d{1,5})?$/i;
@@ -139,6 +142,7 @@
     let lastForwardedToken = "";
     let lastForwardedAt = 0;
     let autoPairInFlight = null;
+    const seenLaunchRequestIds = new Map();
 
     function getOrigin() {
       return win && win.location && typeof win.location.origin === "string"
@@ -191,6 +195,81 @@
             type: CONNECT_ACK_TYPE,
             version: 1,
             connected: true,
+          },
+          origin
+        );
+      }
+
+      return response;
+    }
+
+    async function forwardWebAiLaunch(detail) {
+      if (!detail || typeof detail !== "object") {
+        return { ok: false, handled: false, code: "INVALID_PAYLOAD" };
+      }
+
+      const origin = getOrigin();
+      if (!isAllowedFlowFruOrigin(origin)) {
+        return { ok: false, handled: false, code: "ORIGIN_MISMATCH" };
+      }
+
+      const requestId =
+        typeof detail.requestId === "string" && detail.requestId.trim()
+          ? detail.requestId.trim()
+          : "";
+      const provider =
+        typeof detail.provider === "string"
+          ? detail.provider.trim().toLowerCase()
+          : "";
+      const prompt = typeof detail.prompt === "string" ? detail.prompt : "";
+
+      if (!requestId || !provider || !prompt.trim()) {
+        return { ok: false, handled: false, code: "INVALID_PAYLOAD" };
+      }
+
+      // Deduplicate rapid dual postMessage + CustomEvent dispatches from the same click
+      const now = Date.now();
+      for (const [id, ts] of seenLaunchRequestIds.entries()) {
+        if (now - ts > 30000) seenLaunchRequestIds.delete(id);
+      }
+      if (seenLaunchRequestIds.has(requestId)) {
+        return { ok: true, deduplicated: true };
+      }
+      seenLaunchRequestIds.set(requestId, now);
+
+      const response = await sendRuntimeMessageSafe(extApi, {
+        type: "LAUNCH_WEB_AI_PROMPT",
+        payload: {
+          requestId,
+          provider,
+          providerUrl:
+            typeof detail.providerUrl === "string" ? detail.providerUrl : "",
+          prompt,
+          depth: detail.depth === "quick" || detail.depth === "deep" ? detail.depth : null,
+          baseProfileId:
+            typeof detail.baseProfileId === "string" ? detail.baseProfileId : "",
+          job:
+            detail.job && typeof detail.job === "object" && !Array.isArray(detail.job)
+              ? detail.job
+              : null,
+          appBaseUrl: origin,
+        },
+      });
+
+      if (
+        response &&
+        response.ok === true &&
+        response.handled === true &&
+        win &&
+        typeof win.postMessage === "function"
+      ) {
+        win.postMessage(
+          {
+            type: WEB_AI_LAUNCH_ACK_TYPE,
+            version: 1,
+            requestId,
+            handled: true,
+            tabId: typeof response.tabId === "number" ? response.tabId : null,
           },
           origin
         );
@@ -310,12 +389,19 @@
         if (event.origin !== origin) return;
         const data = event.data;
         if (!data || typeof data !== "object") return;
-        if (data.type !== CONNECT_MESSAGE_TYPE) return;
-        void forwardHandoff(data);
+        if (data.type === CONNECT_MESSAGE_TYPE) {
+          void forwardHandoff(data);
+        } else if (data.type === WEB_AI_LAUNCH_MESSAGE_TYPE) {
+          void forwardWebAiLaunch(data);
+        }
       });
 
       win.addEventListener(CONNECT_EVENT_NAME, (event) => {
         void forwardHandoff(event && event.detail);
+      });
+
+      win.addEventListener(WEB_AI_LAUNCH_EVENT_NAME, (event) => {
+        void forwardWebAiLaunch(event && event.detail);
       });
 
       if (extApi && extApi.runtime && extApi.runtime.onMessage) {
@@ -347,6 +433,7 @@
     return {
       install,
       forwardHandoff,
+      forwardWebAiLaunch,
       requestSameOriginAutoConnect,
       tryAutoPairOnLoad,
       handleRuntimeMessage,
