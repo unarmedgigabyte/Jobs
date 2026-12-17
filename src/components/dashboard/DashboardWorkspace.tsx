@@ -15,6 +15,7 @@ import {
   upsertJobPostingInFeed,
   type CandidateDashboardContext,
 } from "@/lib/dashboard-jobs";
+import { createInitialJobSelectionState } from "@/lib/job-feed-selection";
 import type { FeedPageSize } from "@/lib/feed-pagination";
 import { JobBoard } from "./JobBoard";
 import { CvPanel } from "./CvPanel";
@@ -80,7 +81,9 @@ export function DashboardWorkspace({
   const [isSwitchingResume, setIsSwitchingResume] = useState(false);
   const [switchError, setSwitchError] = useState<string | null>(null);
   const [isSplitScreenOpen, setIsSplitScreenOpen] = useState(
-    Boolean(initialJobId && jobs.some((job) => job.id === initialJobId))
+    Boolean(
+      createInitialJobSelectionState(initialJobId, jobs, savedJobs).selectedId
+    )
   );
   const [tailoringJob, setTailoringJob] = useState<JobPosting | null>(null);
   const [isAddJobOpen, setIsAddJobOpen] = useState(false);

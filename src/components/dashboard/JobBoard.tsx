@@ -35,10 +35,18 @@ import {
   extractAvailableCompanies,
   filterAndScoreDashboardJobs,
   isWorldwideLocationQuery,
-  mergeJobPostingDetail,
   mergePaginatedJobPostings,
   type CandidateDashboardContext,
 } from "@/lib/dashboard-jobs";
+import {
+  buildCompanyContextJobs,
+  createInitialJobSelectionState,
+  findJobPostingAcrossSources,
+  needsJobPostingDetailFetch,
+  resolveSelectedJobPosting,
+  selectJobPosting,
+  syncSelectedJobSnapshot,
+} from "@/lib/job-feed-selection";
 import {
   EXPERIENCE_TIERS,
   normalizeExperienceTier,
@@ -172,17 +180,14 @@ export function JobBoard({
     propTotalPages ??
     computeTotalPages(resolvedInitialTotalCount, normalizedInitialPageSize);
 
-  const [selectedId, setSelectedId] = useState<string | null>(
-    initialSelectedJobId && jobs.some((job) => job.id === initialSelectedJobId)
-      ? initialSelectedJobId
-      : null
+  const [initialSelection] = useState(() =>
+    createInitialJobSelectionState(initialSelectedJobId, jobs, savedJobs)
   );
-
-  useEffect(() => {
-    if (!externalSelectedJobId) return;
-    setSelectedId(externalSelectedJobId);
-    onSelectionChange?.(true);
-  }, [externalSelectedJobId, onSelectionChange]);
+  const [selectedId, setSelectedId] = useState<string | null>(
+    initialSelection.selectedId
+  );
+  const [selectedJobSnapshot, setSelectedJobSnapshot] =
+    useState<JobPosting | null>(initialSelection.selectedJobSnapshot);
   const [searchQuery, setSearchQuery] = useState<string>(initialSearchQuery);
   const [locationQuery, setLocationQuery] = useState<string>(initialLocation.query);
   const [locationOption, setLocationOption] = useState<LocationOption | null>(
@@ -460,14 +465,14 @@ export function JobBoard({
     scrollFeedToTop();
   };
 
+  const shouldFetchDetail = needsJobPostingDetailFetch(
+    { selectedId, selectedJobSnapshot },
+    { allLoadedJobs, jobDetailCache }
+  );
+
   // Fetch full Job Posting description on demand when opening a summary card
   useEffect(() => {
-    if (!selectedId) {
-      setLoadingDetailId(null);
-      return;
-    }
-    const targetJob = allLoadedJobs.find((job) => job.id === selectedId);
-    if (!targetJob || !targetJob.isSummary || jobDetailCache[selectedId]) {
+    if (!selectedId || !shouldFetchDetail) {
       setLoadingDetailId(null);
       return;
     }
@@ -479,10 +484,17 @@ export function JobBoard({
       .then((res) => (res.ok ? res.json() : null))
       .then((payload: { job?: JobPosting } | null) => {
         if (payload?.job) {
+          const fullJob = payload.job;
           setJobDetailCache((prev) => ({
             ...prev,
-            [selectedId]: payload.job!,
+            [selectedId]: fullJob,
           }));
+          setSelectedJobSnapshot((prev) =>
+            syncSelectedJobSnapshot(
+              { selectedId, selectedJobSnapshot: prev },
+              fullJob
+            ).selectedJobSnapshot
+          );
         }
       })
       .catch(() => {
@@ -494,7 +506,7 @@ export function JobBoard({
     return () => {
       controller.abort();
     };
-  }, [selectedId, allLoadedJobs, jobDetailCache]);
+  }, [selectedId, shouldFetchDetail]);
 
   const stateMap = useMemo(() => {
     const map = new Map<string, FeedJobState>();
@@ -508,57 +520,6 @@ export function JobBoard({
     () => computeFeedTabCounts(allLoadedJobs, stateMap),
     [allLoadedJobs, stateMap]
   );
-
-  const toggleJobState = async (
-    jobId: string,
-    patch: { isLiked?: boolean; isApplied?: boolean }
-  ) => {
-    if (isGuest) {
-      if (typeof window !== "undefined") {
-        window.location.assign("/signup?next=%2Fdashboard");
-      }
-      return;
-    }
-
-    const baseJob = allLoadedJobs.find((j) => j.id === jobId);
-    const prev = resolveJobState(
-      baseJob ?? { id: jobId, isLiked: false, isApplied: false },
-      stateMap
-    );
-    const nowIso = new Date().toISOString();
-    const optimistic: FeedJobState = {
-      isLiked: patch.isLiked ?? prev.isLiked,
-      likedAt:
-        patch.isLiked !== undefined
-          ? patch.isLiked
-            ? prev.likedAt ?? nowIso
-            : null
-          : prev.likedAt,
-      isApplied: patch.isApplied ?? prev.isApplied,
-      appliedAt:
-        patch.isApplied !== undefined
-          ? patch.isApplied
-            ? prev.appliedAt ?? nowIso
-            : null
-          : prev.appliedAt,
-    };
-
-    setStateSaveError(null);
-    setJobStateOverrides((curr) => ({ ...curr, [jobId]: optimistic }));
-    if (baseJob) {
-      setRetainedSpecialJobs((prevList) =>
-        mergePaginatedJobPostings(prevList, [baseJob])
-      );
-    }
-
-    const saveResult = await persistUserJobStateToggle(jobId, patch);
-    if (saveResult.ok) {
-      setJobStateOverrides((curr) => ({ ...curr, [jobId]: saveResult.state }));
-    } else {
-      setJobStateOverrides((curr) => ({ ...curr, [jobId]: prev }));
-      setStateSaveError(saveResult.error);
-    }
-  };
 
   const availableCompanies = useMemo(
     () => extractAvailableCompanies(allLoadedJobs),
@@ -623,40 +584,139 @@ export function JobBoard({
     candidate,
   ]);
 
-  // Keep selected Job Posting dynamically scored against the current Active Resume
-  const selected = useMemo(() => {
-    if (!selectedId) return null;
-    const cachedDetail = jobDetailCache[selectedId];
-    const baseInFiltered = filteredJobs.find((job) => job.id === selectedId);
-    const baseRaw = baseInFiltered ?? allLoadedJobs.find((job) => job.id === selectedId);
-    if (!baseRaw) return null;
-    if (!cachedDetail && baseInFiltered) return baseInFiltered;
+  const toggleJobState = async (
+    jobId: string,
+    patch: { isLiked?: boolean; isApplied?: boolean }
+  ) => {
+    if (isGuest) {
+      if (typeof window !== "undefined") {
+        window.location.assign("/signup?next=%2Fdashboard");
+      }
+      return;
+    }
 
-    const hydrated = cachedDetail ? mergeJobPostingDetail(baseRaw, cachedDetail) : baseRaw;
-    const rescored = filterAndScoreDashboardJobs([hydrated], {
-      activeSector: "all",
-      includeGlobalRemoteBoards: true,
-      activeProfile: isGuest ? null : activeProfile,
-      careerMemories: isGuest ? [] : careerMemories,
-      candidate: candidate
-        ? { ...candidate, hideRestrictedCitizenshipJobs: false, applyScope: "worldwide" }
-        : null,
+    const baseJob = findJobPostingAcrossSources(jobId, {
+      filteredJobs,
+      allLoadedJobs,
+      jobDetailCache,
+      selectedJobSnapshot,
     });
-    return rescored[0] ?? hydrated;
-  }, [
-    selectedId,
+    const prev = resolveJobState(
+      baseJob ?? { id: jobId, isLiked: false, isApplied: false },
+      stateMap
+    );
+    const nowIso = new Date().toISOString();
+    const optimistic: FeedJobState = {
+      isLiked: patch.isLiked ?? prev.isLiked,
+      likedAt:
+        patch.isLiked !== undefined
+          ? patch.isLiked
+            ? prev.likedAt ?? nowIso
+            : null
+          : prev.likedAt,
+      isApplied: patch.isApplied ?? prev.isApplied,
+      appliedAt:
+        patch.isApplied !== undefined
+          ? patch.isApplied
+            ? prev.appliedAt ?? nowIso
+            : null
+          : prev.appliedAt,
+    };
+
+    setStateSaveError(null);
+    setJobStateOverrides((curr) => ({ ...curr, [jobId]: optimistic }));
+    if (baseJob) {
+      setRetainedSpecialJobs((prevList) =>
+        mergePaginatedJobPostings(prevList, [baseJob])
+      );
+    }
+
+    const saveResult = await persistUserJobStateToggle(jobId, patch);
+    if (saveResult.ok) {
+      setJobStateOverrides((curr) => ({ ...curr, [jobId]: saveResult.state }));
+    } else {
+      setJobStateOverrides((curr) => ({ ...curr, [jobId]: prev }));
+      setStateSaveError(saveResult.error);
+    }
+  };
+
+  // Keep selected Job Posting pinned and dynamically scored across pagination, filters, and tabs
+  const selected = useMemo(
+    () =>
+      resolveSelectedJobPosting(
+        { selectedId, selectedJobSnapshot },
+        {
+          filteredJobs,
+          allLoadedJobs,
+          jobDetailCache,
+          isGuest,
+          activeProfile,
+          careerMemories,
+          candidate,
+        }
+      ),
+    [
+      selectedId,
+      selectedJobSnapshot,
+      filteredJobs,
+      allLoadedJobs,
+      jobDetailCache,
+      isGuest,
+      activeProfile,
+      careerMemories,
+      candidate,
+    ]
+  );
+
+  const detailCompanyJobs = useMemo(
+    () => buildCompanyContextJobs(allLoadedJobs, selected),
+    [allLoadedJobs, selected]
+  );
+
+  const selectionSourcesRef = useRef({
+    jobs,
+    savedJobs,
     filteredJobs,
     allLoadedJobs,
     jobDetailCache,
-    isGuest,
-    activeProfile,
-    careerMemories,
-    candidate,
-  ]);
+    selectedJobSnapshot,
+  });
+  selectionSourcesRef.current = {
+    jobs,
+    savedJobs,
+    filteredJobs,
+    allLoadedJobs,
+    jobDetailCache,
+    selectedJobSnapshot,
+  };
+
+  useEffect(() => {
+    if (!externalSelectedJobId) return;
+    const sources = selectionSourcesRef.current;
+    const nextSelection = selectJobPosting(externalSelectedJobId, {
+      filteredJobs: sources.filteredJobs,
+      allLoadedJobs: mergePaginatedJobPostings(
+        sources.jobs,
+        mergePaginatedJobPostings(sources.allLoadedJobs, sources.savedJobs)
+      ),
+      jobDetailCache: sources.jobDetailCache,
+      selectedJobSnapshot: sources.selectedJobSnapshot,
+    });
+    setSelectedId(nextSelection.selectedId);
+    setSelectedJobSnapshot(nextSelection.selectedJobSnapshot);
+    onSelectionChange?.(Boolean(nextSelection.selectedJobSnapshot));
+  }, [externalSelectedJobId, onSelectionChange]);
 
   const selectJob = (id: string | null) => {
-    setSelectedId(id);
-    onSelectionChange?.(Boolean(id));
+    const nextSelection = selectJobPosting(id, {
+      filteredJobs,
+      allLoadedJobs,
+      jobDetailCache,
+      selectedJobSnapshot,
+    });
+    setSelectedId(nextSelection.selectedId);
+    setSelectedJobSnapshot(nextSelection.selectedJobSnapshot);
+    onSelectionChange?.(Boolean(nextSelection.selectedJobSnapshot));
   };
 
   // Dropdown options
@@ -741,6 +801,14 @@ export function JobBoard({
   };
 
   const isSplitPane = Boolean(selected);
+  const prevIsSplitPaneRef = useRef<boolean>(isSplitPane);
+
+  useEffect(() => {
+    if (prevIsSplitPaneRef.current !== isSplitPane) {
+      prevIsSplitPaneRef.current = isSplitPane;
+      onSelectionChange?.(isSplitPane);
+    }
+  }, [isSplitPane, onSelectionChange]);
 
   return (
     <div className="flex h-full min-w-0 flex-col space-y-4">
@@ -1220,7 +1288,7 @@ export function JobBoard({
           >
             <JobBoardDetail
               job={selected}
-              allJobs={allLoadedJobs}
+              allJobs={detailCompanyJobs}
               isLoadingDescription={loadingDetailId === selected.id}
               onBack={() => selectJob(null)}
               onSelectJob={(nextJobId) => selectJob(nextJobId)}
