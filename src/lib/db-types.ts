@@ -29,6 +29,7 @@ export type CareerMemoryKind = "experience_story" | "reusable_answer";
 export type CareerMemoryProvenance = "career_interview" | "manual" | "autofill_learned";
 export type CareerMemoryStatus = "draft" | "verified";
 export type CareerInterviewSessionStatus = "active" | "paused" | "completed";
+export type PendingTailoredCvProvider = "gemini" | "chatgpt" | "claude";
 
 export interface Database {
   public: {
@@ -634,6 +635,88 @@ export interface Database {
           },
           {
             foreignKeyName: "user_job_states_job_posting_id_fkey";
+            columns: ["job_posting_id"];
+            isOneToOne: false;
+            referencedRelation: "job_postings";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      pending_tailored_cvs: {
+        Row: {
+          id: string;
+          user_id: string;
+          base_resume_profile_id: string | null;
+          source_provider: PendingTailoredCvProvider | null;
+          job_posting_id: string | null;
+          job_title: string | null;
+          job_company: string | null;
+          suggested_name: string;
+          target_role: string;
+          tailored_resume_json: Json;
+          tailored_markdown: string;
+          new_career_memories_json: Json;
+          assistant_reply: string | null;
+          resume_changes_json: Json;
+          warnings_json: Json;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          user_id: string;
+          base_resume_profile_id?: string | null;
+          source_provider?: PendingTailoredCvProvider | null;
+          job_posting_id?: string | null;
+          job_title?: string | null;
+          job_company?: string | null;
+          suggested_name: string;
+          target_role?: string;
+          tailored_resume_json: Json;
+          tailored_markdown: string;
+          new_career_memories_json?: Json;
+          assistant_reply?: string | null;
+          resume_changes_json?: Json;
+          warnings_json?: Json;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          user_id?: string;
+          base_resume_profile_id?: string | null;
+          source_provider?: PendingTailoredCvProvider | null;
+          job_posting_id?: string | null;
+          job_title?: string | null;
+          job_company?: string | null;
+          suggested_name?: string;
+          target_role?: string;
+          tailored_resume_json?: Json;
+          tailored_markdown?: string;
+          new_career_memories_json?: Json;
+          assistant_reply?: string | null;
+          resume_changes_json?: Json;
+          warnings_json?: Json;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "pending_tailored_cvs_user_id_fkey";
+            columns: ["user_id"];
+            isOneToOne: false;
+            referencedRelation: "users";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "pending_tailored_cvs_base_resume_profile_id_fkey";
+            columns: ["base_resume_profile_id"];
+            isOneToOne: false;
+            referencedRelation: "resume_profiles";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "pending_tailored_cvs_job_posting_id_fkey";
             columns: ["job_posting_id"];
             isOneToOne: false;
             referencedRelation: "job_postings";
