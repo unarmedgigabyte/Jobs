@@ -1110,7 +1110,7 @@ test("Ticket #110 Slice 5: TailoringSessionDrawer interactive flow gates Prompt 
     assert.ok(promptBtnReady);
     await act(async () => {
       (getReactProps(promptBtnReady).onClick as () => void)();
-      await new Promise((r) => setTimeout(r, 280));
+      await new Promise((r) => setTimeout(r, 1580));
     });
 
     assert.equal(copiedPrompts.length, 1);

@@ -672,5 +672,204 @@ test("Slice 4: handleDownloadResumePdf exports 100% WYSIWYG style-matched US Let
   }
 });
 
+test("Slice 5 Regression (Spec a.1): Stage 2 TailoringSessionDrawer & TailoringSessionWorkspace render read-only style-matched US Letter PaperResumeCanvas with no dead inline-edit copy or deprecated props", async () => {
+  const { readFileSync } = await import("node:fs");
+  const path = await import("node:path");
+
+  const paperSrc = readFileSync(
+    path.join(process.cwd(), "src", "components", "cv", "PaperResumeCanvas.tsx"),
+    "utf8"
+  );
+  const drawerSrc = readFileSync(
+    path.join(process.cwd(), "src", "components", "cv", "TailoringSessionDrawer.tsx"),
+    "utf8"
+  );
+  const workspaceSrc = readFileSync(
+    path.join(process.cwd(), "src", "components", "cv", "TailoringSessionWorkspace.tsx"),
+    "utf8"
+  );
+
+  // PaperResumeCanvas drops deprecated ignored pageSize and onChange props
+  assert.doesNotMatch(
+    paperSrc,
+    /\bpageSize\?:\s*PdfPageSize/,
+    "PaperResumeCanvasProps must remove deprecated ignored pageSize prop"
+  );
+  assert.doesNotMatch(
+    paperSrc,
+    /\bonChange\?:\s*\(/,
+    "PaperResumeCanvasProps must remove deprecated ignored onChange prop"
+  );
+
+  // TailoringSessionDrawer removes stale inline-edit prompt & dead handlePaperEdit/onPaperEdit,
+  // and forwards structuredContent + styleProfile to PaperResumeCanvas
+  assert.equal(
+    drawerSrc.includes("Click any heading, line, or bullet directly on the page to edit"),
+    false,
+    "TailoringSessionDrawer must remove stale inline-edit copy"
+  );
+  assert.equal(
+    drawerSrc.includes("handlePaperEdit"),
+    false,
+    "TailoringSessionDrawer must remove dead handlePaperEdit handler"
+  );
+  assert.equal(
+    drawerSrc.includes("onPaperEdit"),
+    false,
+    "TailoringSessionDrawer must remove dead onPaperEdit prop"
+  );
+  assert.match(
+    drawerSrc,
+    /<PaperResumeCanvas[\s\S]*?structuredContent=\{tailoredStructured\}[\s\S]*?styleProfile=\{styleProfile\}/,
+    "Stage 2 PaperResumeCanvas must receive structuredContent and styleProfile"
+  );
+
+  // TailoringSessionWorkspace removes stale inline-edit copy & no-op onChange
+  assert.equal(
+    workspaceSrc.includes("click any bullet to inline-edit"),
+    false,
+    "TailoringSessionWorkspace must remove stale inline-edit copy"
+  );
+  assert.equal(
+    workspaceSrc.includes("Edit on Paper Canvas"),
+    false,
+    "TailoringSessionWorkspace must not advertise inline editing on PaperResumeCanvas"
+  );
+  assert.match(
+    workspaceSrc,
+    /<PaperResumeCanvas[\s\S]*?structuredContent=\{[\s\S]*?styleProfile=\{/,
+    "TailoringSessionWorkspace PaperResumeCanvas must pass structuredContent and styleProfile"
+  );
+});
+
+test("Slice 6 Regression (Spec a.2): handleDownloadResumePdf projects Candidate Profile languages_json into US Letter ATS Vector PDF and HTML export for 100% WYSIWYG parity with CvSplitEditor", async () => {
+  const { PDFParse } = await import("pdf-parse");
+  const { createInMemorySupabaseStore, seedAuthUser } = await import(
+    "./helpers/in-memory-supabase"
+  );
+  const {
+    handleCreateResumeProfile,
+    handleDownloadResumePdf,
+  } = await import("../src/lib/resume-profiles-handler");
+
+  const store = createInMemorySupabaseStore();
+  const user = seedAuthUser(store, {
+    email: "langs-wysiwyg@example.com",
+    createPublicUser: true,
+  });
+  const serviceClient = store.asServiceRole();
+  const supabase = store.asUser(user.id);
+
+  // Seed Candidate Profile Language Proficiency entries in profiles.languages_json
+  const profileInsert = await serviceClient.from("profiles").insert({
+    user_id: user.id,
+    full_name: "Sofía Ramírez",
+    languages_json: [
+      {
+        language: "Spanish",
+        reading: "Native",
+        speaking: "Native",
+        writing: "Native",
+        general: "Native",
+      },
+      {
+        language: "English",
+        reading: "C1",
+        speaking: "C1",
+        writing: "C1",
+        general: "C1",
+      },
+      {
+        language: "French",
+        reading: "B2",
+        speaking: "B1",
+        writing: "B1",
+        general: "B1",
+      },
+    ],
+  });
+  assert.equal(profileInsert.error, null);
+
+  // Create Resume Profile with NO explicit languages on structuredContent
+  const createRes = await handleCreateResumeProfile(
+    new Request("http://localhost/api/resumes", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: "Sofía Master CV",
+        targetRole: "Data Engineer",
+        structuredContent: {
+          contact: {
+            fullName: "Sofía Ramírez",
+            email: "langs-wysiwyg@example.com",
+            location: "Mexico City, Mexico",
+          },
+          summary: "Data Engineer specializing in cloud analytics pipelines.",
+          skills: ["SQL", "Python", "dbt"],
+          experience: [
+            {
+              id: "exp-1",
+              title: "Data Engineer",
+              company: "Kavak",
+              location: "CDMX",
+              startDate: "2022",
+              endDate: "Present",
+              current: true,
+              bullets: ["Built reliable data pipelines in Python and SQL."],
+            },
+          ],
+          education: [],
+          projects: [],
+          certifications: [],
+        },
+      }),
+    }),
+    { supabase: supabase as never }
+  );
+  assert.equal(createRes.status, 201);
+  const profileId = ((await createRes.json()) as { profile: { id: string } }).profile.id;
+
+  // 1. Export ATS Vector PDF and verify projected Candidate Profile languages appear in extracted text
+  const pdfRes = await handleDownloadResumePdf(
+    new Request(`http://localhost/api/resumes/${profileId}/pdf`),
+    profileId,
+    { supabase: supabase as never }
+  );
+  assert.equal(pdfRes.status, 200);
+  assert.equal(pdfRes.headers.get("content-type"), "application/pdf");
+
+  const pdfBuf = Buffer.from(await pdfRes.arrayBuffer());
+  const parser = new PDFParse({ data: pdfBuf });
+  try {
+    const parsed = await parser.getText();
+    assert.ok(
+      parsed.text.includes("Spanish (Native)"),
+      `Expected projected language "Spanish (Native)" in exported PDF text, got:\n${parsed.text}`
+    );
+    assert.ok(
+      parsed.text.includes("English (C1)"),
+      `Expected projected language "English (C1)" in exported PDF text, got:\n${parsed.text}`
+    );
+    assert.ok(
+      parsed.text.includes("French (B1)"),
+      `Expected projected language "French (B1)" in exported PDF text, got:\n${parsed.text}`
+    );
+  } finally {
+    await parser.destroy();
+  }
+
+  // 2. HTML export also includes the same projected languages
+  const htmlRes = await handleDownloadResumePdf(
+    new Request(`http://localhost/api/resumes/${profileId}/pdf?format=html`),
+    profileId,
+    { supabase: supabase as never }
+  );
+  assert.equal(htmlRes.status, 200);
+  const htmlText = await htmlRes.text();
+  assert.ok(htmlText.includes("Spanish (Native)"));
+  assert.ok(htmlText.includes("English (C1)"));
+  assert.ok(htmlText.includes("French (B1)"));
+});
+
 
 

@@ -1027,3 +1027,447 @@ test("Ticket #113 Slice 3: E2E Finish and upload to your profile across Gemini/C
     rmSync(tempRoot, { recursive: true, force: true });
   }
 });
+
+test("Ticket #113 Regression (Spec c.1): candidate-ticked selectedKeywords flow from launchWebAiPrompt through extension upload to pending tailored CV & Yes activation without being stripped, while unticked skills are still rejected", async () => {
+  const { NextRequest } = await import("next/server");
+  const { launchWebAiPrompt } = await import("../src/lib/extension-connect-handoff");
+  const { createInMemorySupabaseStore, seedAuthUser } = await import(
+    "./helpers/in-memory-supabase"
+  );
+  const { generateExtensionToken } = await import("../src/lib/extension-auth");
+  const { handleGetExtensionHealth } = await import("../src/lib/extension-api-handler");
+  const {
+    handleAcceptPendingTailoredCv,
+    handlePostExtensionPendingTailoredCv,
+  } = await import("../src/lib/pending-tailored-cv-handler");
+  const { createBackgroundController } = await import(
+    "../extension/lib/background-controller.js"
+  );
+  const { saveConsentState } = await import("../extension/lib/storage.js");
+  const bridgeMod: any = await import("../extension/connect-bridge.js");
+  const { createConnectBridge } = bridgeMod.default ?? bridgeMod;
+
+  const store = createInMemorySupabaseStore();
+  const user = seedAuthUser(store, {
+    email: "keywords.e2e@flowfru.mx",
+    createPublicUser: true,
+  });
+  const serviceClient = store.asServiceRole() as any;
+  const userClient = store.asUser(user.id) as any;
+
+  const token = generateExtensionToken();
+  await serviceClient.from("extension_tokens").insert({
+    user_id: user.id,
+    label: "Chrome Right Drawer",
+    token_hash: token.hash,
+    token_prefix: token.prefix,
+  });
+
+  const baseStructured = {
+    contact: {
+      fullName: "Mateo Silva",
+      email: "keywords.e2e@flowfru.mx",
+      phone: "+52 55 1234 5678",
+      location: "Mexico City, Mexico",
+    },
+    summary: "Analytics Engineer building SQL and dbt data pipelines.",
+    skills: ["SQL", "Python", "dbt"],
+    experience: [
+      {
+        id: "exp-1",
+        title: "Senior Analytics Engineer",
+        company: "Clip",
+        location: "Mexico City",
+        startDate: "2022-01",
+        endDate: "Present",
+        current: true,
+        bullets: ["Built core financial reporting pipelines in SQL and dbt."],
+      },
+    ],
+    education: [
+      {
+        id: "edu-1",
+        school: "UNAM",
+        degree: "B.S.",
+        field: "Computer Science",
+        startDate: "2016",
+        endDate: "2020",
+      },
+    ],
+    projects: [],
+    certifications: [],
+    languages: [{ language: "Spanish", general: "Native" }],
+  };
+
+  const baseInsert = await serviceClient
+    .from("resume_profiles")
+    .insert({
+      user_id: user.id,
+      name: "Master Analytics CV",
+      target_role: "Senior Analytics Engineer",
+      content: "# Mateo Silva\nAnalytics Engineer",
+      structured_content: baseStructured,
+      parsed_skills: baseStructured.skills,
+      is_active: true,
+      is_master: true,
+    })
+    .select("*")
+    .single();
+  assert.equal(baseInsert.error, null);
+  const baseProfileId = baseInsert.data.id as string;
+
+  const localData = new Map<string, unknown>();
+  const sessionData = new Map<string, unknown>();
+  const makeArea = (m: Map<string, unknown>, withAccess = false) => ({
+    async get(keys?: string | string[] | null) {
+      if (!keys) return Object.fromEntries(m.entries());
+      if (typeof keys === "string") return m.has(keys) ? { [keys]: m.get(keys) } : {};
+      const out: Record<string, unknown> = {};
+      for (const k of keys) if (m.has(k)) out[k] = m.get(k);
+      return out;
+    },
+    async set(items: Record<string, unknown>) {
+      for (const [k, v] of Object.entries(items)) m.set(k, v);
+    },
+    async remove(keys: string | string[]) {
+      for (const k of Array.isArray(keys) ? keys : [keys]) m.delete(k);
+    },
+    async clear() {
+      m.clear();
+    },
+    ...(withAccess ? { setAccessLevel: async () => {} } : {}),
+  });
+
+  const flowFruOrigin = "http://localhost:3000";
+  const extensionOrigin = "chrome-extension://abcdefghijklmnop";
+  const createdTabs: Array<{ id: number; url: string; active: boolean; status: string }> = [];
+  let nextTabId = 700;
+  let controller: any = null;
+
+  const chromeApi: any = {
+    storage: {
+      local: makeArea(localData, false),
+      session: makeArea(sessionData, true),
+    },
+    tabs: {
+      create: async ({ url, active = true }: { url: string; active?: boolean }) => {
+        const tab = { id: nextTabId++, url, active, status: "loading" };
+        createdTabs.push(tab);
+        return { ...tab };
+      },
+      query: async () => [...createdTabs],
+    },
+    runtime: {
+      sendMessage: (msg: any, cb?: (res: any) => void) => {
+        const p = controller.handleMessage(msg, {
+          url: `${flowFruOrigin}/dashboard`,
+          tab: { id: 1, url: `${flowFruOrigin}/dashboard` },
+        });
+        if (typeof cb === "function") {
+          p.then(cb);
+          return undefined;
+        }
+        return p;
+      },
+    },
+  };
+
+  const fetchImpl = async (input: string | URL, init?: RequestInit) => {
+    const url = String(input);
+    const req = new NextRequest(url, {
+      method: init?.method || "GET",
+      headers: {
+        ...(init?.headers as Record<string, string>),
+        origin: extensionOrigin,
+      },
+      body: init?.body as string | undefined,
+    });
+    if (url.endsWith("/api/extension/health")) {
+      return handleGetExtensionHealth(req, { supabase: serviceClient });
+    }
+    if (url.endsWith("/api/extension/pending-tailored-cv")) {
+      return handlePostExtensionPendingTailoredCv(req, { supabase: serviceClient });
+    }
+    return new Response(JSON.stringify({ error: "Not found" }), { status: 404 });
+  };
+
+  controller = createBackgroundController({ chromeApi, fetchImpl });
+  await saveConsentState(chromeApi, { consentAccepted: true, eeoAutofillOptIn: false });
+  const connRes = await controller.handleMessage({
+    type: "CONNECT_TOKEN",
+    payload: { appBaseUrl: flowFruOrigin, token: token.plaintext },
+  });
+  assert.equal(connRes.ok, true);
+
+  const winListeners = new Map<string, Array<(evt: any) => void>>();
+  const mockWin: any = {
+    location: { origin: flowFruOrigin, pathname: "/dashboard", href: `${flowFruOrigin}/dashboard` },
+    addEventListener(type: string, cb: (evt: any) => void) {
+      const list = winListeners.get(type) ?? [];
+      list.push(cb);
+      winListeners.set(type, list);
+    },
+    removeEventListener(type: string, cb: (evt: any) => void) {
+      const list = winListeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(cb);
+      if (idx >= 0) list.splice(idx, 1);
+    },
+    postMessage(data: unknown, targetOrigin: string) {
+      for (const cb of [...(winListeners.get("message") ?? [])]) {
+        cb({ source: mockWin, origin: targetOrigin, data });
+      }
+    },
+    dispatchEvent(evt: Event) {
+      for (const cb of [...(winListeners.get(evt.type) ?? [])]) cb(evt);
+      return true;
+    },
+  };
+  createConnectBridge({ win: mockWin, extApi: chromeApi }).install();
+
+  // Candidate ticked Snowflake & Airflow in Keyword Checklist (neither is on base CV)
+  const launchRes = await launchWebAiPrompt({
+    targetWindow: mockWin,
+    clipboard: { async writeText() {} },
+    providerId: "gemini",
+    prompt: "Tailor resume with Snowflake and Airflow.",
+    depth: "quick",
+    baseProfileId,
+    selectedKeywords: ["Snowflake", "Airflow"],
+    job: { title: "Staff Analytics Engineer", company: "Nubank" },
+    timeoutMs: 250,
+  });
+  assert.equal(launchRes.handledByExtension, true);
+
+  const tab = createdTabs[0];
+  assert.ok(tab);
+
+  // Verify selectedKeywords stored ONLY in RAM session, never chrome.storage.local
+  const localDump = JSON.stringify(Object.fromEntries(localData.entries()));
+  assert.ok(!localDump.includes("Snowflake"), "selectedKeywords must never leak to chrome.storage.local");
+
+  const closingJson = JSON.stringify({
+    assistantReply: "Added your ticked Snowflake and Airflow skills.",
+    newCareerMemories: [],
+    tailoredResume: {
+      summary: "Analytics Engineer building Snowflake, Airflow, SQL, and dbt data pipelines.",
+      // Includes ticked Snowflake + Airflow AND one unticked hallucinated skill ("Rust")
+      skills: ["Snowflake", "Airflow", "SQL", "Python", "dbt", "Rust"],
+      experience: [
+        {
+          id: "exp-1",
+          bullets: [
+            "Built core financial reporting pipelines in SQL, dbt, Snowflake, and Airflow.",
+          ],
+        },
+      ],
+      projects: [],
+    },
+  });
+
+  const uploadRes = await controller.handleMessage(
+    {
+      type: "UPLOAD_PENDING_TAILORED_CV",
+      payload: {
+        tabId: tab.id,
+        rawOutput: closingJson,
+        sourceProvider: "gemini",
+        sourceUrl: tab.url,
+      },
+    },
+    { tab: { id: tab.id, url: tab.url } }
+  );
+
+  assert.equal(uploadRes.ok, true, `Upload failed: ${uploadRes.error}`);
+  const pendingSkills: string[] = uploadRes.pending.tailoredResume.skills;
+  assert.ok(
+    pendingSkills.includes("Snowflake"),
+    `Expected ticked keyword "Snowflake" to be preserved, got: ${JSON.stringify(pendingSkills)}`
+  );
+  assert.ok(
+    pendingSkills.includes("Airflow"),
+    `Expected ticked keyword "Airflow" to be preserved, got: ${JSON.stringify(pendingSkills)}`
+  );
+  assert.ok(
+    !pendingSkills.includes("Rust"),
+    `Expected unticked hallucinated skill "Rust" to be stripped, got: ${JSON.stringify(pendingSkills)}`
+  );
+  assert.ok(
+    uploadRes.pending.tailoredResume.experience[0].bullets[0].includes("Snowflake"),
+    "Bullet using candidate-ticked keyword must not be reverted"
+  );
+
+  // Confirm Yes activation preserves ticked skills + locked biographical fields
+  const acceptRes = await handleAcceptPendingTailoredCv(
+    new Request(`${flowFruOrigin}/api/pending-tailored-cv/${uploadRes.pending.id}/accept`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    }),
+    uploadRes.pending.id,
+    { supabase: userClient }
+  );
+  assert.equal(acceptRes.status, 200);
+  const acceptedBody = (await acceptRes.json()) as any;
+  assert.ok(acceptedBody.savedProfile.structuredContent.skills.includes("Snowflake"));
+  assert.ok(acceptedBody.savedProfile.structuredContent.skills.includes("Airflow"));
+  assert.ok(!acceptedBody.savedProfile.structuredContent.skills.includes("Rust"));
+  assert.ok(acceptedBody.savedProfile.parsedSkills.includes("Snowflake"));
+  assert.equal(acceptedBody.savedProfile.structuredContent.contact.fullName, "Mateo Silva");
+  assert.equal(acceptedBody.savedProfile.structuredContent.education[0].school, "UNAM");
+});
+
+test("Ticket #113 Regression (Spec c.2): MV3 slow-wake launch ACK (>250ms) and cold-wake retry succeed without duplicate fallback tabs, while absent extension still falls back cleanly", async () => {
+  const handoffMod: any = await import("../src/lib/extension-connect-handoff");
+  const { launchWebAiPrompt, DEFAULT_LAUNCH_ACK_TIMEOUT_MS } = handoffMod;
+  const bridgeMod: any = await import("../extension/connect-bridge.js");
+  const { createConnectBridge } = bridgeMod.default ?? bridgeMod;
+
+  assert.equal(
+    DEFAULT_LAUNCH_ACK_TIMEOUT_MS,
+    1500,
+    "DEFAULT_LAUNCH_ACK_TIMEOUT_MS must be raised to 1500ms to accommodate MV3 service worker wake + tabs.create"
+  );
+
+  const flowFruOrigin = "http://localhost:3000";
+
+  function createMockFlowFruWindow() {
+    const winListeners = new Map<string, Array<(evt: any) => void>>();
+    const fallbackOpenedUrls: string[] = [];
+    const mockWin: any = {
+      location: { origin: flowFruOrigin, pathname: "/dashboard", href: `${flowFruOrigin}/dashboard` },
+      addEventListener(type: string, cb: (evt: any) => void) {
+        const list = winListeners.get(type) ?? [];
+        list.push(cb);
+        winListeners.set(type, list);
+      },
+      removeEventListener(type: string, cb: (evt: any) => void) {
+        const list = winListeners.get(type);
+        if (!list) return;
+        const idx = list.indexOf(cb);
+        if (idx >= 0) list.splice(idx, 1);
+      },
+      postMessage(data: unknown, targetOrigin: string) {
+        for (const cb of [...(winListeners.get("message") ?? [])]) {
+          cb({ source: mockWin, origin: targetOrigin, data });
+        }
+      },
+      dispatchEvent(evt: Event) {
+        for (const cb of [...(winListeners.get(evt.type) ?? [])]) cb(evt);
+        return true;
+      },
+      open(url: string) {
+        fallbackOpenedUrls.push(url);
+        return {};
+      },
+    };
+    return { mockWin, fallbackOpenedUrls };
+  }
+
+  // 1. Slow MV3 service worker wake (320ms > old 220ms timeout) succeeds with default timeout and opens ZERO fallback tabs
+  {
+    const { mockWin, fallbackOpenedUrls } = createMockFlowFruWindow();
+    let launchCalls = 0;
+    const slowExtApi = {
+      runtime: {
+        sendMessage: (msg: any, cb?: (res: any) => void) => {
+          const respond = async () => {
+            if (msg?.type === "SHOULD_AUTO_PAIR") {
+              return { ok: true, shouldPair: false };
+            }
+            if (msg?.type === "LAUNCH_WEB_AI_PROMPT") {
+              launchCalls += 1;
+              await new Promise((r) => setTimeout(r, 320));
+              return { ok: true, handled: true, tabId: 801, requestId: msg.payload?.requestId };
+            }
+            return { ok: false };
+          };
+          const p = respond();
+          if (typeof cb === "function") {
+            p.then(cb);
+            return undefined;
+          }
+          return p;
+        },
+      },
+    };
+    createConnectBridge({ win: mockWin, extApi: slowExtApi }).install();
+
+    const res = await launchWebAiPrompt({
+      targetWindow: mockWin,
+      clipboard: { async writeText() {} },
+      providerId: "claude",
+      prompt: "Slow MV3 wake prompt",
+      depth: "quick",
+    });
+
+    assert.equal(res.handledByExtension, true, "Slow 320ms MV3 wake must still ACK cleanly");
+    assert.equal(res.openedFallbackTab, false);
+    assert.equal(res.showInlinePasteFallback, false);
+    assert.equal(fallbackOpenedUrls.length, 0, "No duplicate fallback tab may open");
+    assert.equal(launchCalls, 1, "Launch message must be sent once");
+  }
+
+  // 2. Cold MV3 service worker transient first-message disconnect retries once cleanly and succeeds
+  {
+    const { mockWin, fallbackOpenedUrls } = createMockFlowFruWindow();
+    let attempts = 0;
+    const coldWakeExtApi = {
+      runtime: {
+        sendMessage: (msg: any, cb?: (res: any) => void) => {
+          const respond = async () => {
+            if (msg?.type === "SHOULD_AUTO_PAIR") {
+              return { ok: true, shouldPair: false };
+            }
+            if (msg?.type === "LAUNCH_WEB_AI_PROMPT") {
+              attempts += 1;
+              if (attempts === 1) {
+                throw new Error("Could not establish connection. Receiving end does not exist.");
+              }
+              return { ok: true, handled: true, tabId: 802, requestId: msg.payload?.requestId };
+            }
+            return { ok: false };
+          };
+          const p = respond();
+          if (typeof cb === "function") {
+            p.then(cb).catch(() => cb(undefined));
+            return undefined;
+          }
+          return p;
+        },
+      },
+    };
+    createConnectBridge({ win: mockWin, extApi: coldWakeExtApi }).install();
+
+    const res = await launchWebAiPrompt({
+      targetWindow: mockWin,
+      clipboard: { async writeText() {} },
+      providerId: "chatgpt",
+      prompt: "Cold MV3 wake retry prompt",
+      depth: "deep",
+    });
+
+    assert.equal(attempts, 2, "Bridge should retry once after transient cold-SW runtime error");
+    assert.equal(res.handledByExtension, true);
+    assert.equal(res.openedFallbackTab, false);
+    assert.equal(fallbackOpenedUrls.length, 0);
+  }
+
+  // 3. Absent extension (no connect-bridge installed) falls back cleanly with fast ackTimeoutMs option
+  {
+    const { mockWin, fallbackOpenedUrls } = createMockFlowFruWindow();
+    const res = await launchWebAiPrompt({
+      targetWindow: mockWin,
+      clipboard: { async writeText() {} },
+      providerId: "gemini",
+      prompt: "No extension installed prompt",
+      depth: "quick",
+      ackTimeoutMs: 40,
+    });
+
+    assert.equal(res.handledByExtension, false);
+    assert.equal(res.openedFallbackTab, true);
+    assert.equal(res.showInlinePasteFallback, true);
+    assert.deepEqual(fallbackOpenedUrls, ["https://gemini.google.com/app"]);
+  }
+});

@@ -38,7 +38,10 @@ import {
 } from "@/lib/pdf/html-layout-clone";
 import { formatPdfFilename } from "@/lib/pdf/vector-pdf";
 import {
+  normalizeLanguageProficiencies,
+  projectLanguagesForResume,
   resolveStructuredResumeContent,
+  type ResumeLanguageEntry,
   type StructuredResumeContent,
 } from "@/lib/structured-resume";
 
@@ -454,6 +457,32 @@ export async function handleDownloadResumePdf(
       parsedSkills: profile.parsedSkills,
     });
 
+    // Project Candidate Profile Language Proficiency (`profiles.languages_json`) using the
+    // exact same projection logic as CvSplitEditor for 100% WYSIWYG PDF/HTML parity.
+    let projectedLanguages: ResumeLanguageEntry[] = projectLanguagesForResume(
+      resolvedStructured.languages ?? []
+    );
+    try {
+      const { data: candidateProfileRow, error: candidateProfileError } = (await supabase
+        .from("profiles")
+        .select("languages_json")
+        .eq("user_id", user.id)
+        .maybeSingle()) as {
+        data: { languages_json?: unknown } | null;
+        error: { message: string } | null;
+      };
+      if (!candidateProfileError && candidateProfileRow?.languages_json !== undefined) {
+        const candidateLanguages = normalizeLanguageProficiencies(
+          candidateProfileRow.languages_json
+        );
+        if (candidateLanguages.length > 0) {
+          projectedLanguages = projectLanguagesForResume(candidateLanguages);
+        }
+      }
+    } catch {
+      // Fall back to resume-embedded languages if candidate profile lookup is unavailable
+    }
+
     // Direct .docx download (when explicitly requested via ?format=docx)
     if (docxStoragePath && requestedFormat === "docx") {
       const originalDocxBytes = await downloadResumeOriginalBytes(docxStoragePath, {
@@ -504,6 +533,7 @@ export async function handleDownloadResumePdf(
         styleProfile: effectiveStyleProfile,
         styleOverrides,
         candidateName: candidateName || resolvedStructured.contact.fullName || profile.name,
+        candidateLanguages: projectedLanguages,
         editable: editableHtml,
       });
       return new NextResponse(htmlClone.html, {
@@ -524,7 +554,7 @@ export async function handleDownloadResumePdf(
       resolvedStructured.education.length > 0 ||
       resolvedStructured.projects.length > 0 ||
       (resolvedStructured.certifications?.length ?? 0) > 0 ||
-      (resolvedStructured.languages?.length ?? 0) > 0;
+      projectedLanguages.length > 0;
 
     const pdfDoc = hasStructuredFields
       ? renderHtmlCloneToAtsVectorPdf(resolvedStructured, {
@@ -533,6 +563,7 @@ export async function handleDownloadResumePdf(
           jobTitle,
           templateFormat,
           fileName: fileNameParam,
+          candidateLanguages: projectedLanguages,
           styleProfile: effectiveStyleProfile,
           styleOverrides,
         }).doc
@@ -544,6 +575,7 @@ export async function handleDownloadResumePdf(
             jobTitle,
             templateFormat,
             fileName: fileNameParam,
+            candidateLanguages: projectedLanguages,
             styleOverrides,
           }
         ).doc;

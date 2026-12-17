@@ -41,9 +41,9 @@ import {
 } from "@/lib/structured-resume";
 import {
   buildCvPdfExport,
-  syncPaperToStructured,
   syncStructuredToPaper,
 } from "@/lib/cv-workspace";
+import type { PdfStyleProfile } from "@/lib/pdf/style-profile";
 import {
   MAX_RESUME_PROFILES,
   ResumeProfileApiError,
@@ -286,17 +286,17 @@ const DocumentEditorPane = memo(function DocumentEditorPane({
   editorView,
   tailoredMarkdown,
   tailoredStructured,
+  styleProfile,
   candidateLanguages,
   projectedLanguages,
-  onPaperEdit,
   onStructuredEdit,
 }: {
   editorView: "paper" | "structured";
   tailoredMarkdown: string;
   tailoredStructured: StructuredResumeContent | null;
+  styleProfile?: Partial<PdfStyleProfile> | null;
   candidateLanguages?: readonly LanguageProficiencyEntry[];
   projectedLanguages?: readonly ResumeLanguageEntry[];
-  onPaperEdit: (nextMarkdown: string) => void;
   onStructuredEdit: (nextStructured: StructuredResumeContent) => void;
 }) {
   return (
@@ -304,13 +304,14 @@ const DocumentEditorPane = memo(function DocumentEditorPane({
       {editorView === "paper" ? (
         <div className="space-y-3">
           <p className="text-center text-xs text-slate">
-            Click any heading, line, or bullet directly on the page to edit — your Match Score
-            updates live.
+            Read-only US Letter preview — switch to Structured Form to edit sections and update
+            your Match Score live.
           </p>
           <PaperResumeCanvas
             content={tailoredMarkdown}
+            structuredContent={tailoredStructured}
             projectedLanguages={projectedLanguages}
-            onChange={onPaperEdit}
+            styleProfile={styleProfile}
           />
         </div>
       ) : (
@@ -790,6 +791,7 @@ export function TailoringSessionDrawer({
         prompt: built.prompt,
         depth: tailoringDepth,
         baseProfileId: baseProfile.id,
+        selectedKeywords,
         job: {
           id: job.id,
           title: job.title,
@@ -1162,20 +1164,7 @@ export function TailoringSessionDrawer({
     ]
   );
 
-  // Live bidirectional manual edits with debounced Match Score evaluation
-  const handlePaperEdit = useCallback(
-    (nextMarkdown: string) => {
-      setTailoredMarkdown(nextMarkdown);
-      setTailoredStructured((prev) => {
-        const nextStructured = syncPaperToStructured(nextMarkdown, prev ?? undefined);
-        scheduleDebouncedScoreUpdate(nextStructured, nextMarkdown);
-        return nextStructured;
-      });
-      setApplySuccessMessage(null);
-    },
-    [scheduleDebouncedScoreUpdate]
-  );
-
+  // Live structured form manual edits with debounced Match Score evaluation
   const handleStructuredEdit = useCallback(
     (nextStructured: StructuredResumeContent) => {
       const nextMarkdown = syncStructuredToPaper(nextStructured);
@@ -2532,9 +2521,9 @@ export function TailoringSessionDrawer({
                       editorView={editorView}
                       tailoredMarkdown={tailoredMarkdown}
                       tailoredStructured={tailoredStructured}
+                      styleProfile={baseProfile?.styleProfile ?? null}
                       candidateLanguages={candidateLanguages}
                       projectedLanguages={projectedLanguages}
-                      onPaperEdit={handlePaperEdit}
                       onStructuredEdit={handleStructuredEdit}
                     />
                   </section>

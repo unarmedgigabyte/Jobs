@@ -415,6 +415,21 @@ function sanitizeWebAiSessionRecord(tabId, session, nowMs) {
       }
     : null;
 
+  const sanitizedSelectedKeywords = [];
+  if (Array.isArray(session?.selectedKeywords)) {
+    const seen = new Set();
+    for (const raw of session.selectedKeywords) {
+      if (typeof raw !== "string") continue;
+      const trimmed = raw.trim().slice(0, 80);
+      if (!trimmed) continue;
+      const key = trimmed.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      sanitizedSelectedKeywords.push(trimmed);
+      if (sanitizedSelectedKeywords.length >= 60) break;
+    }
+  }
+
   return {
     tabId: typeof tabId === "number" ? tabId : null,
     provider:
@@ -429,6 +444,7 @@ function sanitizeWebAiSessionRecord(tabId, session, nowMs) {
       typeof session?.baseProfileId === "string" && session.baseProfileId.trim()
         ? session.baseProfileId.trim().slice(0, 128)
         : null,
+    selectedKeywords: sanitizedSelectedKeywords,
     job:
       sanitizedJob && Object.keys(sanitizedJob).length > 0 ? sanitizedJob : null,
     appBaseUrl: session?.appBaseUrl

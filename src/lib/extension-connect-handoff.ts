@@ -14,6 +14,7 @@ export const EXTENSION_WEB_AI_LAUNCH_ACK_TYPE =
   "FLOWFRU_EXTENSION_WEB_AI_LAUNCH_ACK" as const;
 export const EXTENSION_WEB_AI_LAUNCH_EVENT_NAME =
   "flowfru:extension-web-ai-launch" as const;
+export const DEFAULT_LAUNCH_ACK_TIMEOUT_MS = 1500;
 
 export interface ExtensionConnectPayload {
   token: string;
@@ -101,11 +102,29 @@ export interface ExtensionWebAiLaunchPayload {
   prompt: string;
   depth: WebAiPromptDepth;
   baseProfileId?: string;
+  selectedKeywords?: string[];
   job?: {
     id?: string;
     title?: string;
     company?: string;
   };
+}
+
+function sanitizeSelectedKeywords(keywords?: readonly string[]): string[] {
+  if (!Array.isArray(keywords)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of keywords) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed.slice(0, 80));
+    if (out.length >= 60) break;
+  }
+  return out;
 }
 
 export interface WebAiLaunchWindowLike extends HandoffWindowLike {
@@ -148,16 +167,19 @@ export function dispatchExtensionWebAiLaunch(
   payload: Omit<ExtensionWebAiLaunchPayload, "version" | "requestId"> & {
     requestId?: string;
   },
-  options: { timeoutMs?: number } = {}
+  options: { ackTimeoutMs?: number; timeoutMs?: number } = {}
 ): Promise<{ handledByExtension: boolean; requestId: string }> {
   const origin = targetWindow.location.origin;
   const requestId =
     payload.requestId ||
     `webai_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const rawTimeout = options.ackTimeoutMs ?? options.timeoutMs;
   const timeoutMs =
-    typeof options.timeoutMs === "number" && options.timeoutMs >= 0
-      ? options.timeoutMs
-      : 220;
+    typeof rawTimeout === "number" && rawTimeout >= 0
+      ? rawTimeout
+      : DEFAULT_LAUNCH_ACK_TIMEOUT_MS;
+
+  const sanitizedKeywords = sanitizeSelectedKeywords(payload.selectedKeywords);
 
   const detail: ExtensionWebAiLaunchPayload = {
     version: 1,
@@ -167,6 +189,7 @@ export function dispatchExtensionWebAiLaunch(
     prompt: payload.prompt,
     depth: payload.depth,
     ...(payload.baseProfileId ? { baseProfileId: payload.baseProfileId } : {}),
+    ...(sanitizedKeywords.length > 0 ? { selectedKeywords: sanitizedKeywords } : {}),
     ...(payload.job ? { job: payload.job } : {}),
   };
 
@@ -185,6 +208,22 @@ export function dispatchExtensionWebAiLaunch(
     const onMessage = (event: { origin: string; data: unknown }) => {
       if (isExtensionWebAiLaunchAckEvent(event, origin, requestId)) {
         finish(true);
+        return;
+      }
+      if (
+        origin &&
+        event.origin === origin &&
+        event.data &&
+        typeof event.data === "object"
+      ) {
+        const data = event.data as Record<string, unknown>;
+        if (
+          data.type === EXTENSION_WEB_AI_LAUNCH_ACK_TYPE &&
+          data.requestId === requestId &&
+          data.handled === false
+        ) {
+          finish(false);
+        }
       }
     };
 
@@ -214,11 +253,13 @@ export interface LaunchWebAiPromptOptions {
   prompt: string;
   depth: WebAiPromptDepth;
   baseProfileId?: string;
+  selectedKeywords?: string[];
   job?: {
     id?: string;
     title?: string;
     company?: string;
   };
+  ackTimeoutMs?: number;
   timeoutMs?: number;
 }
 
@@ -265,9 +306,13 @@ export async function launchWebAiPrompt(
       prompt: options.prompt,
       depth: options.depth,
       baseProfileId: options.baseProfileId,
+      selectedKeywords: options.selectedKeywords,
       job: options.job,
     },
-    { timeoutMs: options.timeoutMs }
+    {
+      ackTimeoutMs: options.ackTimeoutMs,
+      timeoutMs: options.timeoutMs,
+    }
   );
 
   if (handledByExtension) {
