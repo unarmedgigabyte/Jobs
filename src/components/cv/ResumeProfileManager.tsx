@@ -16,6 +16,7 @@ import {
 import { BilingualCombobox } from "@/components/forms";
 import {
   MAX_RESUME_PROFILES,
+  RESUME_PROFILES_CHANGED_EVENT,
   ResumeProfileApiError,
   buildResumePdfDownloadUrl,
   createCloudResumeProfile,
@@ -25,6 +26,7 @@ import {
   syncCloudResumeProfileToProfile,
   updateCloudResumeProfile,
   uploadCloudResumeOriginal,
+  type ResumeProfilesPayload,
 } from "@/lib/resume-profiles-client";
 import {
   buildParsedCvCreatePayload,
@@ -141,6 +143,30 @@ export function ResumeProfileManager({
   } | null>(null);
   const [selectedReplaceSlotId, setSelectedReplaceSlotId] = useState<string>("");
   const [replaceError, setReplaceError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const handleExternalProfilesChange = (event: Event) => {
+      const detail = (event as CustomEvent<ResumeProfilesPayload>).detail;
+      if (!detail || !Array.isArray(detail.profiles)) return;
+      setProfiles(detail.profiles);
+      setActiveProfileId(detail.activeProfileId);
+      setSelectedProfileId((prev) => {
+        if (prev && detail.profiles.some((p) => p.id === prev)) return prev;
+        return detail.activeProfileId ?? detail.profiles[0]?.id ?? null;
+      });
+    };
+
+    window.addEventListener(
+      RESUME_PROFILES_CHANGED_EVENT,
+      handleExternalProfilesChange
+    );
+    return () => {
+      window.removeEventListener(
+        RESUME_PROFILES_CHANGED_EVENT,
+        handleExternalProfilesChange
+      );
+    };
+  }, []);
 
   useEffect(() => {
     if (initialProfiles !== undefined) return;

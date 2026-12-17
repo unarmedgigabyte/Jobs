@@ -157,7 +157,7 @@ function makeTailoringFixtures(): {
   return { profile, job };
 }
 
-test("Slice 3: Make 1 Page toggle knob uses valid Tailwind v3 translate-x-[18px] in Drawer and Workspace, and handleSendTweak tracks onePageTarget", () => {
+test("Slice 3: Make 1 Page toggle knob uses valid Tailwind v3 translate-x-[18px] in Workspace, Drawer keeps onePageTarget silently on, and handleSendTweak tracks onePageTarget", () => {
   const { profile, job } = makeTailoringFixtures();
 
   const drawerHtml = renderToStaticMarkup(
@@ -177,10 +177,9 @@ test("Slice 3: Make 1 Page toggle knob uses valid Tailwind v3 translate-x-[18px]
     })
   );
 
-  for (const html of [drawerHtml, wsHtml]) {
-    assert.doesNotMatch(html, /translate-x-4\.5/);
-    assert.match(html, /translate-x-\[18px\]/);
-  }
+  assert.doesNotMatch(drawerHtml, /Make 1 Page/i);
+  assert.doesNotMatch(wsHtml, /translate-x-4\.5/);
+  assert.match(wsHtml, /translate-x-\[18px\]/);
 
   // Verify handleSendTweak in TailoringSessionDrawer includes onePageTarget in its useCallback deps
   const drawerSource = fs.readFileSync(

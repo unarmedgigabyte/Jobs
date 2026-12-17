@@ -245,10 +245,12 @@ test("Slice 1: Web AI prompt strictly bounds top-K verified Career Memories (3 Q
   assert.equal(builtQuick.totalVerifiedMemories, 9);
   assert.equal(builtQuick.excludedDraftCount, 1);
 
-  // Active Resume grounded
-  assert.ok(builtQuick.prompt.includes("Sofía Hernández"));
+  // Active Resume grounded (without personal contact PII)
+  assert.equal(builtQuick.prompt.includes("Sofía Hernández"), false);
+  assert.equal(builtQuick.prompt.includes("sofia@flowfru.mx"), false);
   assert.ok(builtQuick.prompt.includes("Konfío"));
   assert.ok(builtQuick.prompt.includes("CDMX Transit Analytics"));
+  assert.ok(builtQuick.prompt.includes("ITAM"));
 
   // Full Job Posting description included verbatim
   assert.ok(builtQuick.prompt.includes("Senior Analytics Engineer"));
@@ -715,7 +717,7 @@ test("Slice 5: React SSR renders two-button entrypoints (Use Web AI Prompt ($0) 
     hasUserEdits: false,
   };
 
-  // 1. TailoringSessionDrawer surfaces both primary choices side by side
+  // 1. TailoringSessionDrawer surfaces streamlined Prompt Your AI (no $0) & Connect API Key side by side
   const drawerHtml = renderToStaticMarkup(
     React.createElement(TailoringSessionDrawer, {
       isOpen: true,
@@ -727,12 +729,17 @@ test("Slice 5: React SSR renders two-button entrypoints (Use Web AI Prompt ($0) 
     })
   );
   assert.ok(
-    drawerHtml.includes("Use Web AI Prompt ($0)"),
-    "TailoringSessionDrawer must render Use Web AI Prompt ($0)"
+    drawerHtml.includes("Prompt Your AI"),
+    "TailoringSessionDrawer must render Prompt Your AI"
+  );
+  assert.equal(
+    drawerHtml.includes("$0"),
+    false,
+    "TailoringSessionDrawer must omit $0 pricing badges"
   );
   assert.ok(
     drawerHtml.includes("Connect API Key"),
-    "TailoringSessionDrawer must render Connect API Key alongside Use Web AI Prompt ($0)"
+    "TailoringSessionDrawer must render Connect API Key alongside Prompt Your AI"
   );
 
   // 1b. TailoringSessionWorkspace also surfaces both primary choices side by side

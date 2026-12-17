@@ -33,40 +33,40 @@ test("Slice 5: manifest.json is valid MV3 with minimal permissions, scoped origi
   assert.equal(manifest.background?.service_worker, "background.js");
   assert.equal(manifest.background?.type, "module");
   assert.equal(manifest.action?.default_popup, undefined);
-  assert.equal(manifest.side_panel?.default_path, "popup.html");
+  assert.equal(manifest.side_panel, undefined);
 
-  // Minimal permissions only (including sidePanel for persistent Chrome/Edge Side Panel)
+  // Minimal permissions only (ADR-0009 right-docked drawer + active-tab detection via "tabs")
   assert.deepEqual(
     [...(manifest.permissions ?? [])].sort(),
-    ["activeTab", "scripting", "sidePanel", "storage"]
+    ["activeTab", "scripting", "storage", "tabs"]
   );
 
-  // Host permissions scoped strictly to FlowFRU origins (never <all_urls> or job boards)
+  // Host permissions scoped strictly to FlowFRU origins + Web AI hosts (never <all_urls> or job boards)
   const hostPerms: string[] = manifest.host_permissions ?? [];
-  assert.ok(hostPerms.length >= 2, "Expected scoped FlowFRU host_permissions");
+  assert.ok(hostPerms.length >= 8, "Expected scoped FlowFRU + Web AI host_permissions");
   for (const perm of hostPerms) {
     assert.ok(!perm.includes("<all_urls>"), `Forbidden broad host permission: ${perm}`);
     assert.ok(!perm.includes("*://*/*"), `Forbidden wildcard host permission: ${perm}`);
     assert.ok(!/linkedin|indeed|glassdoor|occ|computrabajo/i.test(perm));
   }
 
-  // Content scripts strictly limited to FlowFRU /profile and /settings connect bridge
+  // Content scripts strictly limited to FlowFRU origins across all routes (never <all_urls> or job boards)
   const contentScripts: Array<{ matches: string[]; js: string[] }> =
     manifest.content_scripts ?? [];
   const allMatches = contentScripts.flatMap((cs) => cs.matches);
   assert.ok(
-    allMatches.some((m) => m.includes("/profile")),
-    "Content script matches must include /profile"
+    allMatches.includes("https://flowfru.com/*"),
+    "Content script matches must include all-route https://flowfru.com/*"
   );
   assert.ok(
-    allMatches.some((m) => m.includes("/settings")),
-    "Content script matches must include /settings"
+    allMatches.includes("https://*.vercel.app/*"),
+    "Content script matches must include all-route https://*.vercel.app/*"
   );
   for (const cs of contentScripts) {
     for (const match of cs.matches) {
       assert.ok(
-        match.includes("/profile") || match.includes("/settings"),
-        `Content script match must stay scoped to /profile or /settings, found: ${match}`
+        /localhost|127\.0\.0\.1|flowfru\.com|vercel\.app/i.test(match),
+        `Content script match must stay scoped to FlowFRU origins, found: ${match}`
       );
       assert.ok(!match.includes("<all_urls>"));
     }
@@ -97,15 +97,16 @@ test("Slice 5: manifest.json is valid MV3 with minimal permissions, scoped origi
 
   // All referenced entry files exist
   assert.ok(existsSync(path.join(EXTENSION_DIR, "background.js")));
+  assert.ok(existsSync(path.join(EXTENSION_DIR, "drawer-host.js")));
   assert.ok(existsSync(path.join(EXTENSION_DIR, "popup.html")));
   assert.ok(existsSync(path.join(EXTENSION_DIR, "popup.js")));
   assert.ok(existsSync(path.join(EXTENSION_DIR, "popup.css")));
   assert.ok(existsSync(path.join(EXTENSION_DIR, "README.md")));
 
-  // Background service worker configures persistent native Side Panel on action click
+  // Background service worker toggles right-docked drawer on action click with restricted-page fallback
   const bgSrc = readFileSync(path.join(EXTENSION_DIR, "background.js"), "utf8");
-  assert.ok(bgSrc.includes("sidePanel"));
-  assert.ok(bgSrc.includes("openPanelOnActionClick: true"));
+  assert.ok(bgSrc.includes("toggleDrawerForTab"));
+  assert.ok(bgSrc.includes("syncActionPopupForTab"));
 });
 
 test("Slice 5: popup UI honors first-open consent (EEO OFF by default), Job Clipper preview, Open & Tailor handoff, and strict web-only tailoring boundary", () => {

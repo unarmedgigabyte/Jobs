@@ -103,7 +103,7 @@ A 0–100 rating computed dynamically for a specific pair of **Active Resume** a
 _Avoid_: Compatibility, fit rating, static job score
 
 **Tailoring Session**:
-An interactive slide-over workflow where a candidate chooses a base **Resume Profile**, inspects **Match Score** and writing/keyword diagnostics for a **Job Posting**, selects target sections and missing skills via a **Keyword Checklist**, runs the **Tailoring Harness** with iterative tweak chat or an optional **Career Interview**, views before-and-after improvements, and optionally saves the result as their **Active Resume**.
+An interactive slide-over workflow where a candidate chooses a base **Resume Profile**, inspects **Match Score** and writing/keyword diagnostics for a **Job Posting**, selects missing skills via a **Keyword Checklist**, runs either an in-app **Tailoring Harness** rewrite or a grounded Web AI prompt workflow (with optional **Career Interview** deepening), and confirms saving the tailored result as their **Active Resume**.
 _Avoid_: Tailoring call, CV optimization, prompt run
 
 **Tailoring Harness**:
@@ -125,7 +125,7 @@ _Avoid_: Export file, print view, resume snapshot
 ### Browser Extension & Autofill
 
 **Browser Extension**:
-The Chrome and Firefox browser companion that captures live **Job Postings** into FlowFRU, performs **Application Autofill** on employer **ATS** forms using **Candidate Profile** and **Screening Defaults**, and supports explicit user-triggered capture of **Career Memory** cards and tailored resume outputs from Web AI chat tabs without modifying **Resume Profiles**.
+The Chrome and Firefox browser companion that captures live **Job Postings** into FlowFRU, performs **Application Autofill** on employer **ATS** forms using **Candidate Profile** and **Screening Defaults**, launches and pastes **Tailoring Session** prompts into Web AI chat tabs, and uploads finished tailored resume outputs and **Career Memory** cards as pending results without modifying **Resume Profiles** directly.
 _Avoid_: Chrome plugin, scraper extension, helper addon
 
 **Application Autofill**:

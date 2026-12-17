@@ -45,7 +45,7 @@ export class ResumeProfileApiError extends Error {
   }
 }
 
-function notifyResumeProfilesChanged(payload: ResumeProfilesPayload): void {
+export function notifyResumeProfilesChanged(payload: ResumeProfilesPayload): void {
   if (typeof window === "undefined") return;
   window.dispatchEvent(
     new CustomEvent<ResumeProfilesPayload>(RESUME_PROFILES_CHANGED_EVENT, {

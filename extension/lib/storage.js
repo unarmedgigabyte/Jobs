@@ -13,11 +13,15 @@
  *   NEVER written to chrome.storage.local or chrome.storage.session.
  */
 
-export const DEFAULT_APP_BASE_URL = "http://localhost:3000";
+export const DEFAULT_APP_BASE_URL = "https://flowfru.com";
 export const CONSENT_VERSION = 1;
 export const PROFILE_CACHE_TTL_MS = 15 * 60 * 1000;
+export const WEB_AI_SESSION_TTL_MS = 2 * 60 * 60 * 1000;
+export const WEB_AI_PENDING_PASTE_TTL_MS = 2 * 60 * 1000;
 export const SESSION_PROFILE_CACHE_KEY = "candidateProfileCache";
 export const SESSION_PENDING_HANDOFF_KEY = "pendingConnectHandoff";
+export const SESSION_WEB_AI_SESSIONS_KEY = "webAiLaunchSessions";
+export const SESSION_WEB_AI_PENDING_PASTE_KEY = "webAiPendingPastes";
 
 export const ALLOWED_LOCAL_KEYS = new Set([
   "appBaseUrl",
@@ -223,8 +227,12 @@ export async function getConnectionConfig(chromeApi) {
     "hasVerifiedCareerMemory",
   ]);
 
+  const hasStoredAppBaseUrl =
+    typeof stored.appBaseUrl === "string" && stored.appBaseUrl.trim().length > 0;
+
   return {
     appBaseUrl: normalizeAppBaseUrl(stored.appBaseUrl),
+    hasStoredAppBaseUrl,
     extensionToken:
       typeof stored.extensionToken === "string" ? stored.extensionToken.trim() : "",
     tokenPrefix:
@@ -386,6 +394,233 @@ export async function clearPendingConnectHandoffSession(chromeApi) {
   const api = getChromeApi(chromeApi);
   if (!api.storage.session) return;
   await api.storage.session.remove(SESSION_PENDING_HANDOFF_KEY);
+}
+
+function sanitizeWebAiSessionRecord(tabId, session, nowMs) {
+  const rawJob =
+    session?.job && typeof session.job === "object" && !Array.isArray(session.job)
+      ? session.job
+      : null;
+  const sanitizedJob = rawJob
+    ? {
+        ...(typeof rawJob.id === "string" && rawJob.id.trim()
+          ? { id: rawJob.id.trim().slice(0, 200) }
+          : {}),
+        ...(typeof rawJob.title === "string" && rawJob.title.trim()
+          ? { title: rawJob.title.trim().slice(0, 200) }
+          : {}),
+        ...(typeof rawJob.company === "string" && rawJob.company.trim()
+          ? { company: rawJob.company.trim().slice(0, 150) }
+          : {}),
+      }
+    : null;
+
+  const sanitizedSelectedKeywords = [];
+  if (Array.isArray(session?.selectedKeywords)) {
+    const seen = new Set();
+    for (const raw of session.selectedKeywords) {
+      if (typeof raw !== "string") continue;
+      const trimmed = raw.trim().slice(0, 80);
+      if (!trimmed) continue;
+      const key = trimmed.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      sanitizedSelectedKeywords.push(trimmed);
+      if (sanitizedSelectedKeywords.length >= 60) break;
+    }
+  }
+
+  return {
+    tabId: typeof tabId === "number" ? tabId : null,
+    provider:
+      typeof session?.provider === "string"
+        ? session.provider.trim().toLowerCase()
+        : null,
+    depth:
+      session?.depth === "quick" || session?.depth === "deep"
+        ? session.depth
+        : null,
+    baseProfileId:
+      typeof session?.baseProfileId === "string" && session.baseProfileId.trim()
+        ? session.baseProfileId.trim().slice(0, 128)
+        : null,
+    selectedKeywords: sanitizedSelectedKeywords,
+    job:
+      sanitizedJob && Object.keys(sanitizedJob).length > 0 ? sanitizedJob : null,
+    appBaseUrl: session?.appBaseUrl
+      ? normalizeAppBaseUrl(session.appBaseUrl)
+      : null,
+    launchedAt: nowMs,
+    expiresAt: nowMs + WEB_AI_SESSION_TTL_MS,
+  };
+}
+
+export async function saveWebAiTabSession(
+  chromeApi,
+  tabId,
+  session,
+  now = () => new Date()
+) {
+  const api = getChromeApi(chromeApi);
+  if (!api.storage.session) return null;
+  assertNoForbiddenKeys(
+    session,
+    FORBIDDEN_EEO_AND_SECRET_KEYS,
+    "chrome.storage.session"
+  );
+  await ensureTrustedSessionAccessLevel(api);
+
+  const nowMs = now().getTime();
+  const stored = await api.storage.session.get([SESSION_WEB_AI_SESSIONS_KEY]);
+  const existing = stored?.[SESSION_WEB_AI_SESSIONS_KEY] || {};
+  const byTab =
+    existing.byTab && typeof existing.byTab === "object" ? { ...existing.byTab } : {};
+  const latestByProvider =
+    existing.latestByProvider && typeof existing.latestByProvider === "object"
+      ? { ...existing.latestByProvider }
+      : {};
+
+  // Prune expired entries
+  for (const [key, item] of Object.entries(byTab)) {
+    if (!item || typeof item.expiresAt !== "number" || nowMs >= item.expiresAt) {
+      delete byTab[key];
+    }
+  }
+  for (const [key, item] of Object.entries(latestByProvider)) {
+    if (!item || typeof item.expiresAt !== "number" || nowMs >= item.expiresAt) {
+      delete latestByProvider[key];
+    }
+  }
+
+  const record = sanitizeWebAiSessionRecord(tabId, session, nowMs);
+  if (typeof tabId === "number") {
+    byTab[String(tabId)] = record;
+  }
+  if (record.provider) {
+    latestByProvider[record.provider] = record;
+  }
+
+  await api.storage.session.set({
+    [SESSION_WEB_AI_SESSIONS_KEY]: { byTab, latestByProvider },
+  });
+  return record;
+}
+
+export async function getWebAiTabSession(
+  chromeApi,
+  { tabId = null, provider = null } = {},
+  now = () => new Date()
+) {
+  const api = getChromeApi(chromeApi);
+  if (!api.storage.session) return null;
+  await ensureTrustedSessionAccessLevel(api);
+
+  const nowMs = now().getTime();
+  const stored = await api.storage.session.get([SESSION_WEB_AI_SESSIONS_KEY]);
+  const existing = stored?.[SESSION_WEB_AI_SESSIONS_KEY];
+  if (!existing || typeof existing !== "object") return null;
+
+  const isFresh = (item) =>
+    Boolean(item) &&
+    typeof item === "object" &&
+    typeof item.expiresAt === "number" &&
+    nowMs < item.expiresAt;
+
+  if (typeof tabId === "number" && existing.byTab) {
+    const exact = existing.byTab[String(tabId)];
+    if (isFresh(exact)) return exact;
+  }
+
+  const normalizedProvider =
+    typeof provider === "string" ? provider.trim().toLowerCase() : "";
+  if (normalizedProvider && existing.latestByProvider) {
+    const byProv = existing.latestByProvider[normalizedProvider];
+    if (isFresh(byProv)) return byProv;
+  }
+
+  return null;
+}
+
+export async function savePendingWebAiPaste(
+  chromeApi,
+  tabId,
+  pendingPaste,
+  now = () => new Date()
+) {
+  const api = getChromeApi(chromeApi);
+  if (!api.storage.session || typeof tabId !== "number") return null;
+  assertNoForbiddenKeys(
+    pendingPaste,
+    FORBIDDEN_EEO_AND_SECRET_KEYS,
+    "chrome.storage.session"
+  );
+  await ensureTrustedSessionAccessLevel(api);
+
+  const nowMs = now().getTime();
+  const stored = await api.storage.session.get([SESSION_WEB_AI_PENDING_PASTE_KEY]);
+  const map =
+    stored?.[SESSION_WEB_AI_PENDING_PASTE_KEY] &&
+    typeof stored[SESSION_WEB_AI_PENDING_PASTE_KEY] === "object"
+      ? { ...stored[SESSION_WEB_AI_PENDING_PASTE_KEY] }
+      : {};
+
+  for (const [key, item] of Object.entries(map)) {
+    if (!item || typeof item.expiresAt !== "number" || nowMs >= item.expiresAt) {
+      delete map[key];
+    }
+  }
+
+  const entry = {
+    tabId,
+    provider:
+      typeof pendingPaste?.provider === "string"
+        ? pendingPaste.provider.trim().toLowerCase()
+        : null,
+    prompt: typeof pendingPaste?.prompt === "string" ? pendingPaste.prompt : "",
+    createdAt: nowMs,
+    expiresAt: nowMs + WEB_AI_PENDING_PASTE_TTL_MS,
+  };
+  map[String(tabId)] = entry;
+
+  await api.storage.session.set({ [SESSION_WEB_AI_PENDING_PASTE_KEY]: map });
+  return entry;
+}
+
+export async function getPendingWebAiPaste(
+  chromeApi,
+  tabId,
+  now = () => new Date()
+) {
+  const api = getChromeApi(chromeApi);
+  if (!api.storage.session || typeof tabId !== "number") return null;
+  await ensureTrustedSessionAccessLevel(api);
+
+  const nowMs = now().getTime();
+  const stored = await api.storage.session.get([SESSION_WEB_AI_PENDING_PASTE_KEY]);
+  const map = stored?.[SESSION_WEB_AI_PENDING_PASTE_KEY];
+  if (!map || typeof map !== "object") return null;
+
+  const entry = map[String(tabId)];
+  if (!entry || typeof entry !== "object") return null;
+  if (typeof entry.expiresAt !== "number" || nowMs >= entry.expiresAt) {
+    await clearPendingWebAiPaste(api, tabId);
+    return null;
+  }
+  return entry;
+}
+
+export async function clearPendingWebAiPaste(chromeApi, tabId) {
+  const api = getChromeApi(chromeApi);
+  if (!api.storage.session || typeof tabId !== "number") return;
+  await ensureTrustedSessionAccessLevel(api);
+
+  const stored = await api.storage.session.get([SESSION_WEB_AI_PENDING_PASTE_KEY]);
+  const map = stored?.[SESSION_WEB_AI_PENDING_PASTE_KEY];
+  if (!map || typeof map !== "object" || !(String(tabId) in map)) return;
+
+  const next = { ...map };
+  delete next[String(tabId)];
+  await api.storage.session.set({ [SESSION_WEB_AI_PENDING_PASTE_KEY]: next });
 }
 
 export async function disconnectAndWipe(chromeApi) {

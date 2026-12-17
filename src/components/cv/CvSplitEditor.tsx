@@ -1,17 +1,13 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import type { CloudResumeProfile, CvDiffEntry, StructuredResumeContent } from "@/lib/types";
-import type { PdfPageSize } from "@/lib/pdf/style-profile";
 import {
   projectLanguagesForResume,
   resolveStructuredResumeContent,
   type LanguageProficiencyEntry,
 } from "@/lib/structured-resume";
-import {
-  syncPaperToStructured,
-  syncStructuredToPaper,
-} from "@/lib/cv-workspace";
+import { syncStructuredToPaper } from "@/lib/cv-workspace";
 import { buildResumePdfDownloadUrl } from "@/lib/resume-profiles-client";
 import { StructuredResumeForm } from "./StructuredResumeForm";
 import { PaperResumeCanvas } from "./PaperResumeCanvas";
@@ -57,10 +53,6 @@ export function CvSplitEditor({
   onOpenTailor,
   tailorLabel,
 }: CvSplitEditorProps) {
-  const defaultPageSize: PdfPageSize =
-    profile.styleProfile?.pageSize === "a4" ? "a4" : "letter";
-  const [pageSize, setPageSize] = useState<PdfPageSize>(defaultPageSize);
-
   const structuredContent = useMemo(
     () =>
       resolveStructuredResumeContent({
@@ -87,14 +79,6 @@ export function CvSplitEditor({
     });
   };
 
-  const handlePaperChange = (nextMarkdown: string) => {
-    const nextStructured = syncPaperToStructured(nextMarkdown, structuredContent);
-    onDocumentChange({
-      structuredContent: nextStructured,
-      content: nextMarkdown,
-    });
-  };
-
   const handleDownloadPdfFromBar = (options: {
     templateFormat: "name-company-role" | "name-role" | "name-resume" | "custom";
     candidateName: string;
@@ -106,7 +90,6 @@ export function CvSplitEditor({
       candidateName: options.candidateName,
       jobTitle: profile.targetRole,
       fileName: options.fileName,
-      ...(pageSize !== defaultPageSize ? { pageSize } : {}),
     });
     const link = document.createElement("a");
     link.href = url;
@@ -114,46 +97,6 @@ export function CvSplitEditor({
     document.body.appendChild(link);
     link.click();
     link.remove();
-  };
-
-  const handleDownloadDocxFromBar = (options: {
-    templateFormat: "name-company-role" | "name-role" | "name-resume" | "custom";
-    candidateName: string;
-    fileName: string;
-    resolvedFileName: string;
-  }) => {
-    const url = buildResumePdfDownloadUrl(profile.id, {
-      templateFormat: options.templateFormat,
-      candidateName: options.candidateName,
-      jobTitle: profile.targetRole,
-      fileName: options.fileName,
-      format: "docx",
-      ...(pageSize !== defaultPageSize ? { pageSize } : {}),
-    });
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = options.resolvedFileName.replace(/\.pdf$/i, ".docx");
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-  };
-
-  const handlePreviewHtmlCloneFromBar = (options: {
-    templateFormat: "name-company-role" | "name-role" | "name-resume" | "custom";
-    candidateName: string;
-    fileName: string;
-    resolvedFileName: string;
-  }) => {
-    const url = buildResumePdfDownloadUrl(profile.id, {
-      templateFormat: options.templateFormat,
-      candidateName: options.candidateName,
-      jobTitle: profile.targetRole,
-      fileName: options.fileName,
-      format: "html",
-      editable: true,
-      ...(pageSize !== defaultPageSize ? { pageSize } : {}),
-    });
-    window.open(url, "_blank", "noopener,noreferrer");
   };
 
   const formattedUpdatedAt = new Date(profile.updatedAt).toLocaleDateString("en-US", {
@@ -238,15 +181,18 @@ export function CvSplitEditor({
         </div>
       </div>
 
-      {/* Split-Screen Editor & Live Paper Preview */}
-      <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(0,0.88fr)_minmax(0,1.12fr)]">
+      {/* Split-Screen Editor (~40% Left Form / ~60% Right US Letter WYSIWYG Preview) */}
+      <div
+        data-testid="cv-split-grid"
+        className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]"
+      >
         {/* Left Pane: Structured Section Cards */}
-        <div className="no-print space-y-4">
+        <div className="no-print min-w-0 space-y-4">
           <div className="rounded-2xl border border-line bg-white p-5 shadow-sm">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="text-sm font-semibold text-ink">Resume Details</h2>
               <span className="text-[11px] font-medium text-slate">
-                Live synced with paper preview
+                Live synced with US Letter preview
               </span>
             </div>
             <div className="grid gap-3 sm:grid-cols-2">
@@ -287,74 +233,28 @@ export function CvSplitEditor({
           />
         </div>
 
-        {/* Right Pane: Viewport-Bounded Sticky Container with Independent Vertical Scroller */}
-        <div className="flex flex-col gap-3 xl:sticky xl:top-6 xl:max-h-[calc(100vh-3rem)]">
-          <div
-            data-testid="cv-details-header"
-            className="no-print shrink-0 space-y-2.5 rounded-2xl border border-line bg-white p-4 shadow-sm"
-          >
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div className="min-w-0">
-                <h2 className="truncate text-base font-semibold text-ink">{profile.name}</h2>
-                <p className="text-xs text-slate">
-                  Click any line on the page below to edit directly, or edit structured sections on the left.
-                </p>
-              </div>
-              <div
-                role="radiogroup"
-                aria-label="Paper size"
-                className="inline-flex shrink-0 items-center rounded-lg border border-line bg-surface-raised/60 p-0.5 text-[11px]"
-              >
-                {(
-                  [
-                    { value: "letter", label: "Letter (8.5×11)" },
-                    { value: "a4", label: "A4" },
-                  ] as const
-                ).map((option) => {
-                  const selected = pageSize === option.value;
-                  return (
-                    <button
-                      key={option.value}
-                      type="button"
-                      role="radio"
-                      aria-checked={selected}
-                      onClick={() => setPageSize(option.value)}
-                      className={`rounded-md px-2 py-1 font-semibold transition-colors ${
-                        selected
-                          ? "bg-white text-sky-deep shadow-2xs"
-                          : "text-slate hover:text-ink"
-                      }`}
-                    >
-                      {option.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
+        {/* Right Pane: Thin 2-Line Export Card + Wide US Letter WYSIWYG Preview */}
+        <div className="flex min-w-0 flex-col gap-3 lg:sticky lg:top-6 lg:max-h-[calc(100vh-3rem)]">
+          <div data-testid="cv-details-header" className="no-print shrink-0">
             <PdfExportBar
               profile={{ ...profile, structuredContent }}
               jobTitle={profile.targetRole}
-              pageSize={pageSize}
               candidateLanguages={candidateLanguages}
               onDownloadPdf={handleDownloadPdfFromBar}
-              onDownloadDocx={handleDownloadDocxFromBar}
-              onPreviewHtmlClone={handlePreviewHtmlCloneFromBar}
               compact
             />
           </div>
 
           <div
             data-testid="cv-preview-scroll-container"
-            className="print-only-container min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-2xl border border-line bg-surface-raised/60 p-4 sm:p-6"
+            className="print-only-container min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain rounded-2xl border border-line bg-surface-raised/60 p-3 sm:p-4"
           >
             <PaperResumeCanvas
               content={profile.content}
+              structuredContent={structuredContent}
               diffEntries={diffEntries}
               projectedLanguages={projectedLanguages}
-              pageSize={pageSize}
               styleProfile={profile.styleProfile}
-              onChange={handlePaperChange}
             />
           </div>
         </div>

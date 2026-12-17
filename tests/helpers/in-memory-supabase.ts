@@ -87,6 +87,7 @@ const CANONICAL_TABLES = new Set<string>([
   "career_interview_sessions",
   "extension_tokens",
   "user_job_states",
+  "pending_tailored_cvs",
 ]);
 
 const USER_OWNED_TABLES = new Set<CanonicalTableName>([
@@ -99,6 +100,7 @@ const USER_OWNED_TABLES = new Set<CanonicalTableName>([
   "career_interview_sessions",
   "extension_tokens",
   "user_job_states",
+  "pending_tailored_cvs",
 ]);
 
 const ISO2_RE = /^[A-Z]{2}$/;
@@ -346,6 +348,26 @@ function applyRowDefaults(table: CanonicalTableName, input: AnyRow): AnyRow {
         created_at: base.created_at ?? now,
         updated_at: base.updated_at ?? now,
       };
+    case "pending_tailored_cvs":
+      return {
+        id: base.id ?? randomUUID(),
+        user_id: base.user_id,
+        base_resume_profile_id: base.base_resume_profile_id ?? null,
+        source_provider: base.source_provider ?? null,
+        job_posting_id: base.job_posting_id ?? null,
+        job_title: base.job_title ?? null,
+        job_company: base.job_company ?? null,
+        suggested_name: base.suggested_name,
+        target_role: base.target_role ?? "",
+        tailored_resume_json: base.tailored_resume_json,
+        tailored_markdown: base.tailored_markdown,
+        new_career_memories_json: base.new_career_memories_json ?? [],
+        assistant_reply: base.assistant_reply ?? null,
+        resume_changes_json: base.resume_changes_json ?? [],
+        warnings_json: base.warnings_json ?? [],
+        created_at: base.created_at ?? now,
+        updated_at: base.updated_at ?? now,
+      };
   }
 }
 
@@ -468,6 +490,48 @@ function validateCheckConstraints(
       );
     }
   }
+  if (table === "pending_tailored_cvs") {
+    if (
+      row.source_provider !== null &&
+      row.source_provider !== undefined &&
+      row.source_provider !== "gemini" &&
+      row.source_provider !== "chatgpt" &&
+      row.source_provider !== "claude"
+    ) {
+      return makeError(
+        "23514",
+        'new row for relation "pending_tailored_cvs" violates check constraint "pending_tailored_cvs_source_provider_check"'
+      );
+    }
+    if (
+      row.tailored_resume_json === null ||
+      typeof row.tailored_resume_json !== "object" ||
+      Array.isArray(row.tailored_resume_json)
+    ) {
+      return makeError(
+        "23514",
+        'new row for relation "pending_tailored_cvs" violates check constraint "pending_tailored_cvs_resume_object_check"'
+      );
+    }
+    if (!Array.isArray(row.new_career_memories_json)) {
+      return makeError(
+        "23514",
+        'new row for relation "pending_tailored_cvs" violates check constraint "pending_tailored_cvs_memories_array_check"'
+      );
+    }
+    if (!Array.isArray(row.resume_changes_json)) {
+      return makeError(
+        "23514",
+        'new row for relation "pending_tailored_cvs" violates check constraint "pending_tailored_cvs_changes_array_check"'
+      );
+    }
+    if (!Array.isArray(row.warnings_json)) {
+      return makeError(
+        "23514",
+        'new row for relation "pending_tailored_cvs" violates check constraint "pending_tailored_cvs_warnings_array_check"'
+      );
+    }
+  }
   return null;
 }
 
@@ -490,6 +554,8 @@ function getUniqueKeys(table: CanonicalTableName): string[] {
     case "company_watchlist":
       return ["id"];
     case "user_job_states":
+      return ["id"];
+    case "pending_tailored_cvs":
       return ["id"];
   }
 }
@@ -910,7 +976,8 @@ export class InMemoryQueryBuilder<
       table === "career_memories" ||
       table === "career_interview_sessions" ||
       table === "extension_tokens" ||
-      table === "user_job_states"
+      table === "user_job_states" ||
+      table === "pending_tailored_cvs"
     ) {
       const uid = row.user_id;
       const userExists =
@@ -941,6 +1008,28 @@ export class InMemoryQueryBuilder<
         return makeError(
           "23503",
           'insert or update on table "career_interview_sessions" violates foreign key constraint "career_interview_sessions_job_posting_id_fkey"'
+        );
+      }
+    }
+    if (table === "pending_tailored_cvs" && row.base_resume_profile_id != null) {
+      const rid = row.base_resume_profile_id;
+      const resumeExists =
+        typeof rid === "string" && this.store.tables.resume_profiles.some((r) => r.id === rid);
+      if (!resumeExists) {
+        return makeError(
+          "23503",
+          'insert or update on table "pending_tailored_cvs" violates foreign key constraint "pending_tailored_cvs_base_resume_profile_id_fkey"'
+        );
+      }
+    }
+    if (table === "pending_tailored_cvs" && row.job_posting_id != null) {
+      const jid = row.job_posting_id;
+      const jobExists =
+        typeof jid === "string" && this.store.tables.job_postings.some((j) => j.id === jid);
+      if (!jobExists) {
+        return makeError(
+          "23503",
+          'insert or update on table "pending_tailored_cvs" violates foreign key constraint "pending_tailored_cvs_job_posting_id_fkey"'
         );
       }
     }
@@ -1308,6 +1397,11 @@ export class InMemoryQueryBuilder<
             profile.synced_resume_id = null;
           }
         }
+        for (const pending of this.store.tables.pending_tailored_cvs) {
+          if (pending.base_resume_profile_id === deletedResumeId) {
+            pending.base_resume_profile_id = null;
+          }
+        }
       }
 
       if (table === "job_postings" && typeof existing.id === "string") {
@@ -1318,6 +1412,11 @@ export class InMemoryQueryBuilder<
         for (const session of this.store.tables.career_interview_sessions) {
           if (session.job_posting_id === deletedJobId) {
             session.job_posting_id = null;
+          }
+        }
+        for (const pending of this.store.tables.pending_tailored_cvs) {
+          if (pending.job_posting_id === deletedJobId) {
+            pending.job_posting_id = null;
           }
         }
       }
@@ -1333,6 +1432,9 @@ export class InMemoryQueryBuilder<
           this.store.tables.career_interview_sessions.filter((r) => r.user_id !== uid);
         this.store.tables.extension_tokens = this.store.tables.extension_tokens.filter((r) => r.user_id !== uid);
         this.store.tables.user_job_states = this.store.tables.user_job_states.filter((r) => r.user_id !== uid);
+        this.store.tables.pending_tailored_cvs = this.store.tables.pending_tailored_cvs.filter(
+          (r) => r.user_id !== uid
+        );
         for (const job of this.store.tables.job_postings) {
           if (job.submitted_by_user_id === uid) {
             job.submitted_by_user_id = null;
@@ -1471,6 +1573,7 @@ export class InMemorySupabaseStore {
     career_interview_sessions: [],
     extension_tokens: [],
     user_job_states: [],
+    pending_tailored_cvs: [],
   };
 
   createClient(options?: {

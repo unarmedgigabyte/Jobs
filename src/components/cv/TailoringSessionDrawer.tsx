@@ -41,9 +41,9 @@ import {
 } from "@/lib/structured-resume";
 import {
   buildCvPdfExport,
-  syncPaperToStructured,
   syncStructuredToPaper,
 } from "@/lib/cv-workspace";
+import type { PdfStyleProfile } from "@/lib/pdf/style-profile";
 import {
   MAX_RESUME_PROFILES,
   ResumeProfileApiError,
@@ -59,7 +59,6 @@ import {
   TAILORING_PROGRESS_STAGES,
   TWEAK_PROGRESS_STAGES,
   commitUseTailoredCv,
-  formatLlmConnectionBadge,
   getProgressStageMessage,
   planUseTailoredCv,
   runTailoringHarnessClient,
@@ -67,11 +66,20 @@ import {
   type TailoringChatMessage,
   type TailoringProgressStage,
 } from "@/lib/llm/tailoring-drawer-session";
+import {
+  buildWebAiSingleChatPrompt,
+  canLaunchPromptYourAi,
+  parseAndValidateWebAiImport,
+  readSavedWebAiProvider,
+  saveWebAiProvider,
+  WEB_AI_PROVIDER_LINKS,
+  WebAiImportValidationError,
+  type WebAiProviderId,
+} from "@/lib/web-ai-prompt";
+import { launchWebAiPrompt } from "@/lib/extension-connect-handoff";
 import { MatchScoreDial } from "@/components/jobs/MatchScoreDial";
 import { LLMSettingsModal } from "@/components/llm/LLMSettingsModal";
-import { WebAiPromptModal, type WebAiTailoredResumeImportResult } from "@/components/ai/WebAiPromptModal";
 import { CareerInterviewModal } from "@/components/memory/CareerInterviewModal";
-import { GuidedQuestionCardsModal } from "@/components/memory/GuidedQuestionCardsModal";
 import { detectUnquantifiedBullets } from "@/lib/career-interview-types";
 import { PaperResumeCanvas } from "./PaperResumeCanvas";
 import { StructuredResumeForm } from "./StructuredResumeForm";
@@ -133,48 +141,6 @@ function useStagedProgress(
 
   return getProgressStageMessage(stages, stepIndex);
 }
-
-/**
- * Isolated memoized input for Stage 1 Optional Focus Note so keystrokes never
- * re-render the Keyword Checklist, section toggles, or MatchScoreDial.
- */
-const FocusNoteInput = memo(function FocusNoteInput({
-  resetKey,
-  onValueChange,
-}: {
-  resetKey: string;
-  onValueChange: (val: string) => void;
-}) {
-  const [value, setValue] = useState("");
-
-  useEffect(() => {
-    setValue("");
-    onValueChange("");
-  }, [resetKey, onValueChange]);
-
-  return (
-    <section className="rounded-2xl border border-line bg-white p-5 shadow-xs">
-      <label
-        htmlFor="tailoring-drawer-focus"
-        className="block text-xs font-bold uppercase tracking-wider text-ink"
-      >
-        Optional Focus Note
-      </label>
-      <input
-        id="tailoring-drawer-focus"
-        type="text"
-        value={value}
-        onChange={(e) => {
-          const next = e.target.value;
-          setValue(next);
-          onValueChange(next);
-        }}
-        placeholder="e.g. Highlight Mexico fintech SQL pipelines and executive dashboards"
-        className="mt-2 w-full rounded-xl border border-line bg-surface-raised/40 px-3.5 py-2.5 text-xs text-ink placeholder:text-slate/70 focus:border-sky-deep focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-soft"
-      />
-    </section>
-  );
-});
 
 /**
  * Isolated memoized input for Stage 2 editable CV Name so keystrokes never
@@ -320,17 +286,17 @@ const DocumentEditorPane = memo(function DocumentEditorPane({
   editorView,
   tailoredMarkdown,
   tailoredStructured,
+  styleProfile,
   candidateLanguages,
   projectedLanguages,
-  onPaperEdit,
   onStructuredEdit,
 }: {
   editorView: "paper" | "structured";
   tailoredMarkdown: string;
   tailoredStructured: StructuredResumeContent | null;
+  styleProfile?: Partial<PdfStyleProfile> | null;
   candidateLanguages?: readonly LanguageProficiencyEntry[];
   projectedLanguages?: readonly ResumeLanguageEntry[];
-  onPaperEdit: (nextMarkdown: string) => void;
   onStructuredEdit: (nextStructured: StructuredResumeContent) => void;
 }) {
   return (
@@ -338,13 +304,14 @@ const DocumentEditorPane = memo(function DocumentEditorPane({
       {editorView === "paper" ? (
         <div className="space-y-3">
           <p className="text-center text-xs text-slate">
-            Click any heading, line, or bullet directly on the page to edit — your Match Score
-            updates live.
+            Read-only US Letter preview — switch to Structured Form to edit sections and update
+            your Match Score live.
           </p>
           <PaperResumeCanvas
             content={tailoredMarkdown}
+            structuredContent={tailoredStructured}
             projectedLanguages={projectedLanguages}
-            onChange={onPaperEdit}
+            styleProfile={styleProfile}
           />
         </div>
       ) : (
@@ -378,21 +345,26 @@ export function TailoringSessionDrawer({
   onCareerMemoriesUpdated,
 }: TailoringSessionDrawerProps) {
   const {
-    status: byokStatus,
     isConfigured: isByokConfigured,
     isLoaded: isByokLoaded,
   } = useByokStatus({ enabled: isOpen });
 
-  const llmBadge = useMemo(
-    () => formatLlmConnectionBadge(byokStatus),
-    [byokStatus]
-  );
-
   const [stage, setStage] = useState<"configure" | "generated">("configure");
-  const [tailoringDepth, setTailoringDepth] = useState<TailoringDepth>("quick");
-  const [onePageTarget, setOnePageTarget] = useState(true);
+  const [tailoringDepth, setTailoringDepth] = useState<TailoringDepth | null>(null);
+  const onePageTarget = true;
   const [selectedBaseProfileId, setSelectedBaseProfileId] = useState<string>("");
   const [selectedKeywords, setSelectedKeywords] = useState<string[]>([]);
+  const [noneOfTheseApply, setNoneOfTheseApply] = useState(false);
+  const [webAiProvider, setWebAiProvider] = useState<WebAiProviderId>(() =>
+    readSavedWebAiProvider()
+  );
+  const [isLaunchingPrompt, setIsLaunchingPrompt] = useState(false);
+  const [promptCopiedNotice, setPromptCopiedNotice] = useState<string | null>(null);
+  const [showInlinePasteBox, setShowInlinePasteBox] = useState(false);
+  const [inlinePasteRaw, setInlinePasteRaw] = useState("");
+  const [inlinePasteError, setInlinePasteError] = useState<string | null>(null);
+  const [isImportingPaste, setIsImportingPaste] = useState(false);
+  const [inlinePasteNeedsSlotPicker, setInlinePasteNeedsSlotPicker] = useState(false);
   const [selectedSections, setSelectedSections] = useState<TailorableSectionKey[]>([
     ...TAILORABLE_SECTIONS,
   ]);
@@ -410,7 +382,6 @@ export function TailoringSessionDrawer({
   >(null);
 
   // Ref-isolated text inputs (zero parent re-renders while typing)
-  const focusNotesRef = useRef("");
   const cvTitleRef = useRef("");
   const [initialCvTitle, setInitialCvTitle] = useState("");
   const [sessionResetKey, setSessionResetKey] = useState("init");
@@ -438,8 +409,6 @@ export function TailoringSessionDrawer({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [showByokCtaInError, setShowByokCtaInError] = useState(false);
   const [isByokModalOpen, setIsByokModalOpen] = useState(false);
-  const [isWebAiModalOpen, setIsWebAiModalOpen] = useState(false);
-  const [isGuidedCardsOpen, setIsGuidedCardsOpen] = useState(false);
   const [isCareerInterviewOpen, setIsCareerInterviewOpen] = useState(false);
   const [liveCareerMemories, setLiveCareerMemories] =
     useState<CareerMemoryRecord[]>(careerMemories);
@@ -471,10 +440,6 @@ export function TailoringSessionDrawer({
     TAILORING_PROGRESS_STAGES
   );
   const tweakingStageLabel = useStagedProgress(isTweaking, TWEAK_PROGRESS_STAGES);
-
-  const handleFocusNoteChange = useCallback((val: string) => {
-    focusNotesRef.current = val;
-  }, []);
 
   const handleCvTitleChange = useCallback((val: string) => {
     cvTitleRef.current = val;
@@ -538,15 +503,19 @@ export function TailoringSessionDrawer({
       clearTimeout(scoreDebounceRef.current);
       scoreDebounceRef.current = null;
     }
-    focusNotesRef.current = "";
     cvTitleRef.current = "";
     setInitialCvTitle("");
     setSessionResetKey(`${job.id}_${Date.now()}`);
     setStage("configure");
-    setTailoringDepth("quick");
-    setOnePageTarget(true);
+    setTailoringDepth(null);
     setSelectedBaseProfileId(defaultProfileId);
     setSelectedKeywords([]);
+    setNoneOfTheseApply(false);
+    setPromptCopiedNotice(null);
+    setShowInlinePasteBox(false);
+    setInlinePasteRaw("");
+    setInlinePasteError(null);
+    setInlinePasteNeedsSlotPicker(false);
     setSelectedSections([...TAILORABLE_SECTIONS]);
     setTailoredStructured(null);
     setTailoredMarkdown("");
@@ -572,6 +541,7 @@ export function TailoringSessionDrawer({
   const handleBaseProfileChange = (nextId: string) => {
     setSelectedBaseProfileId(nextId);
     setSelectedKeywords([]);
+    setNoneOfTheseApply(false);
     setErrorMessage(null);
   };
 
@@ -592,9 +562,7 @@ export function TailoringSessionDrawer({
       if (
         e.key === "Escape" &&
         !isByokModalOpen &&
-        !isCareerInterviewOpen &&
-        !isWebAiModalOpen &&
-        !isGuidedCardsOpen
+        !isCareerInterviewOpen
       ) {
         onClose();
       }
@@ -605,8 +573,6 @@ export function TailoringSessionDrawer({
     isOpen,
     isByokModalOpen,
     isCareerInterviewOpen,
-    isWebAiModalOpen,
-    isGuidedCardsOpen,
     onClose,
   ]);
 
@@ -715,6 +681,7 @@ export function TailoringSessionDrawer({
   }, [afterSnapshot, beforeMissingFixed]);
 
   const toggleKeyword = (keyword: string) => {
+    setNoneOfTheseApply(false);
     setSelectedKeywords((prev) =>
       prev.includes(keyword)
         ? prev.filter((k) => k !== keyword)
@@ -767,65 +734,262 @@ export function TailoringSessionDrawer({
     }
   };
 
-  const handleWebAiTailoredResumeImported = useCallback(
-    (imported: WebAiTailoredResumeImportResult) => {
-      if (!job || !baseProfile || !beforeDiagnostics) return;
+  const missingKeywordsCount = beforeSnapshot?.checklist.missingKeywords.length ?? 0;
 
-      if (imported.profiles && imported.profiles.length > 0) {
+  const isPromptYourAiReady = canLaunchPromptYourAi({
+    depth: tailoringDepth,
+    missingKeywordsCount,
+    selectedKeywordsCount: selectedKeywords.length,
+    noneOfTheseApply,
+  });
+
+  const handleWebAiProviderChange = (nextProvider: WebAiProviderId) => {
+    setWebAiProvider(nextProvider);
+    saveWebAiProvider(undefined, nextProvider);
+  };
+
+  const handlePromptYourAi = async () => {
+    if (
+      !job ||
+      !baseProfile ||
+      !baseStructured ||
+      !beforeSnapshot ||
+      !tailoringDepth ||
+      !isPromptYourAiReady ||
+      isLaunchingPrompt
+    ) {
+      return;
+    }
+
+    setIsLaunchingPrompt(true);
+    setErrorMessage(null);
+    setInlinePasteError(null);
+
+    try {
+      const built = buildWebAiSingleChatPrompt({
+        mode: "tailor",
+        depth: tailoringDepth,
+        activeResume: {
+          name: baseProfile.name,
+          targetRole: baseProfile.targetRole,
+          content: baseMarkdown,
+          structuredContent: baseStructured,
+          parsedSkills: baseProfile.parsedSkills,
+        },
+        job,
+        selectedKeywords,
+        presentKeywords: beforeSnapshot.checklist.presentKeywords,
+        missingKeywords: beforeSnapshot.checklist.missingKeywords,
+        selectedSections: [...TAILORABLE_SECTIONS],
+        careerMemories: liveCareerMemories,
+        onePageTarget: true,
+      });
+
+      const launchResult = await launchWebAiPrompt({
+        targetWindow: window,
+        providerId: webAiProvider,
+        prompt: built.prompt,
+        depth: tailoringDepth,
+        baseProfileId: baseProfile.id,
+        selectedKeywords,
+        job: {
+          id: job.id,
+          title: job.title,
+          company: job.company,
+        },
+      });
+
+      setPromptCopiedNotice("Prompt copied to clipboard");
+      if (launchResult.showInlinePasteFallback) {
+        setShowInlinePasteBox(true);
+      }
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : "Could not launch Web AI prompt."
+      );
+    } finally {
+      setIsLaunchingPrompt(false);
+    }
+  };
+
+  const handleInlinePasteImport = async (explicitOverrideProfileId?: string) => {
+    if (!job || !baseProfile || !baseStructured || !beforeDiagnostics) return;
+
+    setInlinePasteError(null);
+    setErrorMessage(null);
+
+    let validated;
+    try {
+      validated = parseAndValidateWebAiImport(inlinePasteRaw, {
+        baseStructured,
+        selectedSections: [...TAILORABLE_SECTIONS],
+        selectedKeywords,
+        job,
+        verifiedMemories: liveCareerMemories,
+        onePageTarget: true,
+      });
+    } catch (err) {
+      setInlinePasteError(
+        err instanceof WebAiImportValidationError || err instanceof Error
+          ? err.message
+          : "Could not validate the pasted Web AI JSON."
+      );
+      return;
+    }
+
+    const plan = planUseTailoredCv({ profiles, baseProfile, job });
+    const hasResume = Boolean(validated.tailoredResume);
+
+    if (hasResume && plan.needsOverridePicker && !explicitOverrideProfileId) {
+      setOverrideTargetId(plan.defaultOverrideProfileId ?? baseProfile.id);
+      setInlinePasteNeedsSlotPicker(true);
+      return;
+    }
+
+    setIsImportingPaste(true);
+    try {
+      const applyResume = hasResume
+        ? explicitOverrideProfileId
+          ? {
+              mode: "override" as const,
+              profileId: explicitOverrideProfileId,
+              name: plan.defaultCvTitle,
+              targetRole: job.title || baseProfile.targetRole || "",
+              setActive: true,
+              syncToProfile: true,
+            }
+          : {
+              mode: "create" as const,
+              name: plan.defaultCvTitle,
+              targetRole: job.title || baseProfile.targetRole || "",
+              setActive: true,
+              syncToProfile: true,
+            }
+        : { mode: "none" as const };
+
+      const res = await fetch("/api/web-ai/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          rawOutput: inlinePasteRaw,
+          baseProfileId: baseProfile.id,
+          baseStructured,
+          selectedSections: [...TAILORABLE_SECTIONS],
+          selectedKeywords,
+          job,
+          onePageTarget: true,
+          saveMemories: true,
+          memoryStatus: "verified",
+          applyResume,
+        }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 409 && data.code === "RESUME_PROFILE_LIMIT_REACHED") {
+        const refreshed = await fetchResumeProfiles().catch(() => null);
+        if (refreshed) {
+          onProfilesUpdated?.(refreshed);
+        }
+        setOverrideTargetId(baseProfile.id);
+        setInlinePasteNeedsSlotPicker(true);
+        setInlinePasteError(
+          `All ${MAX_RESUME_PROFILES}/${MAX_RESUME_PROFILES} Resume Profile slots are full. Choose a slot to replace below.`
+        );
+        return;
+      }
+
+      if (!res.ok) {
+        throw new Error(
+          typeof data.error === "string"
+            ? data.error
+            : "Failed to save Web AI output."
+        );
+      }
+
+      const savedMemories = (data.savedMemories ?? []) as CareerMemoryRecord[];
+      if (savedMemories.length > 0) {
+        handleInterviewMemoriesChanged(savedMemories);
+      }
+
+      const savedProfile = (data.savedProfile ?? null) as CloudResumeProfile | null;
+      const updatedProfiles = data.profiles as CloudResumeProfile[] | undefined;
+      const activeProfileId = data.activeProfileId as string | null | undefined;
+
+      if (updatedProfiles && updatedProfiles.length > 0) {
         onProfilesUpdated?.({
-          profiles: imported.profiles,
-          activeProfileId: imported.activeProfileId ?? null,
+          profiles: updatedProfiles,
+          activeProfileId: activeProfileId ?? null,
           maxProfiles: MAX_RESUME_PROFILES,
         });
       }
 
-      const plan = planUseTailoredCv({ profiles, baseProfile, job });
-      setBeforeScoreFixed(beforeDiagnostics.matchScore);
-      setBeforeKeywordCoverageFixed(beforeDiagnostics.keywordCoveragePct);
-      setBeforeWritingScoreFixed(beforeDiagnostics.writingReport.score);
-      setBeforeMissingFixed(beforeDiagnostics.checklist.missingKeywords);
-      setHarnessUsage(null);
-      setVerificationWarnings([]);
-      setLockedFieldWarnings([]);
-      cvTitleRef.current = plan.defaultCvTitle;
-      setInitialCvTitle(plan.defaultCvTitle);
-      setOverrideTargetId(plan.defaultOverrideProfileId ?? baseProfile.id);
-      setTailoredStructured(imported.structuredContent);
-      setTailoredMarkdown(
-        imported.markdown || syncStructuredToPaper(imported.structuredContent)
-      );
-      flushImmediateScoreUpdate(
-        imported.structuredContent,
-        imported.markdown || syncStructuredToPaper(imported.structuredContent)
-      );
-      setEditorView("paper");
-      setChatMessages([
-        {
-          id: makeMessageId("assistant"),
-          role: "assistant",
-          content:
-            imported.assistantReply ||
-            "Imported your Web AI tailored Resume Profile. Review the live Match Score, edit directly on the Paper Preview, download your ATS Vector PDF, or save it as your Active Resume.",
-          createdAt: new Date().toISOString(),
-        },
-      ]);
-      if (imported.savedProfile) {
-        setApplySuccessMessage(
-          `Saved "${imported.savedProfile.name}" as your Active Resume.`
+      const importedStructured =
+        (data.tailoredResume as StructuredResumeContent | null) ??
+        validated.tailoredResume;
+      const importedMarkdown =
+        (typeof data.tailoredMarkdown === "string" && data.tailoredMarkdown) ||
+        validated.tailoredMarkdown ||
+        (importedStructured ? syncStructuredToPaper(importedStructured) : "");
+
+      setInlinePasteRaw("");
+      setInlinePasteNeedsSlotPicker(false);
+      setShowInlinePasteBox(false);
+
+      if (importedStructured) {
+        setBeforeScoreFixed(beforeDiagnostics.matchScore);
+        setBeforeKeywordCoverageFixed(beforeDiagnostics.keywordCoveragePct);
+        setBeforeWritingScoreFixed(beforeDiagnostics.writingReport.score);
+        setBeforeMissingFixed(beforeDiagnostics.checklist.missingKeywords);
+        setHarnessUsage(null);
+        setVerificationWarnings([]);
+        setLockedFieldWarnings(
+          Array.isArray(data.lockedFieldViolations)
+            ? (data.lockedFieldViolations as string[])
+            : validated.lockedFieldViolations
+        );
+        cvTitleRef.current = savedProfile?.name || plan.defaultCvTitle;
+        setInitialCvTitle(savedProfile?.name || plan.defaultCvTitle);
+        setOverrideTargetId(plan.defaultOverrideProfileId ?? baseProfile.id);
+        setTailoredStructured(importedStructured);
+        setTailoredMarkdown(importedMarkdown);
+        flushImmediateScoreUpdate(importedStructured, importedMarkdown);
+        setEditorView("paper");
+        setChatMessages([
+          {
+            id: makeMessageId("assistant"),
+            role: "assistant",
+            content:
+              (typeof data.assistantReply === "string" && data.assistantReply) ||
+              validated.assistantReply ||
+              "Saved your tailored Resume Profile with locked contact details and read-only qualifications re-attached.",
+            createdAt: new Date().toISOString(),
+          },
+        ]);
+        if (savedProfile) {
+          setApplySuccessMessage(
+            `Saved "${savedProfile.name}" as your Active Resume and synced career fields to your Candidate Profile.`
+          );
+        }
+        setStage("generated");
+      } else if (savedMemories.length > 0) {
+        setPromptCopiedNotice(
+          `Saved ${savedMemories.length} verified Career ${
+            savedMemories.length === 1 ? "Memory card" : "Memory cards"
+          }.`
         );
       }
-      setIsWebAiModalOpen(false);
-      setStage("generated");
-    },
-    [
-      job,
-      baseProfile,
-      beforeDiagnostics,
-      profiles,
-      flushImmediateScoreUpdate,
-      onProfilesUpdated,
-    ]
-  );
+    } catch (err) {
+      setInlinePasteError(
+        err instanceof Error
+          ? err.message
+          : "Could not import and save Web AI JSON."
+      );
+    } finally {
+      setIsImportingPaste(false);
+    }
+  };
 
   const handleGenerateResume = async () => {
     if (!job || !baseProfile || !baseStructured || !beforeSnapshot) return;
@@ -839,12 +1003,6 @@ export function TailoringSessionDrawer({
       return;
     }
 
-    if (selectedSections.length === 0) {
-      setErrorMessage("Select at least one section to tailor before generating.");
-      setShowByokCtaInError(false);
-      return;
-    }
-
     setIsGenerating(true);
     setErrorMessage(null);
     setShowByokCtaInError(false);
@@ -853,13 +1011,12 @@ export function TailoringSessionDrawer({
 
     try {
       const result = await runTailoringHarnessClient({
-        mode: tailoringDepth,
+        mode: tailoringDepth ?? "quick",
         baseProfile,
         baseStructured,
         job,
         selectedKeywords,
-        selectedSections,
-        additionalNotes: focusNotesRef.current.trim() || undefined,
+        selectedSections: [...TAILORABLE_SECTIONS],
         scoringOptions,
         onePageTarget,
       });
@@ -1007,20 +1164,7 @@ export function TailoringSessionDrawer({
     ]
   );
 
-  // Live bidirectional manual edits with debounced Match Score evaluation
-  const handlePaperEdit = useCallback(
-    (nextMarkdown: string) => {
-      setTailoredMarkdown(nextMarkdown);
-      setTailoredStructured((prev) => {
-        const nextStructured = syncPaperToStructured(nextMarkdown, prev ?? undefined);
-        scheduleDebouncedScoreUpdate(nextStructured, nextMarkdown);
-        return nextStructured;
-      });
-      setApplySuccessMessage(null);
-    },
-    [scheduleDebouncedScoreUpdate]
-  );
-
+  // Live structured form manual edits with debounced Match Score evaluation
   const handleStructuredEdit = useCallback(
     (nextStructured: StructuredResumeContent) => {
       const nextMarkdown = syncStructuredToPaper(nextStructured);
@@ -1209,32 +1353,6 @@ export function TailoringSessionDrawer({
                   >
                     <span>Deepen with Career Interview</span>
                   </button>
-
-                  <button
-                    type="button"
-                    onClick={openLlmModal}
-                    className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors ${
-                      llmBadge.isConnected
-                        ? "border-emerald-200 bg-emerald-50/80 text-emerald-800 hover:bg-emerald-100/80"
-                        : "border-sky-deep/30 bg-sky-soft/60 text-sky-deep hover:bg-sky-soft"
-                    }`}
-                  >
-                    <span
-                      className={`h-1.5 w-1.5 rounded-full ${
-                        llmBadge.isConnected ? "bg-emerald-500" : "bg-sky-deep"
-                      }`}
-                    />
-                    <span>{llmBadge.label}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={onClose}
-                    aria-label="Close Tailoring Session drawer"
-                    className="flex h-8 w-8 items-center justify-center rounded-full border border-line bg-white text-slate transition-colors hover:border-ink/25 hover:bg-surface-raised hover:text-ink"
-                  >
-                    ✕
-                  </button>
                 </div>
               </header>
 
@@ -1396,92 +1514,6 @@ export function TailoringSessionDrawer({
                         )}
                     </section>
 
-                    {/* Tailoring Depth Selector: Quick Rewrite (maxTurns=1) vs Deep Tailor (maxTurns<=4) */}
-                    <section className="space-y-2.5 rounded-2xl border border-line bg-white p-5 shadow-xs">
-                      <div className="flex items-center justify-between gap-2">
-                        <h3 className="text-xs font-bold uppercase tracking-wider text-ink">
-                          Tailoring Harness Depth
-                        </h3>
-                        <span className="text-[11px] text-slate">
-                          Locked fields &amp; fact gate always on
-                        </span>
-                      </div>
-                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                        <button
-                          type="button"
-                          onClick={() => setTailoringDepth("quick")}
-                          className={`rounded-xl border p-3.5 text-left transition-all ${
-                            tailoringDepth === "quick"
-                              ? "border-sky-deep bg-sky-soft/40 ring-1 ring-sky-deep/20"
-                              : "border-line bg-surface-raised/35 hover:border-ink/20"
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-bold text-ink">
-                              Quick Rewrite
-                            </span>
-                            <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-sky-deep">
-                              1 turn · Fast
-                            </span>
-                          </div>
-                          <p className="mt-1 text-[11px] leading-snug text-slate">
-                            Single grounded pass using Active Resume, top verified Career Memory,
-                            and ticked keywords.
-                          </p>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => setTailoringDepth("deep")}
-                          className={`rounded-xl border p-3.5 text-left transition-all ${
-                            tailoringDepth === "deep"
-                              ? "border-sky-deep bg-sky-soft/40 ring-1 ring-sky-deep/20"
-                              : "border-line bg-surface-raised/35 hover:border-ink/20"
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-bold text-ink">
-                              Deep Tailor
-                            </span>
-                            <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
-                              Up to 4 turns · Self-repair
-                            </span>
-                          </div>
-                          <p className="mt-1 text-[11px] leading-snug text-slate">
-                            Gap plan + XYZ/CAR bullet restructuring citing verified Career Memory +
-                            max 1 automatic critic self-repair turn.
-                          </p>
-                        </button>
-                      </div>
-
-                      <div className="flex items-center justify-between gap-3 rounded-xl border border-line/80 bg-surface-raised/35 px-3.5 py-2.5">
-                        <div>
-                          <span className="text-xs font-semibold text-ink">
-                            Make 1 Page
-                          </span>
-                          <p className="text-[11px] text-slate">
-                            Keep tailored bullets concise and fit the exported PDF onto a single page.
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={onePageTarget}
-                          aria-label="Make 1 Page"
-                          onClick={() => setOnePageTarget((prev) => !prev)}
-                          className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
-                            onePageTarget ? "bg-sky-deep" : "bg-slate/30"
-                          }`}
-                        >
-                          <span
-                            className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
-                              onePageTarget ? "translate-x-[18px]" : "translate-x-1"
-                            }`}
-                          />
-                        </button>
-                      </div>
-                    </section>
-
                     {/* Missing Keyword Checklist (Truthful Opt-In) */}
                     <section className="space-y-4 rounded-2xl border border-line bg-white p-5 shadow-xs">
                       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -1555,14 +1587,15 @@ export function TailoringSessionDrawer({
                             {beforeSnapshot.checklist.missingKeywords.length > 0 && (
                               <button
                                 type="button"
-                                onClick={() =>
+                                onClick={() => {
+                                  setNoneOfTheseApply(false);
                                   setSelectedKeywords((prev) =>
                                     toggleAllMissingKeywords(
                                       beforeSnapshot.checklist.missingKeywords,
                                       prev
                                     )
-                                  )
-                                }
+                                  );
+                                }}
                                 className="text-[11px] font-semibold text-sky-deep hover:underline"
                               >
                                 {areAllMissingKeywordsSelected(
@@ -1577,6 +1610,7 @@ export function TailoringSessionDrawer({
                               <button
                                 type="button"
                                 onClick={() => {
+                                  setNoneOfTheseApply(false);
                                   const memoryBacked =
                                     beforeSnapshot.checklist.missingKeywords.filter((kw) =>
                                       careerMemoryCoveredSet.has(kw.toLowerCase())
@@ -1593,43 +1627,60 @@ export function TailoringSessionDrawer({
                           </div>
                         </div>
                         {beforeSnapshot.checklist.missingKeywords.length > 0 ? (
-                          <div className="mt-2 flex flex-wrap gap-2">
-                            {beforeSnapshot.checklist.missingKeywords.map((kw) => {
-                              const checked = selectedKeywords.includes(kw);
-                              const inCareerMemory = careerMemoryCoveredSet.has(
-                                kw.toLowerCase()
-                              );
-                              return (
-                                <label
-                                  key={kw}
-                                  title={
-                                    inCareerMemory
-                                      ? "Suggested from your verified Career Memory"
-                                      : undefined
+                          <div className="mt-2 space-y-2.5">
+                            <div className="flex flex-wrap gap-2">
+                              {beforeSnapshot.checklist.missingKeywords.map((kw) => {
+                                const checked = selectedKeywords.includes(kw);
+                                const inCareerMemory = careerMemoryCoveredSet.has(
+                                  kw.toLowerCase()
+                                );
+                                return (
+                                  <label
+                                    key={kw}
+                                    title={
+                                      inCareerMemory
+                                        ? "Suggested from your verified Career Memory"
+                                        : undefined
+                                    }
+                                    className={`inline-flex cursor-pointer select-none items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-all ${
+                                      checked
+                                        ? "border-sky-deep bg-sky-soft text-sky-deep shadow-2xs"
+                                        : inCareerMemory
+                                          ? "border-sky-deep/40 bg-sky-soft/45 text-sky-deep hover:border-sky-deep hover:bg-sky-soft/70"
+                                          : "border-amber-200 bg-amber-50/40 text-ink hover:border-sky-deep/45 hover:bg-white"
+                                    }`}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={() => toggleKeyword(kw)}
+                                      className="h-3.5 w-3.5 rounded border-line accent-sky-deep"
+                                    />
+                                    <span>{kw}</span>
+                                    {inCareerMemory && (
+                                      <span className="rounded-full bg-white/90 px-1.5 py-0.2 text-[10px] font-semibold text-sky-deep">
+                                        Memory
+                                      </span>
+                                    )}
+                                  </label>
+                                );
+                              })}
+                            </div>
+                            <label className="inline-flex cursor-pointer select-none items-center gap-2 text-xs font-medium text-slate hover:text-ink">
+                              <input
+                                type="checkbox"
+                                checked={noneOfTheseApply}
+                                onChange={(e) => {
+                                  const next = e.target.checked;
+                                  setNoneOfTheseApply(next);
+                                  if (next) {
+                                    setSelectedKeywords([]);
                                   }
-                                  className={`inline-flex cursor-pointer select-none items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-all ${
-                                    checked
-                                      ? "border-sky-deep bg-sky-soft text-sky-deep shadow-2xs"
-                                      : inCareerMemory
-                                        ? "border-sky-deep/40 bg-sky-soft/45 text-sky-deep hover:border-sky-deep hover:bg-sky-soft/70"
-                                        : "border-amber-200 bg-amber-50/40 text-ink hover:border-sky-deep/45 hover:bg-white"
-                                  }`}
-                                >
-                                  <input
-                                    type="checkbox"
-                                    checked={checked}
-                                    onChange={() => toggleKeyword(kw)}
-                                    className="h-3.5 w-3.5 rounded border-line accent-sky-deep"
-                                  />
-                                  <span>{kw}</span>
-                                  {inCareerMemory && (
-                                    <span className="rounded-full bg-white/90 px-1.5 py-0.2 text-[10px] font-semibold text-sky-deep">
-                                      Memory
-                                    </span>
-                                  )}
-                                </label>
-                              );
-                            })}
+                                }}
+                                className="h-3.5 w-3.5 rounded border-line accent-sky-deep"
+                              />
+                              <span>None of these apply</span>
+                            </label>
                           </div>
                         ) : (
                           <p className="mt-1.5 text-xs text-emerald-700">
@@ -1640,142 +1691,274 @@ export function TailoringSessionDrawer({
                       </div>
                     </section>
 
-                    {/* Section Rewrite Checkboxes */}
-                    <section className="space-y-3 rounded-2xl border border-line bg-white p-5 shadow-xs">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <h3 className="text-xs font-bold uppercase tracking-wider text-ink">
-                            Sections AI May Rewrite
-                          </h3>
-                          <p className="mt-0.5 text-xs text-slate">
-                            Unticked sections, Contact, and Education stay 100% verbatim.
-                          </p>
-                        </div>
-                        <span className="rounded-full bg-surface-raised px-2.5 py-0.5 text-[11px] font-semibold text-slate">
-                          {selectedSections.length} of {TAILORABLE_SECTIONS.length} selected
+                    {/* Tailoring Depth Selector: starts unselected (Quick Rewrite vs Deep Tailor) */}
+                    <section className="space-y-2.5 rounded-2xl border border-line bg-white p-5 shadow-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-ink">
+                          Tailoring Depth
+                        </h3>
+                        <span className="text-[11px] text-slate">
+                          Locked fields &amp; fact gate always on
                         </span>
                       </div>
-
                       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                        {TAILORABLE_SECTION_META.map((sec) => {
-                          const checked = selectedSections.includes(sec.key);
-                          return (
-                            <label
-                              key={sec.key}
-                              className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3.5 transition-all ${
-                                checked
-                                  ? "border-sky-deep/45 bg-sky-soft/35"
-                                  : "border-line bg-surface-raised/35 hover:border-ink/20"
-                              }`}
-                            >
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={() => toggleSection(sec.key)}
-                                className="mt-0.5 h-4 w-4 rounded border-line accent-sky-deep"
-                              />
-                              <div className="min-w-0">
-                                <span className="block text-xs font-semibold text-ink">
-                                  {sec.label}
-                                </span>
-                                <span className="mt-0.5 block text-[11px] leading-snug text-slate">
-                                  {sec.description}
-                                </span>
-                              </div>
-                            </label>
-                          );
-                        })}
+                        <button
+                          type="button"
+                          aria-pressed={tailoringDepth === "quick"}
+                          onClick={() => setTailoringDepth("quick")}
+                          className={`rounded-xl border p-3.5 text-left transition-all ${
+                            tailoringDepth === "quick"
+                              ? "border-sky-deep bg-sky-soft/40 ring-1 ring-sky-deep/20"
+                              : "border-line bg-surface-raised/35 hover:border-ink/20"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-ink">
+                              Quick Rewrite
+                            </span>
+                            <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-sky-deep">
+                              Single reply · Fast
+                            </span>
+                          </div>
+                          <p className="mt-1 text-[11px] leading-snug text-slate">
+                            Direct one-shot rewrite grounded in your Resume Profile, verified
+                            Career Memory, and ticked keywords.
+                          </p>
+                        </button>
+
+                        <button
+                          type="button"
+                          aria-pressed={tailoringDepth === "deep"}
+                          onClick={() => setTailoringDepth("deep")}
+                          className={`rounded-xl border p-3.5 text-left transition-all ${
+                            tailoringDepth === "deep"
+                              ? "border-sky-deep bg-sky-soft/40 ring-1 ring-sky-deep/20"
+                              : "border-line bg-surface-raised/35 hover:border-ink/20"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-ink">
+                              Deep Tailor
+                            </span>
+                            <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                              Recruiter grill
+                            </span>
+                          </div>
+                          <p className="mt-1 text-[11px] leading-snug text-slate">
+                            Interactive senior-recruiter interview probing weak bullets and
+                            gaps one question at a time before generating.
+                          </p>
+                        </button>
                       </div>
                     </section>
 
-                    {/* Isolated Optional Focus Note */}
-                    <FocusNoteInput
-                      resetKey={sessionResetKey}
-                      onValueChange={handleFocusNoteChange}
-                    />
-
-                    {/* Dual-Path Tailoring Choice: Use Web AI Prompt ($0) vs Connect API Key */}
+                    {/* Two-Button Tailoring Actions: Prompt Your AI + Provider Dropdown vs Connect API Key */}
                     <section
                       aria-label="Choose tailoring path"
-                      className="rounded-2xl border border-sky-deep/25 bg-white p-5 shadow-xs space-y-3"
+                      className="space-y-3 rounded-2xl border border-sky-deep/25 bg-white p-5 shadow-xs"
                     >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <h3 className="text-xs font-bold uppercase tracking-wider text-ink">
-                          Choose How to Tailor
-                        </h3>
-                        <span className="text-[11px] font-medium text-slate">
-                          $0 Web AI or in-app Tailoring Harness
-                        </span>
-                      </div>
-
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                        <div className="flex flex-col justify-between rounded-2xl border border-emerald-200 bg-emerald-50/45 p-4">
+                        <div className="flex flex-col justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/45 p-4">
                           <div>
-                            <span className="inline-block rounded-full bg-white px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-700 border border-emerald-200">
-                              Free · Zero API Key
-                            </span>
-                            <p className="mt-1.5 text-sm font-bold text-ink">
-                              Use Web AI Prompt ($0)
+                            <p className="text-sm font-bold text-ink">
+                              Prompt Your AI
                             </p>
                             <p className="mt-1 text-xs leading-relaxed text-slate">
-                              Generate a single-chat prompt with your Active Resume, full Job Posting, selected Keyword Checklist, and top-{tailoringDepth === "deep" ? 6 : 3} verified Career Memory cards for Gemini, ChatGPT, or Claude, then paste back JSON.
+                              Copy a clean, PII-free tailoring prompt and launch your chosen
+                              Web AI chat directly.
                             </p>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => setIsWebAiModalOpen(true)}
-                            className="mt-3 w-full rounded-full bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-emerald-700"
-                          >
-                            Use Web AI Prompt ($0)
-                          </button>
+
+                          <div className="space-y-2">
+                            <button
+                              type="button"
+                              disabled={!isPromptYourAiReady || isLaunchingPrompt}
+                              onClick={() => void handlePromptYourAi()}
+                              className="w-full rounded-full bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              {isLaunchingPrompt ? "Launching…" : "Prompt Your AI"}
+                            </button>
+
+                            <div>
+                              <label
+                                htmlFor="tailoring-web-ai-provider"
+                                className="sr-only"
+                              >
+                                Web AI Provider
+                              </label>
+                              <select
+                                id="tailoring-web-ai-provider"
+                                aria-label="Web AI Provider"
+                                value={webAiProvider}
+                                onChange={(e) =>
+                                  handleWebAiProviderChange(
+                                    e.target.value as WebAiProviderId
+                                  )
+                                }
+                                className="w-full rounded-xl border border-emerald-200 bg-white px-3 py-1.5 text-xs font-semibold text-ink focus:border-sky-deep focus:outline-none focus:ring-2 focus:ring-sky-soft"
+                              >
+                                {WEB_AI_PROVIDER_LINKS.map((provider) => (
+                                  <option key={provider.id} value={provider.id}>
+                                    {provider.name}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            {!isPromptYourAiReady && (
+                              <p className="text-[11px] leading-snug text-slate">
+                                Choose a tailoring depth and tick applicable keywords
+                                {missingKeywordsCount > 0
+                                  ? ' (or check "None of these apply")'
+                                  : ""}{" "}
+                                to enable.
+                              </p>
+                            )}
+                          </div>
                         </div>
 
-                        <div className="flex flex-col justify-between rounded-2xl border border-sky-deep/25 bg-sky-soft/35 p-4">
+                        <div className="flex flex-col justify-between gap-3 rounded-2xl border border-sky-deep/25 bg-sky-soft/35 p-4">
                           <div>
-                            <span className="inline-block rounded-full bg-white px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-sky-deep border border-sky-deep/20">
-                              {isByokConfigured ? "Connected · In-App Harness" : "Direct API Key"}
-                            </span>
-                            <p className="mt-1.5 text-sm font-bold text-ink">
+                            <p className="text-sm font-bold text-ink">
                               Connect API Key
                             </p>
                             <p className="mt-1 text-xs leading-relaxed text-slate">
                               {isByokConfigured
-                                ? "Your encrypted AI Connection is active for the in-app Tailoring Harness, critic self-repair, and AI Tweak Chat."
-                                : "Paste a Google Gemini, Anthropic, or OpenAI API key once to run the full in-app Tailoring Harness and AI Tweak Chat."}
+                                ? "Your encrypted AI Connection is active for the in-app Tailoring Harness and AI Tweak Chat."
+                                : "Paste a Google Gemini, Anthropic, or OpenAI API key to run the in-app Tailoring Harness."}
                             </p>
                           </div>
                           <button
                             type="button"
                             onClick={openLlmModal}
-                            className="mt-3 w-full rounded-full bg-sky-deep px-4 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-sky"
+                            className="w-full rounded-full bg-sky-deep px-4 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-sky"
                           >
-                            {isByokConfigured ? "Connect API Key · Manage" : "Connect API Key"}
+                            {isByokConfigured ? "Manage API Key" : "Connect API Key"}
                           </button>
                         </div>
                       </div>
-                    </section>
 
-                    {/* Inline Missing AI Connection CTA */}
-                    {isByokLoaded && !isByokConfigured && (
-                      <div className="flex flex-col gap-3 rounded-2xl border border-sky-deep/25 bg-sky-soft/35 p-4 sm:flex-row sm:items-center sm:justify-between">
-                        <div className="min-w-0">
-                          <p className="text-xs font-bold text-ink">
-                            Connect AI to start in-app AI tailoring
-                          </p>
-                          <p className="mt-0.5 text-xs text-slate">
-                            Paste a direct Google Gemini, Anthropic, or OpenAI API key once —
-                            auto-detected, verified live, and encrypted server-side.
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={openLlmModal}
-                          className="shrink-0 rounded-full bg-sky-deep px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-sky"
+                      {promptCopiedNotice && (
+                        <div
+                          role="status"
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-800"
                         >
-                          Connect AI
-                        </button>
-                      </div>
-                    )}
+                          <span>✓ {promptCopiedNotice}</span>
+                          {!showInlinePasteBox && (
+                            <button
+                              type="button"
+                              onClick={() => setShowInlinePasteBox(true)}
+                              className="text-[11px] font-semibold underline hover:text-emerald-950"
+                            >
+                              Paste JSON manually
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Direct Inline JSON Paste Fallback Box (shown when Browser Extension is absent) */}
+                      {showInlinePasteBox && (
+                        <div className="space-y-3 rounded-2xl border border-line bg-[#F8FBFE] p-4">
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div>
+                              <label
+                                htmlFor="tailoring-inline-paste-json"
+                                className="block text-xs font-bold uppercase tracking-wider text-ink"
+                              >
+                                Paste Web AI JSON Output
+                              </label>
+                              <p className="mt-0.5 text-[11px] text-slate">
+                                Paste the closing JSON block from your Web AI reply. Personal
+                                contact info, education, certifications, and languages are
+                                re-attached locally.
+                              </p>
+                            </div>
+                          </div>
+
+                          <textarea
+                            id="tailoring-inline-paste-json"
+                            rows={5}
+                            value={inlinePasteRaw}
+                            onChange={(e) => {
+                              setInlinePasteRaw(e.target.value);
+                              setInlinePasteError(null);
+                            }}
+                            placeholder='Paste ```json { "newCareerMemories": [...], "tailoredResume": {...} } ``` here…'
+                            className="w-full rounded-xl border border-line bg-white p-3 font-mono text-xs text-ink placeholder:text-slate/70 focus:border-sky-deep focus:outline-none focus:ring-2 focus:ring-sky-soft"
+                          />
+
+                          {inlinePasteNeedsSlotPicker && (
+                            <div className="space-y-2 rounded-xl border border-amber-300 bg-amber-50/80 p-3">
+                              <p className="text-xs font-bold text-amber-950">
+                                All {MAX_RESUME_PROFILES}/{MAX_RESUME_PROFILES} Resume Profile
+                                slots are full — choose a slot to replace:
+                              </p>
+                              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                                {profiles.map((slot) => (
+                                  <label
+                                    key={slot.id}
+                                    className="flex cursor-pointer items-center gap-2 rounded-lg border border-line bg-white px-2.5 py-2 text-xs"
+                                  >
+                                    <input
+                                      type="radio"
+                                      name="inline-paste-override-slot"
+                                      value={slot.id}
+                                      checked={overrideTargetId === slot.id}
+                                      onChange={() => setOverrideTargetId(slot.id)}
+                                      className="accent-sky-deep"
+                                    />
+                                    <span className="truncate font-semibold text-ink">
+                                      {slot.name}
+                                    </span>
+                                  </label>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {inlinePasteError && (
+                            <div
+                              role="alert"
+                              className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800"
+                            >
+                              {inlinePasteError}
+                            </div>
+                          )}
+
+                          <div className="flex flex-wrap items-center justify-end gap-2">
+                            {inlinePasteNeedsSlotPicker ? (
+                              <button
+                                type="button"
+                                disabled={
+                                  isImportingPaste ||
+                                  !inlinePasteRaw.trim() ||
+                                  !overrideTargetId
+                                }
+                                onClick={() =>
+                                  void handleInlinePasteImport(overrideTargetId)
+                                }
+                                className="rounded-full bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+                              >
+                                {isImportingPaste
+                                  ? "Saving…"
+                                  : "Replace Selected Slot & Save"}
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={isImportingPaste || !inlinePasteRaw.trim()}
+                                onClick={() => void handleInlinePasteImport()}
+                                className="rounded-full bg-sky-deep px-4 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-sky disabled:cursor-not-allowed disabled:opacity-50"
+                              >
+                                {isImportingPaste
+                                  ? "Importing & Saving…"
+                                  : "Save Tailored CV & Memories"}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </section>
 
                     {/* Staged Non-Streaming Progress Banner */}
                     {isGenerating && (
@@ -1801,65 +1984,52 @@ export function TailoringSessionDrawer({
                             onClick={openLlmModal}
                             className="shrink-0 font-semibold underline hover:text-rose-950"
                           >
-                            Connect AI
+                            Connect API Key
                           </button>
                         )}
                       </div>
                     )}
                   </div>
 
-                  {/* Sticky Stage 1 Footer */}
-                  <footer className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-line bg-white px-5 py-4 sm:px-6">
-                    <div className="text-xs text-slate">
-                      {isGenerating ? (
-                        <span className="font-medium text-sky-deep">
-                          {generatingStageLabel}
-                        </span>
-                      ) : selectedKeywords.length > 0 ? (
-                        <>
-                          Weaving{" "}
-                          <strong className="text-ink">
-                            {selectedKeywords.length} verified{" "}
-                            {selectedKeywords.length === 1 ? "keyword" : "keywords"}
-                          </strong>{" "}
-                          into{" "}
-                          <strong className="text-ink">
-                            {selectedSections.length}{" "}
-                            {selectedSections.length === 1 ? "section" : "sections"}
-                          </strong>
-                        </>
-                      ) : (
-                        <>
-                          Optimizing{" "}
-                          <strong className="text-ink">
-                            {selectedSections.length}{" "}
-                            {selectedSections.length === 1 ? "section" : "sections"}
-                          </strong>{" "}
-                          with existing skills only
-                        </>
-                      )}
-                    </div>
+                  {/* Sticky Stage 1 Footer — ONLY renders when an AI Connection API key is configured */}
+                  {isByokConfigured && (
+                    <footer className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-line bg-white px-5 py-4 sm:px-6">
+                      <div className="text-xs text-slate">
+                        {isGenerating ? (
+                          <span className="font-medium text-sky-deep">
+                            {generatingStageLabel}
+                          </span>
+                        ) : selectedKeywords.length > 0 ? (
+                          <>
+                            Weaving{" "}
+                            <strong className="text-ink">
+                              {selectedKeywords.length} verified{" "}
+                              {selectedKeywords.length === 1 ? "keyword" : "keywords"}
+                            </strong>{" "}
+                            into your tailored Resume Profile
+                          </>
+                        ) : (
+                          <>Optimizing your Resume Profile with existing skills only</>
+                        )}
+                      </div>
 
-                    <button
-                      type="button"
-                      disabled={
-                        isGenerating ||
-                        selectedSections.length === 0 ||
-                        !isByokConfigured
-                      }
-                      onClick={() => void handleGenerateResume()}
-                      className="inline-flex items-center justify-center gap-2 rounded-full bg-sky-deep px-6 py-2.5 text-sm font-semibold text-white shadow-sm shadow-sky-deep/20 transition-all hover:bg-sky disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      {isGenerating ? (
-                        <>
-                          <span className="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent" />
-                          <span>Generating…</span>
-                        </>
-                      ) : (
-                        <span>Generate Resume</span>
-                      )}
-                    </button>
-                  </footer>
+                      <button
+                        type="button"
+                        disabled={isGenerating}
+                        onClick={() => void handleGenerateResume()}
+                        className="inline-flex items-center justify-center gap-2 rounded-full bg-sky-deep px-6 py-2.5 text-sm font-semibold text-white shadow-sm shadow-sky-deep/20 transition-all hover:bg-sky disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {isGenerating ? (
+                          <>
+                            <span className="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent" />
+                            <span>Generating…</span>
+                          </>
+                        ) : (
+                          <span>Generate Resume</span>
+                        )}
+                      </button>
+                    </footer>
+                  )}
                 </div>
               ) : (
                 /* =========================================================
@@ -2203,26 +2373,6 @@ export function TailoringSessionDrawer({
                         <div className="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
-                            role="switch"
-                            aria-checked={onePageTarget}
-                            aria-label="Make 1 Page"
-                            onClick={() => setOnePageTarget((prev) => !prev)}
-                            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                              onePageTarget
-                                ? "border-sky-deep/40 bg-sky-soft/50 text-sky-deep"
-                                : "border-line bg-white text-slate hover:text-ink"
-                            }`}
-                          >
-                            <span
-                              className={`h-2 w-2 rounded-full ${
-                                onePageTarget ? "bg-sky-deep" : "bg-slate/40"
-                              }`}
-                            />
-                            Make 1 Page
-                          </button>
-
-                          <button
-                            type="button"
                             onClick={handleDownloadPdf}
                             className="inline-flex items-center gap-1.5 rounded-full border border-line bg-white px-4 py-2 text-xs font-semibold text-ink shadow-2xs transition-colors hover:border-sky-deep/40 hover:bg-sky-soft/35"
                           >
@@ -2371,9 +2521,9 @@ export function TailoringSessionDrawer({
                       editorView={editorView}
                       tailoredMarkdown={tailoredMarkdown}
                       tailoredStructured={tailoredStructured}
+                      styleProfile={baseProfile?.styleProfile ?? null}
                       candidateLanguages={candidateLanguages}
                       projectedLanguages={projectedLanguages}
-                      onPaperEdit={handlePaperEdit}
                       onStructuredEdit={handleStructuredEdit}
                     />
                   </section>
@@ -2389,53 +2539,6 @@ export function TailoringSessionDrawer({
         <LLMSettingsModal
           isOpen={true}
           onClose={() => setIsByokModalOpen(false)}
-        />
-      )}
-
-      {/* $0 Use Web AI Prompt & Paste-Back Importer modal */}
-      {isWebAiModalOpen && job && baseProfile && (
-        <WebAiPromptModal
-          isOpen={true}
-          mode="tailor"
-          initialDepth={tailoringDepth}
-          activeResume={{
-            id: baseProfile.id,
-            name: baseProfile.name,
-            targetRole: baseProfile.targetRole,
-            content: baseMarkdown,
-            structuredContent: baseStructured,
-            parsedSkills: baseProfile.parsedSkills,
-          }}
-          job={job}
-          selectedKeywords={selectedKeywords}
-          presentKeywords={beforeSnapshot?.checklist.presentKeywords ?? []}
-          missingKeywords={beforeSnapshot?.checklist.missingKeywords ?? []}
-          selectedSections={selectedSections}
-          careerMemories={liveCareerMemories}
-          additionalNotes={focusNotesRef.current}
-          onePageTarget={onePageTarget}
-          resumeApplyBehavior="editor"
-          onClose={() => setIsWebAiModalOpen(false)}
-          onOpenGuidedCards={() => {
-            setIsWebAiModalOpen(false);
-            setIsGuidedCardsOpen(true);
-          }}
-          onMemoriesImported={handleInterviewMemoriesChanged}
-          onTailoredResumeImported={handleWebAiTailoredResumeImported}
-        />
-      )}
-
-      {/* $0 Built-In Guided Question Cards modal */}
-      {isGuidedCardsOpen && (
-        <GuidedQuestionCardsModal
-          open={true}
-          onClose={() => setIsGuidedCardsOpen(false)}
-          roleOptions={extractRoleOptionsFromResume(
-            baseProfile
-              ? { content: baseMarkdown, structuredContent: baseStructured }
-              : null
-          )}
-          onMemoryCreated={(saved) => handleInterviewMemoriesChanged([saved])}
         />
       )}
 
