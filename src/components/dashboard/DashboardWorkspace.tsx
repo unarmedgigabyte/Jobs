@@ -2,7 +2,14 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import type { CareerMemoryRecord } from "@/lib/career-memory-types";
+import {
+  mergeCareerMemories,
+  type CareerMemoryRecord,
+} from "@/lib/career-memory-types";
+import {
+  PENDING_TAILORED_CV_ACCEPTED_EVENT,
+  type AcceptPendingTailoredCvResponse,
+} from "@/lib/pending-tailored-cv-client";
 import type { CloudResumeProfile, JobPosting } from "@/lib/types";
 import type { LanguageProficiencyEntry } from "@/lib/structured-resume";
 import {
@@ -106,11 +113,29 @@ export function DashboardWorkspace({
       setActiveProfileId(detail.activeProfileId);
     };
 
+    const handlePendingAccepted = (event: Event) => {
+      const detail = (event as CustomEvent<AcceptPendingTailoredCvResponse>).detail;
+      if (!detail || !Array.isArray(detail.savedMemories) || detail.savedMemories.length === 0) {
+        return;
+      }
+      setLiveCareerMemories((prev) =>
+        mergeCareerMemories(prev, detail.savedMemories)
+      );
+    };
+
     window.addEventListener(RESUME_PROFILES_CHANGED_EVENT, handleExternalChange);
+    window.addEventListener(
+      PENDING_TAILORED_CV_ACCEPTED_EVENT,
+      handlePendingAccepted
+    );
     return () => {
       window.removeEventListener(
         RESUME_PROFILES_CHANGED_EVENT,
         handleExternalChange
+      );
+      window.removeEventListener(
+        PENDING_TAILORED_CV_ACCEPTED_EVENT,
+        handlePendingAccepted
       );
     };
   }, [isGuest]);

@@ -32,6 +32,7 @@ const CANONICAL_TABLES = [
   "extension_tokens",
   "user_job_states",
   "company_watchlist",
+  "pending_tailored_cvs",
 ] as const;
 
 async function withRole<T>(
@@ -203,6 +204,8 @@ export async function verifyPostgresMigration(
       assert.equal(colSet.has("career_memories.verified_metrics"), true);
       assert.equal(colSet.has("career_interview_sessions.messages_json"), true);
       assert.equal(colSet.has("extension_tokens.token_hash"), true);
+      assert.equal(colSet.has("pending_tailored_cvs.tailored_resume_json"), true);
+      assert.equal(colSet.has("pending_tailored_cvs.new_career_memories_json"), true);
 
       // Seed auth.users test identities
       await setupClient.query(
@@ -250,6 +253,10 @@ export async function verifyPostgresMigration(
         `INSERT INTO extension_tokens (user_id, label, token_hash, token_prefix) VALUES ($1, 'Chrome', $2, 'ff_ext_test')`,
         [aliceId, `hash-${scratchSchema}-alice`]
       );
+      await client.query(
+        `INSERT INTO pending_tailored_cvs (user_id, source_provider, suggested_name, target_role, tailored_resume_json, tailored_markdown) VALUES ($1, 'gemini', 'Tailored CV', 'Data Engineer', '{}'::jsonb, '# Tailored')`,
+        [aliceId]
+      );
     });
 
     await withRole(pool, scratchSchema, "authenticated", bobId, async (client) => {
@@ -265,6 +272,7 @@ export async function verifyPostgresMigration(
         "career_memories",
         "career_interview_sessions",
         "extension_tokens",
+        "pending_tailored_cvs",
       ]) {
         const res = await client.query(`SELECT * FROM ${tbl}`);
         assert.equal(res.rowCount, 0, `Bob must not see Alice rows in ${tbl}`);

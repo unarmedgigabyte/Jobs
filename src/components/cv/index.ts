@@ -15,3 +15,7 @@ export {
   TailoringSessionDrawer,
   type TailoringSessionDrawerProps,
 } from "./TailoringSessionDrawer";
+export {
+  PendingTailoredCvPrompt,
+  type PendingTailoredCvPromptProps,
+} from "./PendingTailoredCvPrompt";
