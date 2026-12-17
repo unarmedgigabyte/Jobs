@@ -31,7 +31,6 @@ import {
 import {
   extractDocxStyleProfile,
   patchDocxInPlace,
-  renderPatchedDocxToAtsVectorPdf,
 } from "@/lib/pdf/docx-patcher";
 import {
   buildStyledResumeHtmlClone,
@@ -397,12 +396,11 @@ export async function handleDownloadResumePdf(
     const jobTitle = url.searchParams.get("jobTitle") ?? profile.targetRole;
     const fileNameParam = url.searchParams.get("fileName") ?? undefined;
 
-    const styleOverrides: Partial<PdfStyleProfile> = {};
+    const styleOverrides: Partial<PdfStyleProfile> = { pageSize: "letter" };
     const accentColor = url.searchParams.get("accentColor");
     const fontFamily = url.searchParams.get("fontFamily");
     const layout = url.searchParams.get("layout");
     const headingStyle = url.searchParams.get("headingStyle");
-    const pageSizeParam = url.searchParams.get("pageSize");
     if (accentColor) styleOverrides.accentColor = accentColor;
     if (fontFamily === "sans" || fontFamily === "serif" || fontFamily === "mono") {
       styleOverrides.fontFamily = fontFamily;
@@ -418,16 +416,12 @@ export async function handleDownloadResumePdf(
     ) {
       styleOverrides.headingStyle = headingStyle;
     }
-    if (pageSizeParam === "letter" || pageSizeParam === "a4") {
-      styleOverrides.pageSize = pageSizeParam;
-    }
 
     const formatParam = url.searchParams.get("format")?.toLowerCase();
     const requestedFormat =
       formatParam === "docx" || formatParam === "html" ? formatParam : "pdf";
     const editableParam = url.searchParams.get("editable")?.toLowerCase();
     const editableHtml = editableParam === "1" || editableParam === "true";
-    const hasStyleOverrides = Object.keys(styleOverrides).length > 0;
 
     const resolvedFileName = formatPdfFilename({
       candidateName: candidateName || profile.structuredContent?.contact?.fullName || profile.name,
@@ -454,40 +448,14 @@ export async function handleDownloadResumePdf(
           !profile.originalFileMime)
     );
 
-    // Tier 1: Unedited .pdf passthrough — returns stored original .pdf binary byte-for-byte unchanged
-    if (
-      requestedFormat === "pdf" &&
-      !profile.hasUserEdits &&
-      isOriginalPdf &&
-      profile.originalFilePath &&
-      !hasStyleOverrides
-    ) {
-      const originalBytes = await downloadResumeOriginalBytes(profile.originalFilePath, {
-        supabase,
-        user,
-      });
-      if (originalBytes && originalBytes.byteLength > 0) {
-        return new NextResponse(new Uint8Array(originalBytes), {
-          status: 200,
-          headers: {
-            "Content-Type": "application/pdf",
-            "Content-Disposition": `attachment; filename="${safeDispositionName}"; filename*=UTF-8''${encodedFileName}`,
-            "Cache-Control": "no-store",
-            "X-FlowFRU-Pdf-Source": "original",
-            "X-FlowFRU-Export-Tier": "tier1-pdf-passthrough",
-          },
-        });
-      }
-    }
-
     const resolvedStructured = resolveStructuredResumeContent({
       content: profile.content,
       structuredContent: profile.structuredContent,
       parsedSkills: profile.parsedSkills,
     });
 
-    // Tier 2: Original .docx template — patch XML archive in place and render cleanly for PDF (or direct .docx)
-    if (docxStoragePath && requestedFormat !== "html") {
+    // Direct .docx download (when explicitly requested via ?format=docx)
+    if (docxStoragePath && requestedFormat === "docx") {
       const originalDocxBytes = await downloadResumeOriginalBytes(docxStoragePath, {
         supabase,
         user,
@@ -497,43 +465,21 @@ export async function handleDownloadResumePdf(
           ? patchDocxInPlace(originalDocxBytes, resolvedStructured).buffer
           : originalDocxBytes;
 
-        if (requestedFormat === "docx") {
-          const docxFileName = resolvedFileName.replace(/\.pdf$/i, ".docx");
-          const encodedDocxName = encodeURIComponent(docxFileName);
-          return new NextResponse(new Uint8Array(patchedDocxBytes), {
-            status: 200,
-            headers: {
-              "Content-Type": DOCX_MIME_TYPE,
-              "Content-Disposition": `attachment; filename="${docxFileName.replace(/"/g, "")}"; filename*=UTF-8''${encodedDocxName}`,
-              "Cache-Control": "no-store",
-              "X-FlowFRU-Export-Tier": "tier2-docx-patched",
-            },
-          });
-        }
-
-        const docxPdfDoc = renderPatchedDocxToAtsVectorPdf(patchedDocxBytes, {
-          candidateName: candidateName || resolvedStructured.contact.fullName || profile.name,
-          company,
-          jobTitle,
-          templateFormat,
-          fileName: fileNameParam,
-          styleOverrides: hasStyleOverrides ? styleOverrides : undefined,
-        });
-        const docxPdfBytes = new Uint8Array(docxPdfDoc.output("arraybuffer"));
-        return new NextResponse(docxPdfBytes, {
+        const docxFileName = resolvedFileName.replace(/\.pdf$/i, ".docx");
+        const encodedDocxName = encodeURIComponent(docxFileName);
+        return new NextResponse(new Uint8Array(patchedDocxBytes), {
           status: 200,
           headers: {
-            "Content-Type": "application/pdf",
-            "Content-Disposition": `attachment; filename="${safeDispositionName}"; filename*=UTF-8''${encodedFileName}`,
+            "Content-Type": DOCX_MIME_TYPE,
+            "Content-Disposition": `attachment; filename="${docxFileName.replace(/"/g, "")}"; filename*=UTF-8''${encodedDocxName}`,
             "Cache-Control": "no-store",
-            "X-FlowFRU-Pdf-Source": "docx-patched",
             "X-FlowFRU-Export-Tier": "tier2-docx-patched",
           },
         });
       }
     }
 
-    // Tier 3: Edited .pdf (or manual Resume Profile) — style-matched HTML/CSS layout clone + ATS Vector PDF
+    // Style-matched US Letter WYSIWYG export for both unedited and edited resumes (ADR-0010)
     let effectiveStyleProfile = profile.styleProfile ?? null;
     if (!effectiveStyleProfile && isOriginalPdf && profile.originalFilePath) {
       const originalPdfBytes = await downloadResumeOriginalBytes(profile.originalFilePath, {
@@ -543,12 +489,20 @@ export async function handleDownloadResumePdf(
       if (originalPdfBytes && originalPdfBytes.byteLength > 0) {
         effectiveStyleProfile = extractPdfStyleProfile(originalPdfBytes);
       }
+    } else if (!effectiveStyleProfile && docxStoragePath) {
+      const originalDocxBytes = await downloadResumeOriginalBytes(docxStoragePath, {
+        supabase,
+        user,
+      });
+      if (originalDocxBytes && originalDocxBytes.byteLength > 0) {
+        effectiveStyleProfile = extractDocxStyleProfile(originalDocxBytes);
+      }
     }
 
     if (requestedFormat === "html") {
       const htmlClone = buildStyledResumeHtmlClone(resolvedStructured, {
         styleProfile: effectiveStyleProfile,
-        styleOverrides: hasStyleOverrides ? styleOverrides : undefined,
+        styleOverrides,
         candidateName: candidateName || resolvedStructured.contact.fullName || profile.name,
         editable: editableHtml,
       });
@@ -557,7 +511,7 @@ export async function handleDownloadResumePdf(
         headers: {
           "Content-Type": "text/html; charset=utf-8",
           "Cache-Control": "no-store",
-          "X-FlowFRU-Export-Tier": "tier3-html-clone",
+          "X-FlowFRU-Export-Tier": "wysiwyg-letter-html",
         },
       });
     }
@@ -580,7 +534,7 @@ export async function handleDownloadResumePdf(
           templateFormat,
           fileName: fileNameParam,
           styleProfile: effectiveStyleProfile,
-          styleOverrides: hasStyleOverrides ? styleOverrides : undefined,
+          styleOverrides,
         }).doc
       : buildCvPdfExport(
           { ...profile, styleProfile: effectiveStyleProfile },
@@ -590,7 +544,7 @@ export async function handleDownloadResumePdf(
             jobTitle,
             templateFormat,
             fileName: fileNameParam,
-            styleOverrides: hasStyleOverrides ? styleOverrides : undefined,
+            styleOverrides,
           }
         ).doc;
 
@@ -602,7 +556,7 @@ export async function handleDownloadResumePdf(
         "Content-Disposition": `attachment; filename="${safeDispositionName}"; filename*=UTF-8''${encodedFileName}`,
         "Cache-Control": "no-store",
         "X-FlowFRU-Pdf-Source": "vector-styled",
-        "X-FlowFRU-Export-Tier": "tier3-html-clone",
+        "X-FlowFRU-Export-Tier": "wysiwyg-letter-vector",
       },
     });
   } catch (error) {

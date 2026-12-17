@@ -460,7 +460,7 @@ test("Fix 5 & Smell 4: zip-codec module extracted, renderPatchedDocxToAtsVectorP
   const htmlBody = await htmlRes.text();
   assert.match(htmlBody, /contenteditable="true"/);
 
-  // 4. buildResumePdfDownloadUrl supports editable=1 and PdfExportBar renders Download Patched .docx + Preview / Edit Styled Layout
+  // 4. buildResumePdfDownloadUrl supports editable=1 and PdfExportBar renders thin 2-line card (no Download Patched .docx or Preview / Edit Styled Layout per ADR-0010)
   const { buildResumePdfDownloadUrl } = await import("../src/lib/resume-profiles-client");
   const editableUrl = buildResumePdfDownloadUrl(profile.id, {
     format: "html",
@@ -489,10 +489,11 @@ test("Fix 5 & Smell 4: zip-codec module extracted, renderPatchedDocxToAtsVectorP
       },
     })
   );
-  assert.match(docxProfileHtml, /Download Patched \.docx/);
-  assert.match(docxProfileHtml, /Preview \/ Edit Styled Layout/);
+  assert.equal(/Download Patched \.docx/.test(docxProfileHtml), false);
+  assert.equal(/Preview \/ Edit Styled Layout/.test(docxProfileHtml), false);
+  assert.match(docxProfileHtml, /Download PDF/);
 
-  // Non-DOCX profile should NOT show Download Patched .docx, but still shows Preview / Edit Styled Layout
+  // Non-DOCX profile also renders the same thin 2-line Download PDF card
   const pdfProfileHtml = renderToStaticMarkup(
     React.createElement(PdfExportBar, {
       profile: {
@@ -509,7 +510,8 @@ test("Fix 5 & Smell 4: zip-codec module extracted, renderPatchedDocxToAtsVectorP
     })
   );
   assert.equal(/Download Patched \.docx/.test(pdfProfileHtml), false);
-  assert.match(pdfProfileHtml, /Preview \/ Edit Styled Layout/);
+  assert.equal(/Preview \/ Edit Styled Layout/.test(pdfProfileHtml), false);
+  assert.match(pdfProfileHtml, /Download PDF/);
 });
 
 test("Fix 6 (Smell 1): shared resolveDirectProviderInput classifies Gemini/Anthropic/OpenAI strictly on single-box auto-detection, rejects OpenRouter and mismatched keys, and preserves explicit custom_openai compatibility", async () => {

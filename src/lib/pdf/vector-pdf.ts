@@ -185,7 +185,7 @@ function renderStructuredAtsVectorPdf(
 
   const doc = new jsPDF({
     unit: "pt",
-    format: style.pageSize === "a4" ? "a4" : "letter",
+    format: "letter",
   });
 
   doc.setProperties({
@@ -334,7 +334,10 @@ function renderStructuredAtsVectorPdf(
   };
 
   // 1. Header (Name & Contact) — spans full width
-  const headerAlign = style.headingStyle === "centered" ? "center" : "left";
+  const headerAlign =
+    style.headingStyle === "centered" || style.headerAlignment === "center"
+      ? "center"
+      : "left";
   const cleanName = stripInlineMarkdown(structured.contact.fullName || candidateName);
   if (cleanName) {
     doc.setFont(fontName, "bold");
@@ -604,7 +607,7 @@ export function generateAtsVectorPdf(
   const style = mergePdfStyleProfile(options.styleProfile, options.styleOverrides);
   const doc = new jsPDF({
     unit: "pt",
-    format: style.pageSize === "a4" ? "a4" : "letter",
+    format: "letter",
   });
 
   // ATS Vector PDF metadata
