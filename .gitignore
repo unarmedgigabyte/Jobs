@@ -5,6 +5,7 @@ node_modules/
 .next/
 out/
 dist/
+next-env.d.ts
 
 # Environment variables — never commit real secrets
 .env
@@ -32,6 +33,8 @@ ExtensionCode/
 
 # Local documentation and tickets (do not push to git repo tree)
 docs/
+AGENTS.md
 CONTEXT.md
+GLOSSARY.md
 desktop.ini
 
