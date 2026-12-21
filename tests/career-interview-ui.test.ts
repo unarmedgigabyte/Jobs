@@ -532,7 +532,7 @@ test("Ticket #74: CareerInterviewModal renders stably without Maximum update dep
   }
 });
 
-test("Ticket #74: TailoringSessionDrawer disables Generate Resume with a Connect AI prompt when AI Connection is inactive and unlocks immediately upon connecting", async () => {
+test("Ticket #74 / #110: TailoringSessionDrawer hides Generate Resume footer when AI Connection is inactive (keeping Connect API Key) and reveals Generate Resume immediately upon connecting", async () => {
   const dom = installMinimalDom();
   const prevFetch = globalThis.fetch;
   resetByokStatusCacheForTests();
@@ -628,15 +628,14 @@ test("Ticket #74: TailoringSessionDrawer disables Generate Resume with a Connect
     const generateBtnBefore = buttonsBefore.find((b) =>
       b.textContent.includes("Generate Resume")
     );
-    assert.ok(generateBtnBefore, "Generate Resume button should render");
     assert.equal(
-      generateBtnBefore.disabled,
-      true,
-      "Generate Resume must be disabled when AI Connection is inactive"
+      generateBtnBefore,
+      undefined,
+      "Generate Resume bar must stay hidden when AI Connection is inactive (Ticket #110)"
     );
     assert.ok(
-      buttonsBefore.some((b) => b.textContent.includes("Connect AI")),
-      "Connect AI prompt button must render when AI Connection is inactive"
+      buttonsBefore.some((b) => b.textContent.includes("Connect API Key")),
+      "Connect API Key button must render when AI Connection is inactive"
     );
 
     await act(async () => {

@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { SideRail } from "./SideRail";
 import { TopBar } from "./TopBar";
+import { PendingTailoredCvPrompt } from "@/components/cv/PendingTailoredCvPrompt";
 import { loadCurrentUserInitial } from "@/lib/auth-flow";
 
 // A soft, pale version of the landing page's sky — not the full
@@ -24,6 +25,7 @@ export async function AppShell({ children }: { children: ReactNode }) {
         <main className="mx-auto w-full max-w-7xl flex-1 px-6 py-10 md:px-12 md:py-12">
           {children}
         </main>
+        {!isGuest && <PendingTailoredCvPrompt />}
       </div>
     </div>
   );

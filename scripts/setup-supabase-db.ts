@@ -20,6 +20,7 @@ export const SUPABASE_MIGRATION_FILES = [
   "supabase/migrations/20261207000002_high_volume_discovery_and_email_apply.sql",
   "supabase/migrations/20261211000001_screening_defaults_company_exceptions.sql",
   "supabase/migrations/20261211000002_resume_original_docx_metadata.sql",
+  "supabase/migrations/20261215000001_pending_tailored_cvs.sql",
 ] as const;
 
 const BOLD = "\x1b[1m";

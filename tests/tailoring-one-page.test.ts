@@ -499,7 +499,7 @@ test("Slice 3: generateStructuredAtsVectorPdf fits 2-page structured resume onto
   assert.equal(twoColOnePageDoc.getNumberOfPages(), 1);
 });
 
-test("Slice 4: runTailoringHarnessClient defaults onePageTarget to true and TailoringSessionDrawer renders Make 1 Page ON by default (absent from PdfExportBar)", async () => {
+test("Slice 4: runTailoringHarnessClient defaults onePageTarget to true while TailoringSessionDrawer keeps one-page mode silently on without a visible Make 1 Page toggle (and absent from PdfExportBar)", async () => {
   const baseStructured = makeBaseStructured();
   const sentBodies: Array<Record<string, unknown>> = [];
   const fetchMock: typeof fetch = async (_url, init) => {
@@ -595,8 +595,7 @@ test("Slice 4: runTailoringHarnessClient defaults onePageTarget to true and Tail
       onClose: () => {},
     })
   );
-  assert.match(drawerHtml, /Make 1 Page/);
-  assert.match(drawerHtml, /aria-checked="true"/);
+  assert.doesNotMatch(drawerHtml, /Make 1 Page/i);
 
   const pdfBarHtml = renderToStaticMarkup(
     React.createElement(PdfExportBar, {

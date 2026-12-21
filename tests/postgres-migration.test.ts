@@ -21,12 +21,15 @@ test(
     assert.deepEqual(report.tablesVerified.sort(), [
       "career_interview_sessions",
       "career_memories",
+      "company_watchlist",
       "eeo_responses",
       "extension_tokens",
       "job_postings",
       "onboarding_drafts",
+      "pending_tailored_cvs",
       "profiles",
       "resume_profiles",
+      "user_job_states",
       "users",
     ]);
     assert.equal(report.rlsIsolated, true);

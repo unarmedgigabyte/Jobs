@@ -268,7 +268,7 @@ test("Slice 2: background GET_STATUS silently auto-connects using active FlowFRU
   assert.equal(localData.has("extensionToken"), false);
 });
 
-test("CONNECT_HANDOFF succeeds from both /profile and /settings FlowFRU pages and rejects unrelated paths", async () => {
+test("CONNECT_HANDOFF succeeds across all authorized FlowFRU routes (/profile, /settings, /jobs, /dashboard) and rejects non-FlowFRU origins", async () => {
   const { chromeApi } = createMockChromeForAutoConnect();
   await saveConsentState(chromeApi, { consentAccepted: true, eeoAutofillOptIn: false });
 
@@ -292,34 +292,31 @@ test("CONNECT_HANDOFF succeeds from both /profile and /settings FlowFRU pages an
   const controller = createBackgroundController({ chromeApi, fetchImpl });
   const token = "ffru_ext_" + "d".repeat(64);
 
-  const settingsRes = (await controller.handleMessage(
-    {
-      type: "CONNECT_HANDOFF",
-      payload: { token, appBaseUrl: "http://localhost:3000", tokenPrefix: "ffru_ext_dddddddd" },
-    },
-    { url: "http://localhost:3000/settings?tab=extension" }
-  )) as Record<string, any>;
-  assert.equal(settingsRes.ok, true);
-  assert.equal(settingsRes.ack, true);
+  for (const routeUrl of [
+    "http://localhost:3000/settings?tab=extension",
+    "http://localhost:3000/profile",
+    "http://localhost:3000/jobs",
+    "http://localhost:3000/dashboard",
+  ]) {
+    const res = (await controller.handleMessage(
+      {
+        type: "CONNECT_HANDOFF",
+        payload: { token, appBaseUrl: "http://localhost:3000", tokenPrefix: "ffru_ext_dddddddd" },
+      },
+      { url: routeUrl }
+    )) as Record<string, any>;
+    assert.equal(res.ok, true, `Expected CONNECT_HANDOFF to succeed on ${routeUrl}`);
+    assert.equal(res.ack, true);
+  }
 
-  const profileRes = (await controller.handleMessage(
+  const evilRes = (await controller.handleMessage(
     {
       type: "CONNECT_HANDOFF",
-      payload: { token, appBaseUrl: "http://localhost:3000", tokenPrefix: "ffru_ext_dddddddd" },
+      payload: { token, appBaseUrl: "https://evil.example.com", tokenPrefix: "ffru_ext_dddddddd" },
     },
-    { url: "http://localhost:3000/profile" }
+    { url: "https://evil.example.com/settings" }
   )) as Record<string, any>;
-  assert.equal(profileRes.ok, true);
-  assert.equal(profileRes.ack, true);
-
-  const otherRes = (await controller.handleMessage(
-    {
-      type: "CONNECT_HANDOFF",
-      payload: { token, appBaseUrl: "http://localhost:3000", tokenPrefix: "ffru_ext_dddddddd" },
-    },
-    { url: "http://localhost:3000/jobs" }
-  )) as Record<string, any>;
-  assert.equal(otherRes.ok, false);
-  assert.equal(otherRes.code, "ORIGIN_MISMATCH");
+  assert.equal(evilRes.ok, false);
+  assert.equal(evilRes.code, "ORIGIN_MISMATCH");
 });
 

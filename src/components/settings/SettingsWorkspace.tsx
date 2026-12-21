@@ -7,6 +7,7 @@ import type { ExtensionTokenSummary } from "@/lib/extension-auth";
 import { resetByokStatusCache } from "@/lib/llm/byok-client";
 import { FIELD, LABEL } from "@/lib/field-styles";
 import { AiConnectionPanel } from "@/components/llm/LLMSettingsModal";
+import { ExtensionConnectionCard } from "@/components/profile/ExtensionConnectionCard";
 
 export interface SettingsWorkspaceProps {
   account: AccountProviderInfo;
@@ -31,21 +32,11 @@ export function SettingsWorkspace({
   const [signOutAllError, setSignOutAllError] = useState<string | null>(null);
 
   // Privacy & Data state
-  const [extensionTokens, setExtensionTokens] = useState<ExtensionTokenSummary[]>(
-    initialExtensionTokens
-  );
-  const [revokingExtension, setRevokingExtension] = useState(false);
-  const [extensionFeedback, setExtensionFeedback] = useState<{
-    type: "success" | "error";
-    message: string;
-  } | null>(null);
   const [clearingEeo, setClearingEeo] = useState(false);
   const [eeoFeedback, setEeoFeedback] = useState<{
     type: "success" | "error";
     message: string;
   } | null>(null);
-
-  const activeExtensionTokens = extensionTokens.filter((t) => !t.revokedAt);
 
   // Delete account state
   const [deleteConfirmation, setDeleteConfirmation] = useState("");
@@ -137,69 +128,6 @@ export function SettingsWorkspace({
       setSignOutAllError("Network error while signing out of all devices.");
     } finally {
       setSigningOutAll(false);
-    }
-  };
-
-  const handleRevokeExtensionAccess = async () => {
-    if (activeExtensionTokens.length === 0) return;
-    setExtensionFeedback(null);
-    setRevokingExtension(true);
-    try {
-      const results = await Promise.all(
-        activeExtensionTokens.map(async (token) => {
-          const res = await fetch(
-            `/api/extension/tokens/${encodeURIComponent(token.id)}`,
-            { method: "DELETE" }
-          );
-          const data = (await res.json().catch(() => ({}))) as {
-            tokenRecord?: ExtensionTokenSummary;
-            error?: string;
-          };
-          return { id: token.id, ok: res.ok, tokenRecord: data.tokenRecord, error: data.error };
-        })
-      );
-
-      const revokedById = new Map<string, ExtensionTokenSummary>();
-      let failedMessage: string | null = null;
-      for (const result of results) {
-        if (result.ok) {
-          if (result.tokenRecord) {
-            revokedById.set(result.id, result.tokenRecord);
-          } else {
-            const existing = extensionTokens.find((t) => t.id === result.id);
-            if (existing) {
-              revokedById.set(result.id, {
-                ...existing,
-                revokedAt: new Date().toISOString(),
-              });
-            }
-          }
-        } else if (!failedMessage) {
-          failedMessage = result.error || "Failed to revoke Browser Extension access.";
-        }
-      }
-
-      if (revokedById.size > 0) {
-        setExtensionTokens((prev) =>
-          prev.map((item) => revokedById.get(item.id) ?? item)
-        );
-      }
-
-      if (failedMessage) {
-        setExtensionFeedback({ type: "error", message: failedMessage });
-      } else {
-        setExtensionFeedback({
-          type: "success",
-          message: "Browser Extension access revoked.",
-        });
-      }
-    } catch {
-      setExtensionFeedback({
-        type: "error",
-        message: "Network error while revoking Browser Extension access.",
-      });
-    } finally {
-      setRevokingExtension(false);
     }
   };
 
@@ -408,6 +336,9 @@ export function SettingsWorkspace({
         <AiConnectionPanel returnTo="/settings" />
       </section>
 
+      {/* Section 3: Browser Extension Connection, Reconnect & Revoke */}
+      <ExtensionConnectionCard initialTokens={initialExtensionTokens} />
+
       {/* Section 3: Privacy & Data */}
       <section
         id="privacy-data"
@@ -498,45 +429,6 @@ export function SettingsWorkspace({
               </div>
             </div>
           </div>
-
-          {/* Discreet Browser Extension token revoke link (only shown when connected) */}
-          {(activeExtensionTokens.length > 0 || extensionFeedback) && (
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-4 text-xs text-slate">
-              {activeExtensionTokens.length > 0 ? (
-                <>
-                  <span>
-                    {activeExtensionTokens.length === 1
-                      ? "1 active Browser Extension connection"
-                      : `${activeExtensionTokens.length} active Browser Extension connections`}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={revokingExtension}
-                    onClick={handleRevokeExtensionAccess}
-                    className="font-medium text-slate underline decoration-line underline-offset-4 transition-colors hover:text-rose-700 hover:decoration-rose-300 disabled:cursor-not-allowed disabled:opacity-60"
-                  >
-                    {revokingExtension
-                      ? "Revoking access…"
-                      : activeExtensionTokens.length === 1
-                        ? "Revoke Browser Extension access"
-                        : "Revoke all Browser Extension access"}
-                  </button>
-                </>
-              ) : null}
-              {extensionFeedback && (
-                <p
-                  role={extensionFeedback.type === "error" ? "alert" : "status"}
-                  className={`w-full text-xs font-medium ${
-                    extensionFeedback.type === "error"
-                      ? "text-rose-700"
-                      : "text-emerald-700"
-                  }`}
-                >
-                  {extensionFeedback.message}
-                </p>
-              )}
-            </div>
-          )}
 
           {/* Delete Account */}
           <form

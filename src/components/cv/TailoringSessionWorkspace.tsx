@@ -32,7 +32,7 @@ import {
 import { LLMSettingsModal } from "@/components/llm/LLMSettingsModal";
 import { WebAiPromptModal } from "@/components/ai/WebAiPromptModal";
 import type { CareerMemoryRecord } from "@/lib/career-memory-types";
-import { buildCvPdfExport } from "@/lib/cv-workspace";
+import { buildCvPdfExport, syncPaperToStructured } from "@/lib/cv-workspace";
 import { PaperResumeCanvas } from "./PaperResumeCanvas";
 
 export interface TailoringSessionWorkspaceProps {
@@ -225,6 +225,16 @@ export function TailoringSessionWorkspace({
     if (canvasContentOverride !== null) return canvasContentOverride;
     return applyDiffsToResumeContent(currentProfile.content, acceptedDiffs);
   }, [currentProfile, canvasContentOverride, acceptedDiffs]);
+
+  const previewStructured = useMemo(() => {
+    if (!currentProfile) return null;
+    const baseStructured =
+      (currentProfile as CloudResumeProfile).structuredContent ?? undefined;
+    if (canvasContentOverride === null && acceptedDiffs.length === 0 && baseStructured) {
+      return baseStructured;
+    }
+    return syncPaperToStructured(previewMarkdown, baseStructured);
+  }, [currentProfile, canvasContentOverride, acceptedDiffs.length, previewMarkdown]);
 
   const handleProfileChange = async (profileId: string) => {
     setSelectedProfileId(profileId);
@@ -796,7 +806,7 @@ export function TailoringSessionWorkspace({
                     onClick={() => setShowPaperPreview((prev) => !prev)}
                     className="rounded-full border border-sky-deep/30 bg-sky-soft/40 px-3 py-1 text-xs font-semibold text-sky-deep hover:bg-sky-soft transition-colors"
                   >
-                    {showPaperPreview ? "Hide Paper Canvas" : "Edit on Paper Canvas"}
+                    {showPaperPreview ? "Hide US Letter Preview" : "Preview US Letter"}
                   </button>
                   <button
                     type="button"
@@ -914,12 +924,12 @@ export function TailoringSessionWorkspace({
                 })}
               </div>
 
-              {/* Optional Live Paper Canvas Inline Editor */}
+              {/* Read-Only Style-Matched US Letter Preview */}
               {showPaperPreview && (
                 <div className="rounded-2xl border border-line bg-surface-raised/40 p-4 space-y-2">
                   <div className="flex items-center justify-between text-xs text-slate">
                     <span className="font-semibold text-ink">
-                      Paper Canvas Preview (click any bullet to inline-edit before saving)
+                      US Letter Preview (read-only)
                     </span>
                     {canvasContentOverride !== null && (
                       <button
@@ -927,14 +937,15 @@ export function TailoringSessionWorkspace({
                         onClick={() => setCanvasContentOverride(null)}
                         className="text-sky-deep hover:underline"
                       >
-                        Reset canvas edits to accepted diffs
+                        Reset imported content to accepted diffs
                       </button>
                     )}
                   </div>
                   <PaperResumeCanvas
                     content={previewMarkdown}
+                    structuredContent={previewStructured}
                     diffEntries={acceptedDiffs}
-                    onChange={(nextContent) => setCanvasContentOverride(nextContent)}
+                    styleProfile={(currentProfile as CloudResumeProfile | null)?.styleProfile ?? null}
                   />
                 </div>
               )}

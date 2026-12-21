@@ -43,8 +43,14 @@ export const WEB_AI_TOP_K_BY_DEPTH: Readonly<Record<WebAiPromptDepth, number>> =
   deep: 6,
 } as const;
 
+export type WebAiProviderId = "gemini" | "chatgpt" | "claude";
+
+export const DEFAULT_WEB_AI_PROVIDER_ID: WebAiProviderId = "gemini";
+export const WEB_AI_PROVIDER_STORAGE_KEY = "flowfru_web_ai_provider" as const;
+
 export interface WebAiProviderLink {
-  id: "gemini" | "chatgpt" | "claude";
+  id: WebAiProviderId;
+  name: string;
   label: string;
   url: string;
   hostLabel: string;
@@ -53,23 +59,99 @@ export interface WebAiProviderLink {
 export const WEB_AI_PROVIDER_LINKS: readonly WebAiProviderLink[] = [
   {
     id: "gemini",
+    name: "Google Gemini",
     label: "Open Gemini",
     url: "https://gemini.google.com/app",
     hostLabel: "gemini.google.com",
   },
   {
     id: "chatgpt",
+    name: "ChatGPT",
     label: "Open ChatGPT",
     url: "https://chatgpt.com/",
     hostLabel: "chatgpt.com",
   },
   {
     id: "claude",
+    name: "Claude",
     label: "Open Claude",
     url: "https://claude.ai/new",
     hostLabel: "claude.ai",
   },
 ] as const;
+
+export function isWebAiProviderId(value: unknown): value is WebAiProviderId {
+  return value === "gemini" || value === "chatgpt" || value === "claude";
+}
+
+export function getWebAiProviderById(id: WebAiProviderId): WebAiProviderLink {
+  return (
+    WEB_AI_PROVIDER_LINKS.find((provider) => provider.id === id) ??
+    WEB_AI_PROVIDER_LINKS[0]
+  );
+}
+
+export interface WebAiProviderStorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+export function readSavedWebAiProvider(
+  storage?: WebAiProviderStorageLike | null
+): WebAiProviderId {
+  try {
+    const resolved =
+      storage ??
+      (typeof window !== "undefined" && window.localStorage
+        ? window.localStorage
+        : null);
+    const raw = resolved?.getItem(WEB_AI_PROVIDER_STORAGE_KEY);
+    return isWebAiProviderId(raw) ? raw : DEFAULT_WEB_AI_PROVIDER_ID;
+  } catch {
+    return DEFAULT_WEB_AI_PROVIDER_ID;
+  }
+}
+
+export function saveWebAiProvider(
+  storage: WebAiProviderStorageLike | null | undefined,
+  providerId: WebAiProviderId
+): void {
+  try {
+    const resolved =
+      storage ??
+      (typeof window !== "undefined" && window.localStorage
+        ? window.localStorage
+        : null);
+    resolved?.setItem(WEB_AI_PROVIDER_STORAGE_KEY, providerId);
+  } catch {
+    // Ignore storage quota / privacy mode failures
+  }
+}
+
+export interface PromptYourAiReadinessInput {
+  depth: WebAiPromptDepth | null;
+  missingKeywordsCount: number;
+  selectedKeywordsCount: number;
+  noneOfTheseApply: boolean;
+}
+
+/**
+ * Gates launching "Prompt Your AI": requires an explicit tailoring depth choice
+ * AND keyword readiness (at least one missing keyword checked, zero missing
+ * keywords, or "None of these apply" ticked).
+ */
+export function canLaunchPromptYourAi(
+  input: PromptYourAiReadinessInput
+): boolean {
+  if (input.depth !== "quick" && input.depth !== "deep") {
+    return false;
+  }
+  return (
+    input.missingKeywordsCount === 0 ||
+    input.selectedKeywordsCount > 0 ||
+    input.noneOfTheseApply
+  );
+}
 
 export interface WebAiActiveResumeInput {
   name?: string | null;
@@ -155,10 +237,6 @@ function formatRankedMemoriesForPrompt(
   totalVerified: number,
   topKLimit: number
 ): string {
-  if (ranked.length === 0) {
-    return "NONE — No verified Career Memory cards saved yet. Ground strictly in the Active Resume and ask the candidate for real metrics and decisions.";
-  }
-
   const header = `Showing top ${ranked.length} job-ranked verified Career Memory cards (bounded to top ${topKLimit} of ${totalVerified} verified cards):`;
   const lines = ranked.map(({ memory, matchedSkills }, index) => {
     const label =
@@ -198,8 +276,57 @@ function formatRankedMemoriesForPrompt(
   return `${header}\n${lines.join("\n")}`;
 }
 
+function stripPiiForWebAiPrompt(structured: StructuredResumeContent): {
+  editableResume: {
+    summary: string;
+    skills: string[];
+    experience: StructuredResumeContent["experience"];
+    projects: StructuredResumeContent["projects"];
+  };
+  readOnlyQualifications: {
+    education: StructuredResumeContent["education"];
+    certifications?: StructuredResumeContent["certifications"];
+    languages?: StructuredResumeContent["languages"];
+  };
+} {
+  const editableResume = {
+    summary: structured.summary,
+    skills: [...structured.skills],
+    experience: structured.experience.map((exp) => ({
+      ...exp,
+      bullets: [...exp.bullets],
+    })),
+    projects: structured.projects.map((proj) => ({
+      ...proj,
+      bullets: [...proj.bullets],
+    })),
+  };
+
+  const readOnlyQualifications: {
+    education: StructuredResumeContent["education"];
+    certifications?: StructuredResumeContent["certifications"];
+    languages?: StructuredResumeContent["languages"];
+  } = {
+    education: structured.education.map((edu) => ({ ...edu })),
+  };
+
+  if (structured.certifications && structured.certifications.length > 0) {
+    readOnlyQualifications.certifications = structured.certifications.map(
+      (cert) => ({ ...cert })
+    );
+  }
+  if (structured.languages && structured.languages.length > 0) {
+    readOnlyQualifications.languages = structured.languages.map((lang) => ({
+      ...lang,
+    }));
+  }
+
+  return { editableResume, readOnlyQualifications };
+}
+
 function buildOutputSchemaBlock(
   mode: WebAiPromptMode,
+  depth: WebAiPromptDepth,
   allowedSections: readonly TailorableSectionKey[]
 ): string {
   const resumeFields: string[] = [];
@@ -213,7 +340,7 @@ function buildOutputSchemaBlock(
   }
   if (allowedSections.includes("experience")) {
     resumeFields.push(
-      `    "experience": [{ "id": "exp-1", "title": "<LOCKED>", "company": "<LOCKED>", "location": "<LOCKED>", "startDate": "<LOCKED>", "endDate": "<LOCKED>", "current": true, "bullets": ["Action-verb XYZ/CAR bullet grounded in resume or verified Career Memory"] }]`
+      `    "experience": [{ "id": "exp-1", "title": "<LOCKED>", "company": "<LOCKED>", "location": "<LOCKED>", "startDate": "<LOCKED>", "endDate": "<LOCKED>", "current": true, "bullets": ["Action-verb XYZ/CAR bullet grounded in resume or verified context"] }]`
     );
   }
   if (allowedSections.includes("projects")) {
@@ -227,10 +354,10 @@ function buildOutputSchemaBlock(
       ? `{\n${resumeFields.join(",\n")}\n  }`
       : `null`;
 
-  return `\`\`\`json
-{
-  "assistantReply": "Concise 1-2 sentence summary of new Career Memory cards captured and tailored edits applied.",
-  "newCareerMemories": [
+  const memoriesSnippet =
+    mode === "tailor" && depth === "quick"
+      ? `[]`
+      : `[
     {
       "kind": "experience_story",
       "title": "Short descriptive title of the project or impact story",
@@ -252,17 +379,25 @@ function buildOutputSchemaBlock(
       "verifiedMetrics": [],
       "skills": ["Python"]
     }
-  ],
+  ]`;
+
+  return `\`\`\`json
+{
+  "assistantReply": "Concise 1-2 sentence summary of tailored edits applied${
+    mode === "tailor" && depth === "quick" ? "" : " and new experience notes captured"
+  }.",
+  "newCareerMemories": ${memoriesSnippet},
   "tailoredResume": ${tailoredResumeSnippet}
 }
 \`\`\``;
 }
 
 /**
- * Generates a grounded single-chat `$0` Web AI prompt for Gemini, ChatGPT, or
- * Claude containing the candidate's Active Resume, the full Job Posting
- * description, candidate-selected Keyword Checklist items, and strictly top-K
- * job-ranked verified Career Memory cards (3 for Quick, 6 for Deep).
+ * Generates a neutral, PII-free Web AI prompt for Google Gemini, ChatGPT, or
+ * Claude containing the candidate's contact-stripped resume, read-only
+ * education/certifications/languages context, full Job Posting description,
+ * candidate-selected Keyword Checklist items, and strictly top-K job-ranked
+ * verified Career Memory cards when present (3 for Quick, 6 for Deep).
  */
 export function buildWebAiSingleChatPrompt(
   input: BuildWebAiPromptInput
@@ -309,11 +444,25 @@ export function buildWebAiSingleChatPrompt(
         : null)
     : null;
 
-  const resumeBlock = structuredResume
-    ? `\`\`\`json\n${JSON.stringify(structuredResume, null, 2)}\n\`\`\``
-    : input.activeResume?.content?.trim()
-      ? `\`\`\`\n${sanitizePromptInput(input.activeResume.content.trim())}\n\`\`\``
-      : "No Active Resume attached yet. Ask the candidate for their role, company, and scope details.";
+  const piiStripped = structuredResume
+    ? stripPiiForWebAiPrompt(structuredResume)
+    : null;
+
+  const resumeBlock = piiStripped
+    ? `\`\`\`json\n${JSON.stringify(piiStripped.editableResume, null, 2)}\n\`\`\``
+    : "No resume attached yet. Ask the candidate for their role, company, and scope details.";
+
+  const hasReadOnlyQualifications = Boolean(
+    piiStripped &&
+      (piiStripped.readOnlyQualifications.education.length > 0 ||
+        (piiStripped.readOnlyQualifications.certifications?.length ?? 0) > 0 ||
+        (piiStripped.readOnlyQualifications.languages?.length ?? 0) > 0)
+  );
+
+  const readOnlyQualificationsSection =
+    piiStripped && hasReadOnlyQualifications
+      ? `\n### READ-ONLY QUALIFICATIONS CONTEXT (DO NOT REWRITE OR ALTER)\nUse the candidate's education, certifications, and languages below strictly as read-only context when evaluating role fit. Do NOT rewrite or mutate these locked facts:\n\`\`\`json\n${JSON.stringify(piiStripped.readOnlyQualifications, null, 2)}\n\`\`\`\n`
+      : "";
 
   const hasJob = Boolean(
     input.job && (input.job.title || input.job.company || input.job.description)
@@ -331,7 +480,7 @@ export function buildWebAiSingleChatPrompt(
           : ""
       }${
         presentKeywords.length > 0
-          ? `\n- Keywords Already Evidenced in Active Resume: ${presentKeywords.join(", ")}`
+          ? `\n- Keywords Already Evidenced in Resume: ${presentKeywords.join(", ")}`
           : ""
       }
 
@@ -339,32 +488,47 @@ Full Job Posting Description:
 \`\`\`
 ${safeJd || "No full description text provided; focus on the role title and Keyword Checklist below."}
 \`\`\``
-    : `### CAREER INTERVIEW FOCUS
-- Topic / Role / Question: ${sanitizePromptInput(input.focusTopic?.trim() || "Deepen a high-impact role or project from my Active Resume")}`;
+    : `### INTERVIEW FOCUS
+- Topic / Role / Question: ${sanitizePromptInput(input.focusTopic?.trim() || "Deepen a high-impact role or project from my resume")}`;
 
   const keywordSection = `### CANDIDATE-SELECTED KEYWORD CHECKLIST
 - Candidate-Verified Keywords Allowed to Add: ${
     selectedKeywords.length > 0
       ? selectedKeywords.join(", ")
-      : "NONE — do NOT claim any new skill missing from the Active Resume unless the candidate explicitly confirms real experience during this interview."
+      : "NONE — do NOT claim any new skill missing from the resume unless the candidate explicitly confirms real experience."
   }${
     uncheckedKeywords.length > 0
-      ? `\n- Unchecked Job Keywords (DO NOT fabricate; you may ask 1 brief clarifying question if relevant): ${uncheckedKeywords.join(", ")}`
+      ? `\n- Unchecked Job Keywords (DO NOT fabricate${
+          input.mode === "tailor" && depth === "deep"
+            ? "; you may clarify briefly if directly relevant during the interview"
+            : ""
+        }): ${uncheckedKeywords.join(", ")}`
       : ""
   }`;
 
-  const workflowGoal =
-    input.mode === "tailor"
-      ? `You are acting as FlowFRU's grounded Career Interviewer and ATS Resume Strategist inside this Web AI chat (Gemini, ChatGPT, or Claude).
-Run a concise, high-signal single-chat workflow:
-1. First, ask ONLY 2 to 4 focused interview questions — ONE question at a time — to uncover concrete scope, technical decisions/trade-offs, and real verified numbers for weak bullets or selected Keyword Checklist gaps.
-2. Wait for the candidate's reply after each question (or accept "skip / generate now" if they want immediate tailoring).
-3. When the candidate has answered (or asks to finish), conclude with a SINGLE valid \`\`\`json\`\`\` code block containing BOTH \`newCareerMemories\` (only facts/metrics the candidate confirmed) AND \`tailoredResume\` so the candidate can paste it straight back into FlowFRU.`
-      : `You are acting as FlowFRU's grounded Career Interviewer (Burble) inside this Web AI chat (Gemini, ChatGPT, or Claude).
-Run a concise, high-signal Career Interview:
-1. Ask ONE focused question at a time across 3 short phases: (a) Scope & Context, (b) Key Technical Decisions & Trade-offs, and (c) Measurable Outcomes (verified numbers only).
-2. Keep questions sharp and offer 2-3 quick optional examples so the candidate can reply fast.
-3. When done (typically 3-4 turns, or when the candidate says "finish"), conclude with a SINGLE valid \`\`\`json\`\`\` code block containing \`newCareerMemories\` (and \`tailoredResume: null\`) so the candidate can paste it back into FlowFRU's Career Memory importer.`;
+  const isQuickTailor = input.mode === "tailor" && depth === "quick";
+  const isDeepTailor = input.mode === "tailor" && depth === "deep";
+
+  const workflowGoal = isQuickTailor
+    ? `You are acting as a senior technical recruiter and ATS resume strategist inside this Web AI chat (Gemini, ChatGPT, or Claude).
+Run a single-shot direct CV rewrite:
+1. Do NOT ask interview or follow-up questions.
+2. Immediately tailor the candidate's resume for the target job posting in ONE direct reply, grounded strictly in the resume${
+        selectedMemories.length > 0 ? ", the verified experience context cards below," : ""
+      } and the candidate-selected Keyword Checklist.
+3. Output ONE valid \`\`\`json\`\`\` code block matching the closing schema below so the tailored resume can be saved cleanly (unchanging personal contact details are intentionally omitted and re-attached locally).`
+    : isDeepTailor
+      ? `You are acting as a senior recruiter grilling a candidate before tailoring their resume for a target role (Gemini, ChatGPT, or Claude).
+Run a deep, structured interactive tailoring interview:
+1. Ask ONE focused question at a time targeting specific weak or unquantified bullets and job gaps in the candidate's resume.
+2. For every question, provide 2–3 recommended multiple-choice answers (labeled A, B, C) tailored to the candidate's background PLUS a custom fill-in option ("D. Other / answer in your own words") so they can reply quickly or add exact details.
+3. Wait for the candidate's reply after each question. There is NO fixed maximum question cap — keep probing naturally until you have full context across the key bullets and role gaps, OR until the candidate says they are ready to generate the tailored CV.
+4. Once full context is gathered (or the candidate says they are ready), conclude with a SINGLE valid \`\`\`json\`\`\` code block containing BOTH \`tailoredResume\` AND \`newCareerMemories\` (capturing only newly confirmed stories, decisions, and verified metrics from this chat).`
+      : `You are acting as a senior technical recruiter conducting a structured career experience interview (Gemini, ChatGPT, or Claude).
+Run a concise, high-signal interview:
+1. Ask ONE focused question at a time covering (a) Scope & Context, (b) Key Technical Decisions & Trade-offs, and (c) Measurable Outcomes (verified numbers only).
+2. With each question, offer 2–3 recommended multiple-choice answers plus a custom fill-in option so the candidate can reply fast.
+3. When full context is captured (or when the candidate says they are ready to finish), conclude with a SINGLE valid \`\`\`json\`\`\` code block containing \`newCareerMemories\` (and \`tailoredResume: null\`).`;
 
   const onePageNote =
     input.mode === "tailor" && input.onePageTarget !== false
@@ -375,38 +539,60 @@ Run a concise, high-signal Career Interview:
     input.mode === "tailor"
       ? `\n### SECTION LOCKS & IMMUTABLE IDENTITY FIELDS
 - EDITABLE SECTIONS: ${allowedSections.join(", ")}
-- FROZEN / READ-ONLY SECTIONS: ${[...frozenSections, "contact", "education", "certifications", "languages"].join(", ")}
-- NEVER mutate contact details, education entries, employer names, job titles, employment dates, project names/dates/URLs, or remove existing skills.`
-      : "";
+- READ-ONLY / LOCKED SECTIONS (DO NOT REWRITE): ${[...frozenSections, "contact", "education", "certifications", "languages"].join(", ")}
+- Personal contact information (name, email, phone, location, profile URLs) is intentionally omitted and will be re-attached locally.
+- NEVER mutate education entries, certifications, languages, employer names, job titles, employment dates, project names/dates/URLs, or remove existing skills.`
+      : `\n### READ-ONLY QUALIFICATIONS RULE
+- Personal contact information is intentionally omitted. Treat education, certifications, and languages strictly as read-only context.`;
 
   const notesSection = input.additionalNotes?.trim()
     ? `\n### CANDIDATE FOCUS NOTES\n${sanitizePromptInput(input.additionalNotes.trim())}\n`
     : "";
 
+  const memoriesSection =
+    selectedMemories.length > 0
+      ? `\n### VERIFIED EXPERIENCE CONTEXT CARDS (${depth === "deep" ? "Deep · Top 6" : "Quick · Top 3"})\n${formatRankedMemoriesForPrompt(selectedMemories, totalVerifiedMemories, topKLimit)}\n`
+      : "";
+
+  const closingDirective = isQuickTailor
+    ? "Respond now in a single reply with ONE valid ```json``` code block matching the schema above (do not ask follow-up questions)."
+    : "Start now by asking ONLY Question 1 targeting the highest-impact bullet or gap above, with recommended multiple-choice options and a custom fill-in option.";
+
+  const webAiWritingRubric =
+    selectedMemories.length > 0
+      ? WRITING_RUBRIC.replace(/verified Career Memory/gi, "verified experience context cards")
+      : WRITING_RUBRIC.replace(/ or verified Career Memory/gi, "").replace(
+          / nor verified Career Memory/gi,
+          ""
+        );
+
   const prompt = `${workflowGoal}
 
 ### STRICT TRUTHFULNESS & WRITING RULES
 1. NEVER invent numbers, percentages, dollar figures, companies, job titles, dates, degrees, or unverified skills.
-2. Only include numeric claims that exist in the Active Resume, the top-K Verified Career Memory cards below, or what the candidate explicitly confirms during this chat.
-3. Follow FlowFRU's Writing Rubric for tailored bullets:
-${WRITING_RUBRIC}
+2. Only include numeric claims that exist in the resume${
+    selectedMemories.length > 0 ? ", the verified experience context cards below," : ""
+  } or what the candidate explicitly confirms during this chat.
+3. Follow this Writing Rubric for tailored bullets:
+${webAiWritingRubric}
 ${sectionLocks}${onePageNote}
 
 ${jobSection}
 
 ${keywordSection}
-
-### TOP-K JOB-RANKED VERIFIED CAREER MEMORY (${depth === "deep" ? "Deep · Top 6" : "Quick · Top 3"})
-${formatRankedMemoriesForPrompt(selectedMemories, totalVerifiedMemories, topKLimit)}
-${notesSection}
-### CANDIDATE'S ACTIVE RESUME (${sanitizePromptInput(input.activeResume?.name?.trim() || "Active Resume")})
+${memoriesSection}${notesSection}
+### CANDIDATE RESUME (PERSONAL CONTACT INFO OMITTED)
 ${resumeBlock}
+${readOnlyQualificationsSection}
+### CLOSING STRUCTURED JSON OUTPUT
+${
+  isQuickTailor
+    ? "Output ONE valid JSON object inside a ```json``` code block matching this exact schema:"
+    : "When full context is gathered or the candidate says they are ready, output ONE valid JSON object inside a ```json``` code block matching this exact schema:"
+}
+${buildOutputSchemaBlock(input.mode, depth, allowedSections)}
 
-### REQUIRED CLOSING JSON FORMAT (FOR FLOWFRU PASTE-BACK IMPORTER)
-At the end of the interview, output ONE valid JSON object inside a \`\`\`json\`\`\` code block matching this exact schema:
-${buildOutputSchemaBlock(input.mode, allowedSections)}
-
-Start now by asking ONLY Question 1 (concise, specific to the gaps above).`;
+${closingDirective}`;
 
   const estimatedTokens = Math.ceil(prompt.length / 4);
 
@@ -662,11 +848,95 @@ export function parseAndValidateWebAiImport(
     const baseStructured = options.baseStructured ?? null;
 
     if (baseStructured) {
+      const rawContact =
+        resumeObj.contact &&
+        typeof resumeObj.contact === "object" &&
+        !Array.isArray(resumeObj.contact)
+          ? (resumeObj.contact as Record<string, unknown>)
+          : null;
+      const hasAnyContactValue = Boolean(
+        rawContact &&
+          ["fullName", "email", "phone", "location", "linkedin", "website"].some(
+            (key) => typeof rawContact[key] === "string" && rawContact[key].trim().length > 0
+          )
+      );
+
+      const mergedExperience = Array.isArray(resumeObj.experience)
+        ? resumeObj.experience.map((item, idx) => {
+            if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+            const rec = item as Record<string, unknown>;
+            const baseEntry =
+              baseStructured.experience.find(
+                (e) => typeof rec.id === "string" && e.id === rec.id
+              ) ?? baseStructured.experience[idx];
+            if (!baseEntry) return rec;
+            return {
+              ...baseEntry,
+              ...rec,
+              title:
+                typeof rec.title === "string" && rec.title.trim()
+                  ? rec.title
+                  : baseEntry.title,
+              company:
+                typeof rec.company === "string" && rec.company.trim()
+                  ? rec.company
+                  : baseEntry.company,
+              location:
+                typeof rec.location === "string" && rec.location.trim()
+                  ? rec.location
+                  : baseEntry.location,
+              startDate:
+                typeof rec.startDate === "string" && rec.startDate.trim()
+                  ? rec.startDate
+                  : baseEntry.startDate,
+              endDate:
+                typeof rec.endDate === "string" && rec.endDate.trim()
+                  ? rec.endDate
+                  : baseEntry.endDate,
+              current:
+                typeof rec.current === "boolean" ? rec.current : baseEntry.current,
+            };
+          })
+        : baseStructured.experience;
+
+      const mergedProjects = Array.isArray(resumeObj.projects)
+        ? resumeObj.projects.map((item, idx) => {
+            if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+            const rec = item as Record<string, unknown>;
+            const baseEntry =
+              baseStructured.projects.find(
+                (p) => typeof rec.id === "string" && p.id === rec.id
+              ) ?? baseStructured.projects[idx];
+            if (!baseEntry) return rec;
+            return {
+              ...baseEntry,
+              ...rec,
+              name:
+                typeof rec.name === "string" && rec.name.trim()
+                  ? rec.name
+                  : baseEntry.name,
+              role:
+                typeof rec.role === "string" && rec.role.trim()
+                  ? rec.role
+                  : baseEntry.role,
+              startDate:
+                typeof rec.startDate === "string" && rec.startDate.trim()
+                  ? rec.startDate
+                  : baseEntry.startDate,
+              endDate:
+                typeof rec.endDate === "string" && rec.endDate.trim()
+                  ? rec.endDate
+                  : baseEntry.endDate,
+              url:
+                typeof rec.url === "string" && rec.url.trim()
+                  ? rec.url
+                  : baseEntry.url,
+            };
+          })
+        : baseStructured.projects;
+
       const candidateNormalized = normalizeStructuredResume({
-        contact:
-          resumeObj.contact && typeof resumeObj.contact === "object"
-            ? resumeObj.contact
-            : baseStructured.contact,
+        contact: hasAnyContactValue ? rawContact : baseStructured.contact,
         summary:
           typeof resumeObj.summary === "string" && resumeObj.summary.trim()
             ? resumeObj.summary
@@ -674,15 +944,12 @@ export function parseAndValidateWebAiImport(
         skills: Array.isArray(resumeObj.skills)
           ? resumeObj.skills
           : baseStructured.skills,
-        experience: Array.isArray(resumeObj.experience)
-          ? resumeObj.experience
-          : baseStructured.experience,
-        education: Array.isArray(resumeObj.education)
-          ? resumeObj.education
-          : baseStructured.education,
-        projects: Array.isArray(resumeObj.projects)
-          ? resumeObj.projects
-          : baseStructured.projects,
+        experience: mergedExperience,
+        education:
+          Array.isArray(resumeObj.education) && resumeObj.education.length > 0
+            ? resumeObj.education
+            : baseStructured.education,
+        projects: mergedProjects,
         certifications: baseStructured.certifications,
         languages: baseStructured.languages,
       });

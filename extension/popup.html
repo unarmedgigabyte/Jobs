@@ -32,6 +32,15 @@
         >
           Disconnect
         </button>
+        <button
+          id="btn-close-drawer"
+          type="button"
+          class="icon-btn hidden"
+          title="Close FlowFRU drawer"
+          aria-label="Close FlowFRU drawer"
+        >
+          ✕
+        </button>
       </div>
     </header>
 
@@ -67,7 +76,7 @@
         </ul>
 
         <div id="consent-pending-handoff" class="notice notice-info hidden">
-          A 1-click connection from FlowFRU <code>/profile</code> is waiting and will complete automatically once you continue.
+          A 1-click connection from FlowFRU is waiting and will complete automatically once you continue.
         </div>
 
         <label class="optin-box" for="consent-eeo-opt-in">
@@ -87,64 +96,41 @@
         </button>
       </section>
 
-      <!-- View 2: Connect to FlowFRU -->
+      <!-- View 2: Signed-Out Auth Handoff (URL-free) -->
       <section id="view-connect" class="card hidden" aria-labelledby="connect-heading">
-        <span class="pill pill-sky">Connect FlowFRU</span>
+        <span class="pill pill-sky">FlowFRU Account</span>
         <h2 id="connect-heading" class="section-title">
-          Pair Your Browser Extension
+          Sign in to connect FlowFRU
         </h2>
         <p class="body-text">
-          Sign into FlowFRU in this browser for automatic silent connection, or manage tokens in FlowFRU <code>/settings</code>.
+          Sign in with email or Google on FlowFRU and this extension will pair automatically with your account.
         </p>
 
+        <div id="connect-error" class="notice notice-error hidden" role="alert"></div>
+
         <button
-          id="btn-auto-connect"
+          id="btn-sign-in-flowfru"
           type="button"
           class="btn btn-primary btn-full"
         >
-          Auto-Connect with FlowFRU Session
+          Sign in to FlowFRU
         </button>
 
         <button
-          id="btn-open-profile-connect"
+          id="btn-sign-up-flowfru"
           type="button"
           class="btn btn-secondary btn-full"
         >
-          Open FlowFRU /settings
+          Sign up
         </button>
 
-        <div class="divider"><span>or paste token manually</span></div>
-
-        <form id="form-connect" class="stack">
-          <label class="field">
-            <span>FlowFRU App URL</span>
-            <input
-              id="input-app-base-url"
-              type="url"
-              value="http://localhost:3000"
-              placeholder="http://localhost:3000"
-              required
-            />
-          </label>
-
-          <label class="field">
-            <span>Extension Token</span>
-            <input
-              id="input-extension-token"
-              type="password"
-              autocomplete="off"
-              spellcheck="false"
-              placeholder="ffru_ext_..."
-              required
-            />
-          </label>
-
-          <div id="connect-error" class="notice notice-error hidden" role="alert"></div>
-
-          <button id="btn-connect-token" type="submit" class="btn btn-primary btn-full">
-            Verify &amp; Connect
-          </button>
-        </form>
+        <button
+          id="btn-check-connection"
+          type="button"
+          class="link-btn"
+        >
+          Already signed in? Check connection
+        </button>
       </section>
 
       <!-- View 3: Connected Workspace (Application Autofill + External Job Scanner) -->
@@ -160,33 +146,33 @@
           </div>
         </div>
 
-        <!-- Conditional Human-in-the-Loop Web AI Capture Card (visible only on Gemini / ChatGPT / Claude tabs) -->
+        <!-- Conditional Web AI Tailored CV Handoff Card (visible only on Gemini / ChatGPT / Claude tabs) -->
         <section id="panel-web-ai" class="card hidden" aria-labelledby="web-ai-heading">
           <div class="card-header">
             <div>
-              <h2 id="web-ai-heading" class="section-title">Web AI Capture</h2>
+              <h2 id="web-ai-heading" class="section-title">Tailored CV Handoff</h2>
               <p id="web-ai-provider-badge" class="status-secondary">Active Web AI tab detected</p>
             </div>
             <span class="pill pill-sky">Click-Only</span>
           </div>
 
           <p class="body-text">
-            Capture structured Career Memory cards and tailored output from your active chat response on demand. FlowFRU never sends chat messages automatically.
+            When your AI chat outputs the closing JSON block, click below to upload your tailored CV and Career Memory cards to FlowFRU for 1-click confirmation. FlowFRU never sends chat messages automatically.
           </p>
 
           <div id="web-ai-error" class="notice notice-error hidden" role="alert"></div>
 
           <button id="btn-capture-web-ai" type="button" class="btn btn-primary btn-full">
-            Capture to FlowFRU
+            Finish and upload to your profile
           </button>
 
           <div id="web-ai-result" class="result-card hidden" role="status">
             <div class="result-header">
-              <span id="web-ai-result-badge" class="pill pill-emerald">Captured</span>
-              <span id="web-ai-result-text" class="result-title">Ready for review in FlowFRU</span>
+              <span id="web-ai-result-badge" class="pill pill-emerald">CV info saved</span>
+              <span id="web-ai-result-text" class="result-title">CV info saved — return to FlowFRU to confirm.</span>
             </div>
             <button id="btn-review-web-ai" type="button" class="btn btn-secondary btn-full">
-              Review in FlowFRU →
+              Open FlowFRU →
             </button>
           </div>
         </section>

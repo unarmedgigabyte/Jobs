@@ -327,7 +327,7 @@ test("Slice 1: additive original-.docx migration is registered and onboarding/or
   }
 });
 
-test("Slice 2: live CV viewer (PaperResumeCanvas & CvSplitEditor) renders exact standard PDF aspect ratios (8.5 x 11 Letter and A4) with style DNA and page-size selector", async () => {
+test("Slice 2: live CV viewer (PaperResumeCanvas & CvSplitEditor) standardizes on US Letter (8.5 x 11) with style DNA and thin 2-line export card (ADR-0010)", async () => {
   const React = (await import("react")).default;
   (globalThis as { React?: typeof React }).React = React;
   const { renderToStaticMarkup } = await import("react-dom/server");
@@ -340,7 +340,6 @@ test("Slice 2: live CV viewer (PaperResumeCanvas & CvSplitEditor) renders exact 
   const letterHtml = renderToStaticMarkup(
     React.createElement(PaperResumeCanvas, {
       content: sampleMarkdown,
-      onChange: () => {},
     })
   );
   assert.match(letterHtml, /data-testid="cv-paper-page"/);
@@ -354,11 +353,10 @@ test("Slice 2: live CV viewer (PaperResumeCanvas & CvSplitEditor) renders exact 
   );
   assert.match(letterHtml, /data-testid="cv-single-page-guide"/);
 
-  // 2. A4 (210 x 297 mm) + styleProfile accent/font propagation
-  const a4Html = renderToStaticMarkup(
+  // 2. Style DNA accent/font propagation standardized on US Letter even if styleProfile.pageSize was a4
+  const styledHtml = renderToStaticMarkup(
     React.createElement(PaperResumeCanvas, {
       content: sampleMarkdown,
-      pageSize: "a4",
       styleProfile: {
         accentColor: "#1d4ed8",
         textColor: "#1e293b",
@@ -368,21 +366,20 @@ test("Slice 2: live CV viewer (PaperResumeCanvas & CvSplitEditor) renders exact 
         headingStyle: "uppercase-rule",
         pageSize: "a4",
       },
-      onChange: () => {},
     })
   );
-  assert.match(a4Html, /data-page-size="a4"/);
-  assert.match(a4Html, /data-aspect-ratio="210 \/ 297"/);
-  assert.match(a4Html, /aspect-ratio:\s*210\s*\/\s*297/);
-  assert.match(a4Html, /font-serif/);
-  assert.match(a4Html, /#1d4ed8/i);
+  assert.match(styledHtml, /data-page-size="letter"/);
+  assert.match(styledHtml, /data-aspect-ratio="8\.5 \/ 11"/);
+  assert.match(styledHtml, /aspect-ratio:\s*8\.5\s*\/\s*11/);
+  assert.match(styledHtml, /font-serif/);
+  assert.match(styledHtml, /#1d4ed8/i);
 
-  // 3. CvSplitEditor renders Letter / A4 switcher and inherits profile.styleProfile.pageSize
+  // 3. CvSplitEditor removes Letter/A4 switcher and renders US Letter with style DNA
   const editorHtml = renderToStaticMarkup(
     React.createElement(CvSplitEditor, {
       profile: {
         id: "prof-a4",
-        name: "Elena A4 Resume",
+        name: "Elena Letter Resume",
         targetRole: "Senior Data Analyst",
         content: sampleMarkdown,
         parsedSkills: ["SQL", "Python"],
@@ -412,11 +409,9 @@ test("Slice 2: live CV viewer (PaperResumeCanvas & CvSplitEditor) renders exact 
       onSyncToProfile: () => {},
     })
   );
-  assert.match(editorHtml, /aria-label="Paper size"/);
-  assert.match(editorHtml, /Letter/);
-  assert.match(editorHtml, /A4/);
-  assert.match(editorHtml, /data-page-size="a4"/);
-  assert.match(editorHtml, /aspect-ratio:\s*210\s*\/\s*297/);
+  assert.equal(editorHtml.includes('aria-label="Paper size"'), false);
+  assert.match(editorHtml, /data-page-size="letter"/);
+  assert.match(editorHtml, /aspect-ratio:\s*8\.5\s*\/\s*11/);
 });
 
 /**
@@ -684,16 +679,16 @@ test("Slice 5: Tier 3 style-matched HTML/CSS layout clone honors repaired PDF st
     styleProfile: repairedStyle,
   });
 
-  assert.equal(clone.pageSize, "a4");
+  assert.equal(clone.pageSize, "letter");
   assert.match(clone.html, /<!DOCTYPE html>/i);
-  assert.match(clone.css, /@page\s*\{[^}]*210mm\s+297mm/);
+  assert.match(clone.css, /@page\s*\{[^}]*8\.5in\s+11in/);
   assert.match(clone.css, /--cv-accent:\s*#0f766e/i);
-  assert.match(clone.css, /--cv-aspect-ratio:\s*210 \/ 297/);
+  assert.match(clone.css, /--cv-aspect-ratio:\s*8\.5 \/ 11/);
   assert.match(clone.css, /Georgia/);
   assert.match(clone.css, /grid-template-columns/);
   assert.match(clone.css, /border-left:\s*3\.5pt solid var\(--cv-accent\)/);
   assert.match(clone.html, /data-layout="two-column"/);
-  assert.match(clone.html, /data-page-size="a4"/);
+  assert.match(clone.html, /data-page-size="letter"/);
   assert.match(clone.html, /data-heading-style="accent-bar"/);
   assert.match(clone.html, /data-font-family="serif"/);
   // XSS-safe escaping & zero raw markdown
@@ -702,16 +697,17 @@ test("Slice 5: Tier 3 style-matched HTML/CSS layout clone honors repaired PDF st
   assert.equal(clone.html.includes("**Senior Data Analyst**"), false);
   assert.ok(clone.html.includes("Senior Data Analyst"));
 
-  // Matching ATS Vector PDF output honors A4 dimensions + serif font + teal accent color
+  // Matching ATS Vector PDF output standardizes on US Letter + preserves serif font + teal accent color
   const { doc, htmlClone } = renderHtmlCloneToAtsVectorPdf(structured, {
     styleProfile: repairedStyle,
     candidateName: "Elena Morales",
     jobTitle: "Senior Data Analyst",
   });
-  assert.equal(htmlClone.pageSize, "a4");
+  assert.equal(htmlClone.pageSize, "letter");
   assert.ok(
-    doc.internal.pageSize.getHeight() > 830,
-    `Expected A4 page height (~841.89pt), got ${doc.internal.pageSize.getHeight()}`
+    Math.abs(doc.internal.pageSize.getWidth() - 612) <= 1 &&
+      Math.abs(doc.internal.pageSize.getHeight() - 792) <= 1,
+    `Expected US Letter page dimensions (612 x 792 pt), got ${doc.internal.pageSize.getWidth()} x ${doc.internal.pageSize.getHeight()}`
   );
 
   const pdfBytes = Buffer.from(doc.output("arraybuffer"));
@@ -772,19 +768,23 @@ test("Slice 6: 3-tier export fidelity end-to-end via handleDownloadResumePdf (Ti
   );
   assert.equal(pdfUploadRes.status, 200);
 
-  // Tier 1: Unedited .pdf returns exact original binary byte-for-byte
-  const tier1Res = await handleDownloadResumePdf(
+  // Unedited .pdf renders style-matched US Letter ATS Vector PDF (ADR-0010: no Tier-1 raw PDF passthrough)
+  const uneditedPdfRes = await handleDownloadResumePdf(
     new Request(`http://localhost/api/resumes/${pdfProfileId}/pdf`),
     pdfProfileId,
     { supabase: supabase as never }
   );
-  assert.equal(tier1Res.status, 200);
-  assert.equal(tier1Res.headers.get("content-type"), "application/pdf");
-  assert.equal(tier1Res.headers.get("x-flowfru-pdf-source"), "original");
-  assert.equal(tier1Res.headers.get("x-flowfru-export-tier"), "tier1-pdf-passthrough");
-  assert.deepEqual(Buffer.from(await tier1Res.arrayBuffer()), originalPdfBytes);
+  assert.equal(uneditedPdfRes.status, 200);
+  assert.equal(uneditedPdfRes.headers.get("content-type"), "application/pdf");
+  assert.equal(uneditedPdfRes.headers.get("x-flowfru-pdf-source"), "vector-styled");
+  assert.equal(uneditedPdfRes.headers.get("x-flowfru-export-tier"), "wysiwyg-letter-vector");
+  const uneditedPdfBuf = Buffer.from(await uneditedPdfRes.arrayBuffer());
+  assert.notDeepEqual(uneditedPdfBuf, originalPdfBytes);
+  const rawUnedited = uneditedPdfBuf.toString("latin1");
+  assert.match(rawUnedited, /\/F(?:9|10)\s+[\d.]+\s+Tf/);
+  assert.match(rawUnedited, /0\.05\d*\s+0\.46\d*\s+0\.43\d*\s+(?:rg|RG)/);
 
-  // Edit the .pdf Resume Profile -> triggers Tier 3
+  // Edit the .pdf Resume Profile -> same style-matched US Letter WYSIWYG export
   const editPdfRes = await handleUpdateResumeProfile(
     new Request(`http://localhost/api/resumes/${pdfProfileId}`, {
       method: "PATCH",
@@ -798,7 +798,7 @@ test("Slice 6: 3-tier export fidelity end-to-end via handleDownloadResumePdf (Ti
   );
   assert.equal(editPdfRes.status, 200);
 
-  // Tier 3 HTML clone output
+  // HTML clone output standardized on US Letter
   const tier3HtmlRes = await handleDownloadResumePdf(
     new Request(`http://localhost/api/resumes/${pdfProfileId}/pdf?format=html`),
     pdfProfileId,
@@ -806,16 +806,16 @@ test("Slice 6: 3-tier export fidelity end-to-end via handleDownloadResumePdf (Ti
   );
   assert.equal(tier3HtmlRes.status, 200);
   assert.match(tier3HtmlRes.headers.get("content-type") ?? "", /text\/html/i);
-  assert.equal(tier3HtmlRes.headers.get("x-flowfru-export-tier"), "tier3-html-clone");
+  assert.equal(tier3HtmlRes.headers.get("x-flowfru-export-tier"), "wysiwyg-letter-html");
   const cloneHtml = await tier3HtmlRes.text();
-  assert.match(cloneHtml, /data-page-size="a4"/);
+  assert.match(cloneHtml, /data-page-size="letter"/);
   assert.match(cloneHtml, /data-layout="two-column"/);
   assert.match(cloneHtml, /data-heading-style="accent-bar"/);
   assert.match(cloneHtml, /#0f766e/i);
   assert.match(cloneHtml, /Georgia/);
   assert.ok(cloneHtml.includes("Edited PDF summary with Snowflake &amp; dbt."));
 
-  // Tier 3 ATS Vector PDF output
+  // Edited ATS Vector PDF output
   const tier3PdfRes = await handleDownloadResumePdf(
     new Request(`http://localhost/api/resumes/${pdfProfileId}/pdf`),
     pdfProfileId,
@@ -823,7 +823,7 @@ test("Slice 6: 3-tier export fidelity end-to-end via handleDownloadResumePdf (Ti
   );
   assert.equal(tier3PdfRes.status, 200);
   assert.equal(tier3PdfRes.headers.get("x-flowfru-pdf-source"), "vector-styled");
-  assert.equal(tier3PdfRes.headers.get("x-flowfru-export-tier"), "tier3-html-clone");
+  assert.equal(tier3PdfRes.headers.get("x-flowfru-export-tier"), "wysiwyg-letter-vector");
   const tier3PdfBuf = Buffer.from(await tier3PdfRes.arrayBuffer());
   assert.notDeepEqual(tier3PdfBuf, originalPdfBytes);
   const rawTier3 = tier3PdfBuf.toString("latin1");
@@ -938,7 +938,7 @@ test("Slice 6: 3-tier export fidelity end-to-end via handleDownloadResumePdf (Ti
   );
   assert.equal(editDocxRes.status, 200);
 
-  // Tier 2 PDF download renders patched .docx cleanly
+  // Edited .docx PDF download renders style-matched US Letter ATS Vector PDF (ADR-0010)
   const tier2PdfRes = await handleDownloadResumePdf(
     new Request(`http://localhost/api/resumes/${docxProfileId}/pdf`),
     docxProfileId,
@@ -946,8 +946,8 @@ test("Slice 6: 3-tier export fidelity end-to-end via handleDownloadResumePdf (Ti
   );
   assert.equal(tier2PdfRes.status, 200);
   assert.equal(tier2PdfRes.headers.get("content-type"), "application/pdf");
-  assert.equal(tier2PdfRes.headers.get("x-flowfru-pdf-source"), "docx-patched");
-  assert.equal(tier2PdfRes.headers.get("x-flowfru-export-tier"), "tier2-docx-patched");
+  assert.equal(tier2PdfRes.headers.get("x-flowfru-pdf-source"), "vector-styled");
+  assert.equal(tier2PdfRes.headers.get("x-flowfru-export-tier"), "wysiwyg-letter-vector");
   const tier2PdfBuf = Buffer.from(await tier2PdfRes.arrayBuffer());
   const tier2Parser = new PDFParse({ data: tier2PdfBuf });
   try {
