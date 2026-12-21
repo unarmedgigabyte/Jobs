@@ -6,15 +6,9 @@ Built with Next.js, TypeScript, Tailwind CSS, and Supabase. It pulls job posting
 
 ## Project layout
 
-- `src/` - Next.js app, API routes, job ingestion, scoring, and CV editor
+- `src/` - Next.js app, API routes, job ingestion, scoring, CV editor and AI Harness
 - `extension/` - Manifest V3 browser extension for Chrome, Edge, and Firefox
 - `supabase/migrations/` - Postgres schema and RLS migrations
 - `scripts/` - Job sync, DB setup/verification, and extension build scripts
 - `tests/` - Automated test suite
 
-## Commands
-
-- `npm test` - Run the test suite
-- `npm run build` - Production build
-- `npm run build:extension` - Build Chrome and Firefox extension packages in `dist/`
-- `npm run sync` - Run the job ingestion script locally
