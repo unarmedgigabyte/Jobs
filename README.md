@@ -12,30 +12,6 @@ Built with Next.js, TypeScript, Tailwind CSS, and Supabase. It pulls job posting
 - `scripts/` - Job sync, DB setup/verification, and extension build scripts
 - `tests/` - Automated test suite
 
-## Local setup
-
-Install dependencies:
-
-```bash
-npm install
-```
-
-Create `.env.local` with your Supabase project keys and encryption secret:
-
-```env
-NEXT_PUBLIC_SUPABASE_URL=https://your-project.supabase.co
-NEXT_PUBLIC_SUPABASE_ANON_KEY=your-anon-key
-SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
-ENCRYPTION_MASTER_KEY=your-32-byte-hex-key
-NEXT_PUBLIC_SITE_URL=http://localhost:3000
-```
-
-Apply the SQL files in `supabase/migrations/` in chronological order (via the Supabase SQL editor or CLI), then start the dev server:
-
-```bash
-npm run dev
-```
-
 ## Commands
 
 - `npm test` - Run the test suite
