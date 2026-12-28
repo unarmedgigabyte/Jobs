@@ -76,8 +76,10 @@ test("Manual Job Entry stores a pasted posting with zero outbound fetches and sh
   assert.ok(row.hub);
   assert.ok(row.required_skills.includes("SQL"));
 
-  const feed = await queryPublicJobs({}, client);
-  assert.ok(feed.jobs.some((job) => job.id === row.id));
+  const recommendedFeed = await queryPublicJobs({}, client);
+  assert.equal(recommendedFeed.jobs.some((job) => job.id === row.id), false);
+  const externalFeed = await queryPublicJobs({ tab: "external" }, client);
+  assert.ok(externalFeed.jobs.some((job) => job.id === row.id));
 });
 
 test("Manual Job Entry never fetches the submitted URL, even for private-network addresses", async () => {
@@ -157,9 +159,13 @@ test("Manual Job Entry deduplicates on canonical URL and never overwrites anothe
   assert.equal(store.tables.job_postings[0].submitted_by_user_id, alice.id);
   assert.equal(store.tables.job_postings[1].submitted_by_user_id, bob.id);
 
-  const bobFeedAfter = await queryPublicJobs({}, store.asUser(bob.id));
-  assert.equal(bobFeedAfter.jobs.some((j) => j.submittedByUserId === alice.id), false);
-  assert.equal(bobFeedAfter.jobs.some((j) => j.submittedByUserId === bob.id), true);
+  const bobRecommendedAfter = await queryPublicJobs({}, store.asUser(bob.id));
+  assert.equal(bobRecommendedAfter.jobs.some((j) => j.submittedByUserId === alice.id), false);
+  assert.equal(bobRecommendedAfter.jobs.some((j) => j.submittedByUserId === bob.id), false);
+
+  const bobExternalAfter = await queryPublicJobs({ tab: "external" }, store.asUser(bob.id));
+  assert.equal(bobExternalAfter.jobs.some((j) => j.submittedByUserId === alice.id), false);
+  assert.equal(bobExternalAfter.jobs.some((j) => j.submittedByUserId === bob.id), true);
 });
 
 test("Manual Job Entry accepts unclassified roles without rejecting with 400 and honors optional user-supplied sector", async () => {

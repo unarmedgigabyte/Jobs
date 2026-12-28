@@ -201,12 +201,18 @@ test("Slice 7: Side Panel UI exposes stripped-down Application Autofill controls
   assert.ok(popupJs.includes("FLOWFRU_AUTOFILL_INSERT_ANSWER"));
   assert.ok(popupJs.includes("Save to Career Memory"));
   assert.ok(popupJs.includes("Insert Answer"));
-  assert.ok(popupJs.includes("autofill-runtime.js"));
+  const bgControllerJs = readFileSync(
+    path.join(EXTENSION_DIR, "lib", "background-controller.js"),
+    "utf8"
+  );
+  assert.ok(popupJs.includes("INJECT_AUTOFILL_RUNTIME"));
+  assert.ok(bgControllerJs.includes("autofill-runtime.js"));
   assert.ok(popupJs.includes("chrome.tabs.onActivated"));
   assert.ok(popupJs.includes("chrome.tabs.onUpdated"));
+  assert.ok(popupJs.includes("FLOWFRU_ACTIVE_TAB_UPDATED"));
 
-  // Ticket #78 + #85: multi-frame injection (allFrames: true) & AutoFill stays clickable even when standardFieldCount === 0
-  assert.ok(popupJs.includes("allFrames: true"));
+  // Ticket #78 + #85: multi-frame injection (allFrames: true) in background & AutoFill stays clickable even when standardFieldCount === 0
+  assert.ok(bgControllerJs.includes("allFrames: true"));
   assert.ok(
     !/btnFillStep\.disabled\s*=\s*scan\.standardFieldCount\s*===\s*0/.test(popupJs),
     "AutoFill must remain clickable even when initial scan finds 0 standard fields"

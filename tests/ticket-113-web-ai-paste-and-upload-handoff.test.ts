@@ -1010,7 +1010,12 @@ test("Ticket #113 Slice 3: E2E Finish and upload to your profile across Gemini/C
   );
   assert.ok(popupJs.includes("UPLOAD_PENDING_TAILORED_CV"));
   assert.ok(popupJs.includes("CV info saved"));
-  assert.ok(popupJs.includes("extractWebAiOutputFromPage"));
+  assert.ok(popupJs.includes("CAPTURE_WEB_AI"));
+  const bgControllerJs = readFileSync(
+    path.join(EXTENSION_DIR, "lib", "background-controller.js"),
+    "utf8"
+  );
+  assert.ok(bgControllerJs.includes("extractWebAiOutputFromPage"));
 
   const { buildExtensionTargets } = await import("../scripts/build-extension");
   const tempRoot = mkdtempSync(path.join(os.tmpdir(), "flowfru-t113-build-"));

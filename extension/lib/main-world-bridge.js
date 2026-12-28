@@ -221,6 +221,164 @@
     return found;
   }
 
+  function findReactFiberKey(el) {
+    if (!el || typeof el !== "object") return null;
+    try {
+      const keys = Object.keys(el);
+      return (
+        keys.find((k) => k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$")) ||
+        null
+      );
+    } catch {
+      return null;
+    }
+  }
+
+  function findReactPropsKey(el) {
+    if (!el || typeof el !== "object") return null;
+    try {
+      return Object.keys(el).find((k) => k.startsWith("__reactProps$")) || null;
+    } catch {
+      return null;
+    }
+  }
+
+  function findReactSelectInstance(el) {
+    const fiberKey = findReactFiberKey(el);
+    if (!fiberKey) return null;
+    let fiber = el[fiberKey];
+    for (let depth = 0; depth < 30 && fiber; depth++) {
+      const stateNode = fiber.stateNode;
+      if (stateNode && typeof stateNode === "object") {
+        const candidate = stateNode.select || stateNode;
+        if (
+          candidate &&
+          typeof candidate.setValue === "function" &&
+          candidate.props &&
+          Array.isArray(candidate.props.options)
+        ) {
+          return candidate;
+        }
+      }
+      const props = fiber.memoizedProps || fiber.pendingProps;
+      if (props && typeof props.setValue === "function" && Array.isArray(props.options)) {
+        return { setValue: props.setValue, props };
+      }
+      fiber = fiber.return;
+    }
+    return null;
+  }
+
+  function flattenReactSelectOptions(options) {
+    const out = [];
+    if (!Array.isArray(options)) return out;
+    for (const item of options) {
+      if (!item || typeof item !== "object") continue;
+      if (Array.isArray(item.options)) {
+        out.push(...flattenReactSelectOptions(item.options));
+      } else {
+        out.push(item);
+      }
+    }
+    return out;
+  }
+
+  function tryReactSelectFiberSelect(el, targetValue) {
+    const selectInstance = findReactSelectInstance(el);
+    if (!selectInstance) return null;
+    const flatOptions = flattenReactSelectOptions(selectInstance.props.options);
+    if (flatOptions.length === 0) return null;
+
+    const targetClean = cleanText(targetValue);
+    if (!targetClean) return null;
+
+    const readOptLabel = (opt) =>
+      cleanText(opt.label ?? opt.descriptor ?? opt.name ?? opt.text ?? opt.value ?? "");
+    const readOptValue = (opt) => cleanText(opt.value ?? "");
+
+    let matched = flatOptions.find(
+      (opt) => readOptLabel(opt) === targetClean || readOptValue(opt) === targetClean
+    );
+    if (!matched && targetClean.length >= 3) {
+      matched = flatOptions.find((opt) => {
+        const lbl = readOptLabel(opt);
+        return lbl.length >= 3 && (lbl.includes(targetClean) || targetClean.includes(lbl));
+      });
+    }
+    if (!matched) return null;
+
+    try {
+      selectInstance.setValue(matched, "select-option");
+      return {
+        ok: true,
+        matched: true,
+        via: "react-select-fiber",
+        selectedText: String(matched.label ?? matched.name ?? matched.value ?? targetValue),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  function invokeReactOptionFiber(optionEl, anchorEl) {
+    const fiberKey = findReactFiberKey(optionEl);
+    if (!fiberKey) return false;
+    let fiber = optionEl[fiberKey];
+    for (let depth = 0; depth < 15 && fiber; depth++) {
+      const props = fiber.memoizedProps || fiber.pendingProps;
+      if (props && props.data && props.data.value !== undefined) {
+        const selectInstance = anchorEl ? findReactSelectInstance(anchorEl) : null;
+        if (selectInstance) {
+          try {
+            selectInstance.setValue(props.data, "select-option");
+            return true;
+          } catch {
+            // Fall through to onClick
+          }
+        }
+      }
+      if (props && typeof props.onClick === "function") {
+        try {
+          props.onClick({ preventDefault() {}, stopPropagation() {} });
+          return true;
+        } catch {
+          // Ignore and continue walking
+        }
+      }
+      if (props && props.innerProps && typeof props.innerProps.onClick === "function") {
+        try {
+          props.innerProps.onClick({ preventDefault() {}, stopPropagation() {} });
+          return true;
+        } catch {
+          // Ignore and continue walking
+        }
+      }
+      fiber = fiber.return;
+    }
+    return false;
+  }
+
+  function invokeReactPropsChange(el, strVal) {
+    const propsKey = findReactPropsKey(el);
+    if (!propsKey) return false;
+    const props = el[propsKey];
+    if (!props || typeof props.onChange !== "function") return false;
+    try {
+      const synthetic = {
+        target: el,
+        currentTarget: el,
+        type: "change",
+        preventDefault() {},
+        stopPropagation() {},
+        nativeEvent: { target: el, currentTarget: el, type: "change", data: strVal },
+      };
+      props.onChange(synthetic);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * Sets a controlled input/textarea/select/contenteditable value using the
    * page-world native property descriptor, resets React's `_valueTracker` when
@@ -296,15 +454,25 @@
       composed: true,
     });
 
+    // Workday / React 17+ controlled input reinforcement via __reactProps$ when value drifted back
+    const reactPropsUsed =
+      !el.isContentEditable && String(el.value || "") !== strVal
+        ? (() => {
+            if (nativeSetter) nativeSetter.call(el, strVal);
+            else el.value = strVal;
+            return invokeReactPropsChange(el, strVal);
+          })()
+        : false;
+
     return {
       ok: true,
-      framework: el._valueTracker ? "react" : isVue ? "vue" : "native",
+      framework: el._valueTracker || reactPropsUsed ? "react" : isVue ? "vue" : "native",
     };
   }
 
   /**
-   * Opens a custom Workday / Ashby / Oracle JET / SAP SuccessFactors dropdown
-   * control and clicks the matching visible option without touching Submit controls.
+   * Opens a custom React-Select / Workday / Ashby / Oracle JET / SAP SuccessFactors
+   * dropdown control and selects the matching option without touching Submit controls.
    */
   function selectCustomDropdownOption(el, targetValue, options = {}) {
     if (!el || isSubmitControl(el)) {
@@ -314,6 +482,13 @@
     const targetClean = cleanText(targetValue);
     if (!targetClean) {
       return { ok: false, error: "Target option value is required." };
+    }
+
+    // Fast path: React-Select Fiber setValue (Greenhouse React / Ashby / Lever custom selects)
+    const fiberResult = tryReactSelectFiberSelect(el, targetValue);
+    if (fiberResult && fiberResult.ok) {
+      emitEvents(el, ["change", "blur"], { composed: true });
+      return fiberResult;
     }
 
     if (typeof el.focus === "function") {
@@ -394,9 +569,12 @@
     }
 
     const chosenText = readText(matched) || String(targetValue);
-    emitEvents(matched, ["mousedown", "mouseup"]);
-    if (typeof matched.click === "function") {
-      matched.click();
+    const fiberHandled = invokeReactOptionFiber(matched, el);
+    if (!fiberHandled) {
+      emitEvents(matched, ["mousedown", "mouseup"]);
+      if (typeof matched.click === "function") {
+        matched.click();
+      }
     }
     if (tag === "INPUT" && cleanText(el.value || "") !== cleanText(chosenText)) {
       setFrameworkControlledValue(el, chosenText, { events: ["input"] });
@@ -406,6 +584,7 @@
     return {
       ok: true,
       matched: true,
+      via: fiberHandled ? "react-option-fiber" : "dom-click",
       selectedText: chosenText,
     };
   }

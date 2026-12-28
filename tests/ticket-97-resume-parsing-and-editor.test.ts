@@ -507,10 +507,13 @@ test("Slice 6: PdfExportBar renders live resolved filenames directly underneath 
     })
   );
 
-  assert.ok(htmlDefault.includes('id="pdf-template"'), "Expected pdf-template selector");
+  assert.ok(
+    htmlDefault.includes('data-testid="pdf-filename-presets"'),
+    "Expected inline PDF filename preset button group"
+  );
   assert.match(
     htmlDefault,
-    /<select[^>]*id="pdf-template"[\s\S]*?<option[^>]*value="name-role"[^>]*>Name - Role<\/option>[\s\S]*?<option[^>]*value="name-company-role"[^>]*selected=""[^>]*>Name - Company - Role<\/option>[\s\S]*?<option[^>]*value="name-resume"[^>]*>Name - Resume<\/option>[\s\S]*?<option[^>]*value="custom"[^>]*>Custom<\/option>/
+    /data-testid="pdf-filename-preset-name-role"[^>]*>Name - Role<\/button>[\s\S]*?data-testid="pdf-filename-preset-name-company-role"[^>]*aria-pressed="true"[^>]*>Name - Company - Role<\/button>[\s\S]*?data-testid="pdf-filename-preset-name-resume"[^>]*>Name - Resume<\/button>[\s\S]*?data-testid="pdf-filename-preset-custom"[^>]*>Custom<\/button>/
   );
 
   // Must NOT use raw uploaded profile.name when contact.fullName is populated
@@ -533,7 +536,7 @@ test("Slice 6: PdfExportBar renders live resolved filenames directly underneath 
   );
   assert.match(
     htmlNameResume,
-    /<option[^>]*value="name-resume"[^>]*selected=""/
+    /data-testid="pdf-filename-preset-name-resume"[^>]*aria-pressed="true"/
   );
   assert.match(
     htmlNameResume,
@@ -552,7 +555,7 @@ test("Slice 6: PdfExportBar renders live resolved filenames directly underneath 
   );
   assert.match(
     htmlCustom,
-    /<option[^>]*value="custom"[^>]*selected=""/
+    /data-testid="pdf-filename-preset-custom"[^>]*aria-pressed="true"/
   );
   assert.match(
     htmlCustom,

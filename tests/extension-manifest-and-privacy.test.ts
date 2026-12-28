@@ -41,13 +41,13 @@ test("Slice 5: manifest.json is valid MV3 with minimal permissions, scoped origi
     ["activeTab", "scripting", "storage", "tabs"]
   );
 
-  // Host permissions scoped strictly to FlowFRU origins + Web AI hosts (never <all_urls> or job boards)
+  // Host permissions include FlowFRU + Web AI + http/https for on-demand cross-origin ATS iframe injection (never persistent <all_urls> content_scripts)
   const hostPerms: string[] = manifest.host_permissions ?? [];
-  assert.ok(hostPerms.length >= 8, "Expected scoped FlowFRU + Web AI host_permissions");
+  assert.ok(hostPerms.length >= 10, "Expected FlowFRU + Web AI + http/https host_permissions");
+  assert.ok(hostPerms.includes("http://*/*"), "Expected http://*/* host_permission for cross-origin ATS iframes");
+  assert.ok(hostPerms.includes("https://*/*"), "Expected https://*/* host_permission for cross-origin ATS iframes");
   for (const perm of hostPerms) {
-    assert.ok(!perm.includes("<all_urls>"), `Forbidden broad host permission: ${perm}`);
-    assert.ok(!perm.includes("*://*/*"), `Forbidden wildcard host permission: ${perm}`);
-    assert.ok(!/linkedin|indeed|glassdoor|occ|computrabajo/i.test(perm));
+    assert.ok(!perm.includes("<all_urls>"), `Prefer explicit http/https over <all_urls>: ${perm}`);
   }
 
   // Content scripts strictly limited to FlowFRU origins across all routes (never <all_urls> or job boards)
@@ -151,8 +151,15 @@ test("Slice 5: popup UI honors first-open consent (EEO OFF by default), Job Clip
   assert.ok(!popupHtml.includes('id="af-eeo-card"'));
   assert.ok(!popupHtml.includes('id="settings-panel"'));
 
-  // On-demand executeScript clipping
-  assert.ok(popupJs.includes("chrome.scripting.executeScript"));
+  // On-demand executeScript clipping proxied through background worker (works inside cross-origin drawer iframe)
+  const bgControllerJs = readFileSync(
+    path.join(EXTENSION_DIR, "lib", "background-controller.js"),
+    "utf8"
+  );
+  assert.ok(popupJs.includes('sendBackgroundMessage("SCAN_JOB_POSTING"'));
+  assert.ok(popupJs.includes('sendBackgroundMessage("INJECT_AUTOFILL_RUNTIME"'));
+  assert.ok(popupJs.includes('sendBackgroundMessage("OPEN_TAB"'));
+  assert.ok(bgControllerJs.includes("chromeApi.scripting.executeScript"));
 
   // Strict web-only tailoring boundary: no CV editor or tailoring UI in extension
   assert.ok(!/edit\s+resume|tailor\s+bullets|generate\s+pdf|jsPDF/i.test(popupHtml));

@@ -388,21 +388,26 @@ test("loadDashboardData exempts user External Jobs from MX filter and 200-row ca
   );
 
   assert.ok(
-    data.jobs.some((j) => j.id === "ana-us-external"),
-    "Ana's non-MX, undated External Job must load despite MX filter and 200-row cap"
+    data.savedJobs.some((j) => j.id === "ana-us-external"),
+    "Ana's non-MX, undated External Job must load in savedJobs despite MX filter and 200-row cap"
   );
   assert.equal(
-    data.jobs.some((j) => j.id === "bob-us-external"),
+    data.jobs.some((j) => j.id === "ana-us-external"),
+    false,
+    "Ana's External Job must NOT pollute the general Recommended feed slice"
+  );
+  assert.equal(
+    data.savedJobs.some((j) => j.id === "bob-us-external"),
     false,
     "Bob's private External Job must not leak into Ana's dashboard"
   );
 
-  const recommended = filterAndScoreDashboardJobs(data.jobs, {
+  const externalVisible = filterAndScoreDashboardJobs(data.savedJobs, {
     locationQuery: "Mexico City",
     candidate: data.candidate,
   });
   assert.ok(
-    recommended.some((j) => j.id === "ana-us-external"),
-    "Recommended feed must surface Ana's External Job even under default Mexico City filter"
+    externalVisible.some((j) => j.id === "ana-us-external"),
+    "External tab must surface Ana's External Job even under default Mexico City filter"
   );
 });

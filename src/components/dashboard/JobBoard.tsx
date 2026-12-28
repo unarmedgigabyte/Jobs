@@ -65,6 +65,7 @@ import {
   computeFeedTabCounts,
   FEED_TAB_DEFINITIONS,
   filterJobsByFeedTab,
+  isExternalJobPosting,
   persistUserJobStateToggle,
   resolveJobState,
   type FeedJobState,
@@ -704,6 +705,9 @@ export function JobBoard({
     });
     setSelectedId(nextSelection.selectedId);
     setSelectedJobSnapshot(nextSelection.selectedJobSnapshot);
+    if (nextSelection.selectedJobSnapshot && isExternalJobPosting(nextSelection.selectedJobSnapshot)) {
+      setActiveFeedTab("external");
+    }
     onSelectionChange?.(Boolean(nextSelection.selectedJobSnapshot));
   }, [externalSelectedJobId, onSelectionChange]);
 
@@ -813,70 +817,114 @@ export function JobBoard({
   return (
     <div className="flex h-full min-w-0 flex-col space-y-4">
       {/* Compact Header Row */}
-      <div className="flex flex-col justify-between gap-3 md:flex-row md:items-center">
-        <div className="min-w-0 flex-1">
-          <h1 className="font-display text-2xl font-bold tracking-tight text-ink">
-            Job Feed
-          </h1>
-          <p className="mt-0.5 flex min-w-0 items-center gap-1 text-xs text-slate">
-            {isGuest ? (
-              <span className="min-w-0">
-                Browsing live Job Postings in{" "}
-                <span className="font-semibold text-sky-deep">Guest Preview</span>.{" "}
-                <Link
-                  href="/signup?next=%2Fdashboard"
-                  className="font-semibold text-sky-deep underline"
+      <div className="min-w-0">
+        <h1 className="font-display text-2xl font-bold tracking-tight text-ink">
+          Job Feed
+        </h1>
+        <p className="mt-0.5 flex min-w-0 items-center gap-1 text-xs text-slate">
+          {isGuest ? (
+            <span className="min-w-0">
+              Browsing live Job Postings in{" "}
+              <span className="font-semibold text-sky-deep">Guest Preview</span>.{" "}
+              <Link
+                href="/signup?next=%2Fdashboard"
+                className="font-semibold text-sky-deep underline"
+              >
+                Sign up free
+              </Link>{" "}
+              for personalized Match Scores &amp; AI tailoring.
+            </span>
+          ) : activeProfile ? (
+            <>
+              <span className="shrink-0">Scoring against Active Resume:</span>
+              <strong
+                data-testid="job-feed-active-resume-name"
+                title={activeProfile.name}
+                className="min-w-0 truncate font-semibold text-sky-deep"
+              >
+                {activeProfile.name}
+              </strong>
+            </>
+          ) : (
+            <span className="min-w-0">
+              No Active Resume yet —{" "}
+              <Link href="/cv-customizer" className="font-semibold text-sky-deep underline">
+                upload or create one
+              </Link>{" "}
+              to see your 0–100 Match Scores.
+            </span>
+          )}
+        </p>
+      </div>
+
+      {/* Single-Line Status Tabs + Add External Job + Sort Controls */}
+      <div
+        data-testid="job-feed-toolbar-row"
+        className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2.5 lg:flex-nowrap"
+      >
+        <div
+          role="tablist"
+          aria-label="Job feed status tabs"
+          className="flex min-w-0 flex-wrap items-center gap-1 lg:flex-nowrap"
+        >
+          {FEED_TAB_DEFINITIONS.map((tab) => {
+            const isActive = activeFeedTab === tab.id;
+            const count =
+              tab.id === "recommended" && totalCount > pageJobs.length
+                ? totalCount
+                : tabCounts[tab.id];
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                data-testid={`feed-tab-${tab.id}`}
+                onClick={() => setActiveFeedTab(tab.id)}
+                className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-semibold transition-all ${
+                  isActive
+                    ? "bg-sky-deep text-white shadow-2xs"
+                    : "border border-line bg-white text-slate hover:border-sky-deep/35 hover:text-ink"
+                }`}
+              >
+                <span>{tab.label}</span>
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                    isActive
+                      ? "bg-white/20 text-white"
+                      : "bg-surface-raised text-slate"
+                  }`}
                 >
-                  Sign up free
-                </Link>{" "}
-                for personalized Match Scores &amp; AI tailoring.
-              </span>
-            ) : activeProfile ? (
-              <>
-                <span className="shrink-0">Scoring against Active Resume:</span>
-                <strong
-                  data-testid="job-feed-active-resume-name"
-                  title={activeProfile.name}
-                  className="min-w-0 truncate font-semibold text-sky-deep"
-                >
-                  {activeProfile.name}
-                </strong>
-              </>
-            ) : (
-              <span className="min-w-0">
-                No Active Resume yet —{" "}
-                <Link href="/cv-customizer" className="font-semibold text-sky-deep underline">
-                  upload or create one
-                </Link>{" "}
-                to see your 0–100 Match Scores.
-              </span>
-            )}
-          </p>
+                  {count}
+                </span>
+              </button>
+            );
+          })}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5 sm:flex-nowrap">
           {!isGuest && onAddJobClick ? (
             <button
               type="button"
               onClick={onAddJobClick}
-              className="rounded-full border border-line bg-white px-3.5 py-1.5 text-xs font-semibold text-sky-deep transition-colors hover:border-sky-deep/40 hover:bg-sky-soft/45"
+              className="whitespace-nowrap rounded-full border border-line bg-white px-2.5 py-1 text-xs font-semibold text-sky-deep transition-colors hover:border-sky-deep/40 hover:bg-sky-soft/45"
             >
               + Add External Job
             </button>
           ) : (
             <Link
               href={getGuestGatedHref("/dashboard/add-job", isGuest, "signup")}
-              className="rounded-full border border-line bg-white px-3.5 py-1.5 text-xs font-semibold text-sky-deep transition-colors hover:border-sky-deep/40 hover:bg-sky-soft/45"
+              className="whitespace-nowrap rounded-full border border-line bg-white px-2.5 py-1 text-xs font-semibold text-sky-deep transition-colors hover:border-sky-deep/40 hover:bg-sky-soft/45"
             >
               + Add External Job
             </Link>
           )}
 
-          <div className="flex items-center gap-1 rounded-full border border-line bg-white p-1 shadow-2xs">
+          <div className="flex shrink-0 items-center gap-0.5 rounded-full border border-line bg-white p-0.5 shadow-2xs">
             <button
               type="button"
               onClick={() => setSortByMatch(false)}
-              className={`rounded-full px-3.5 py-1 text-xs font-semibold transition-all ${
+              className={`whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-semibold transition-all ${
                 !sortByMatch || isGuest
                   ? "bg-sky-soft text-sky-deep"
                   : "text-slate hover:text-ink"
@@ -887,67 +935,26 @@ export function JobBoard({
             {isGuest ? (
               <Link
                 href="/signup?next=%2Fdashboard"
-                className="rounded-full px-3.5 py-1 text-xs font-semibold text-slate transition-all hover:text-sky-deep"
+                className="whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-semibold text-slate transition-all hover:text-sky-deep"
                 title="Sign up to sort by Match Score"
               >
-                Best Match Score
+                Best Match
               </Link>
             ) : (
               <button
                 type="button"
                 onClick={() => setSortByMatch(true)}
-                className={`rounded-full px-3.5 py-1 text-xs font-semibold transition-all ${
+                className={`whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-semibold transition-all ${
                   sortByMatch
                     ? "bg-sky-soft text-sky-deep"
                     : "text-slate hover:text-ink"
                 }`}
               >
-                Best Match Score
+                Best Match
               </button>
             )}
           </div>
         </div>
-      </div>
-
-      {/* Jobright-Style Status Tabs: Recommended, Liked, Applied, External */}
-      <div
-        role="tablist"
-        aria-label="Job feed status tabs"
-        className="flex flex-wrap items-center gap-1.5 border-b border-line pb-2.5"
-      >
-        {FEED_TAB_DEFINITIONS.map((tab) => {
-          const isActive = activeFeedTab === tab.id;
-          const count =
-            tab.id === "recommended" && totalCount > pageJobs.length
-              ? totalCount
-              : tabCounts[tab.id];
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={isActive}
-              data-testid={`feed-tab-${tab.id}`}
-              onClick={() => setActiveFeedTab(tab.id)}
-              className={`inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-all ${
-                isActive
-                  ? "bg-sky-deep text-white shadow-2xs"
-                  : "border border-line bg-white text-slate hover:border-sky-deep/35 hover:text-ink"
-              }`}
-            >
-              <span>{tab.label}</span>
-              <span
-                className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
-                  isActive
-                    ? "bg-white/20 text-white"
-                    : "bg-surface-raised text-slate"
-                }`}
-              >
-                {count}
-              </span>
-            </button>
-          );
-        })}
       </div>
 
       {/* LinkedIn + Jobright Unified Filter Bar */}

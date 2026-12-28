@@ -18,22 +18,14 @@
  * console logging, and NEVER clicks final Submit buttons.
  */
 
-import {
-  buildClipJobPayload,
-  extractJobPostingFromPage,
-  mergeExtractedJobFrames,
-} from "./lib/clipper.js";
+import { buildClipJobPayload } from "./lib/clipper.js";
 import {
   DEFAULT_FLOWFRU_ORIGIN,
   isRestrictedBrowserUrl,
   sendRuntimeMessageSafe,
-  sendTabMessageSafe,
 } from "./lib/flowfru-origin.js";
 import { normalizeAppBaseUrl } from "./lib/storage.js";
-import {
-  detectWebAiProvider,
-  extractWebAiOutputFromPage,
-} from "./lib/web-ai-capture.js";
+import { detectWebAiProvider } from "./lib/web-ai-capture.js";
 
 const extApi =
   (typeof globalThis !== "undefined" && (globalThis.browser || globalThis.chrome)) ||
@@ -107,14 +99,6 @@ const webAiResultBadge = $("web-ai-result-badge");
 const webAiResultText = $("web-ai-result-text");
 const btnReviewWebAi = $("btn-review-web-ai");
 
-const AUTOFILL_RUNTIME_FILES = [
-  "lib/normalize.js",
-  "lib/ats-adapters.js",
-  "lib/autofill-engine.js",
-  "lib/open-ended-overlay.js",
-  "autofill-runtime.js",
-];
-
 let currentStatus = null;
 let lastExtractedJob = null;
 let lastSavedDashboardUrl = "";
@@ -134,18 +118,19 @@ function getResolvedBaseUrl() {
   );
 }
 
-function openTab(url) {
-  const tabsApi = (extApi && extApi.tabs) || (typeof chrome !== "undefined" ? chrome.tabs : null);
+async function openTab(url) {
+  if (!url) return;
+  const bgRes = await sendBackgroundMessage("OPEN_TAB", { url });
+  if (bgRes && bgRes.ok) return;
+  const tabsApi =
+    (extApi && extApi.tabs) || (typeof chrome !== "undefined" ? chrome.tabs : null);
   if (tabsApi && typeof tabsApi.create === "function") {
     void Promise.resolve(tabsApi.create({ url })).catch(() => {});
+    return;
   }
-}
-
-function executeScriptInTab(details) {
-  if (extApi && extApi.scripting && typeof extApi.scripting.executeScript === "function") {
-    return extApi.scripting.executeScript(details);
+  if (typeof window !== "undefined" && typeof window.open === "function") {
+    window.open(url, "_blank", "noopener,noreferrer");
   }
-  return chrome.scripting.executeScript(details);
 }
 
 function show(el) {
@@ -192,8 +177,12 @@ function sendBackgroundMessage(type, payload = {}) {
 }
 
 function sendTabMessage(tabId, type, payload = {}, frameId = null) {
-  const options = typeof frameId === "number" ? { frameId } : undefined;
-  return sendTabMessageSafe(extApi, tabId, { type, payload }, options);
+  return sendBackgroundMessage("SEND_TAB_MESSAGE", {
+    tabId,
+    frameId: typeof frameId === "number" ? frameId : null,
+    messageType: type,
+    messagePayload: payload,
+  });
 }
 
 function scoreFrameScan(scan) {
@@ -261,7 +250,9 @@ async function getActiveWebTab() {
   }
 
   try {
-    const tabsApi = (extApi && extApi.tabs) || chrome.tabs;
+    const tabsApi =
+      (extApi && extApi.tabs) || (typeof chrome !== "undefined" ? chrome.tabs : null);
+    if (!tabsApi || typeof tabsApi.query !== "function") return null;
     const tabs = await tabsApi.query({ active: true, currentWindow: true });
     const tab = tabs && tabs[0] ? tabs[0] : null;
     if (!tab || !tab.id || isRestrictedUrl(tab.url || "")) return null;
@@ -273,35 +264,17 @@ async function getActiveWebTab() {
 }
 
 async function ensureAutofillRuntimeInjected(tabId) {
-  try {
-    // Inject clean-room MAIN-world ATS framework bridge (best-effort across Chrome & Firefox MV3)
-    try {
-      await executeScriptInTab({
-        target: { tabId, allFrames: true },
-        world: "MAIN",
-        files: ["lib/main-world-bridge.js"],
-      });
-    } catch {
-      // Fall back gracefully if browser version restricts MAIN world injection
-    }
-
-    const results = await executeScriptInTab({
-      target: { tabId, allFrames: true },
-      files: AUTOFILL_RUNTIME_FILES,
-    });
-    if (Array.isArray(results) && results.length > 0) {
-      const ids = results
-        .map((r) => r?.frameId)
-        .filter((id) => typeof id === "number");
-      activeTabFrameIds = ids;
-    } else {
-      activeTabFrameIds = [];
-    }
-    return true;
-  } catch {
-    activeTabFrameIds = [];
-    return false;
+  const res = await sendBackgroundMessage("INJECT_AUTOFILL_RUNTIME", { tabId });
+  if (res && res.ok) {
+    activeTabFrameIds =
+      Array.isArray(res.frameIds) && res.frameIds.length > 0 ? res.frameIds : [0];
+    return { ok: true, frameIds: activeTabFrameIds };
   }
+  activeTabFrameIds = [];
+  return {
+    ok: false,
+    error: res?.error || "Could not inspect this tab for ATS form fields.",
+  };
 }
 
 function renderConnectedStatus(status) {
@@ -532,6 +505,10 @@ function renderAutofillScan(scan, { showStepBanner = false } = {}) {
 
   if (!scan || !scan.ok) {
     btnFillStep.disabled = true;
+    if (scan && scan.error) {
+      afError.textContent = scan.error;
+      show(afError);
+    }
     renderOpenEndedQuestions(null);
     return;
   }
@@ -563,10 +540,10 @@ async function scanActiveTabAutofill({ autoSwitchTab = false } = {}) {
   }
 
   const injected = await ensureAutofillRuntimeInjected(tab.id);
-  if (!injected) {
+  if (!injected || !injected.ok) {
     renderAutofillScan({
       ok: false,
-      error: "Could not inspect this tab for ATS form fields.",
+      error: injected?.error || "Could not inspect this tab for ATS form fields.",
     });
     return;
   }
@@ -648,23 +625,22 @@ async function scanActiveTabJobPosting() {
     return null;
   }
 
-  let results = null;
-  try {
-    results = await executeScriptInTab({
-      target: { tabId: tab.id, allFrames: true },
-      func: extractJobPostingFromPage,
-    });
-  } catch {
+  const scanRes = await sendBackgroundMessage("SCAN_JOB_POSTING", {
+    tabId: tab.id,
+    tabUrl,
+  });
+  if (!scanRes || !scanRes.ok) {
     lastExtractedJob = null;
     clipSourceBadge.textContent = "Scan unavailable";
     clipPageNotice.textContent =
+      scanRes?.error ||
       "Could not inspect this tab automatically. Try reloading the job page and clicking again.";
     show(clipPageNotice);
     updateClipPreview(null, tabUrl);
     return null;
   }
 
-  const extracted = mergeExtractedJobFrames(results, tabUrl);
+  const extracted = scanRes.extracted || null;
   if (!extracted) {
     lastExtractedJob = null;
     clipSourceBadge.textContent = "No structured metadata detected";
@@ -792,10 +768,11 @@ btnFillStep.addEventListener("click", async () => {
   btnFillStep.textContent = "Filling…";
 
   const injected = await ensureAutofillRuntimeInjected(tab.id);
-  if (!injected) {
+  if (!injected || !injected.ok) {
     btnFillStep.disabled = false;
     btnFillStep.textContent = "AutoFill";
-    afError.textContent = "Could not inject autofill runtime into this tab.";
+    afError.textContent =
+      injected?.error || "Could not inject autofill runtime into this tab.";
     show(afError);
     return;
   }
@@ -1152,7 +1129,7 @@ btnCreateExternalJob.addEventListener("click", async () => {
     clipResultBadge.textContent = "Created";
     clipResultBadge.className = "pill pill-emerald";
     clipResultText.textContent =
-      "External Job saved privately to your External & Recommended feeds.";
+      "External Job saved privately to your External tab.";
   }
 
   show(clipResult);
@@ -1180,16 +1157,10 @@ if (btnCaptureWebAi) {
     btnCaptureWebAi.disabled = true;
     btnCaptureWebAi.textContent = "Uploading…";
 
-    let extracted = null;
-    try {
-      const results = await executeScriptInTab({
-        target: { tabId: tab.id },
-        func: extractWebAiOutputFromPage,
-      });
-      extracted = Array.isArray(results) && results[0] ? results[0].result : null;
-    } catch {
-      extracted = null;
-    }
+    const captureRes = await sendBackgroundMessage("CAPTURE_WEB_AI", {
+      tabId: tab.id,
+    });
+    const extracted = captureRes && captureRes.ok ? captureRes.extracted : null;
 
     if (!extracted || !extracted.ok) {
       btnCaptureWebAi.disabled = false;
@@ -1259,7 +1230,7 @@ function resetTabScanState() {
   lastAutofillScan = null;
 }
 
-// Listen for ATS step transitions and automatic post-login connection broadcasts
+// Listen for ATS step transitions, tab navigation relays, and automatic post-login connection broadcasts
 const runtimeOnMessage =
   (extApi && extApi.runtime && extApi.runtime.onMessage) ||
   (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage);
@@ -1269,6 +1240,27 @@ if (runtimeOnMessage) {
       renderAutofillScan(message.payload, { showStepBanner: true });
     } else if (message && message.type === "FLOWFRU_EXTENSION_CONNECTED" && message.payload) {
       void renderByStatus(message.payload);
+    } else if (message && message.type === "FLOWFRU_ACTIVE_TAB_UPDATED" && message.payload) {
+      const targetId = isDrawerEmbedded && hostTabId !== null ? hostTabId : activeTabId;
+      if (
+        message.payload.tabId === targetId &&
+        currentStatus?.connected &&
+        (message.payload.status === "complete" || typeof message.payload.url === "string")
+      ) {
+        if (typeof message.payload.url === "string" && message.payload.url) {
+          resetTabScanState();
+        }
+        void refreshActiveTabWorkspace();
+      }
+    } else if (message && message.type === "FLOWFRU_ACTIVE_TAB_ACTIVATED" && message.payload) {
+      if (isDrawerEmbedded && hostTabId !== null && message.payload.tabId !== hostTabId) {
+        return;
+      }
+      activeTabId = message.payload.tabId;
+      resetTabScanState();
+      if (currentStatus?.connected) {
+        void refreshActiveTabWorkspace();
+      }
     }
   });
 }

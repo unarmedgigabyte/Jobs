@@ -71,6 +71,9 @@ if (extApi.tabs && extApi.tabs.onActivated) {
         .then((tab) => controller.syncActionPopupForTab(tab))
         .catch(() => {});
     }
+    if (typeof controller.handleTabActivated === "function") {
+      void controller.handleTabActivated(activeInfo);
+    }
   });
 }
 

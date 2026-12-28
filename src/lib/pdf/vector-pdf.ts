@@ -178,10 +178,16 @@ function renderStructuredAtsVectorPdf(
   const [mutedR, mutedG, mutedB] = hexToRgb(style.mutedColor);
   const isCustomAccent = style.accentColor !== "#0f172a";
 
-  const fs = (pt: number) => Number((pt * preset.fontScale).toFixed(2));
+  const uploadedFontScale =
+    typeof style.baseFontSizePt === "number" && Number.isFinite(style.baseFontSizePt)
+      ? Math.max(0.84, Math.min(1.15, style.baseFontSizePt / 9.5))
+      : 1;
+  const effectiveFontScale = Number((preset.fontScale * uploadedFontScale).toFixed(3));
+
+  const fs = (pt: number) => Number((pt * effectiveFontScale).toFixed(2));
   const sp = (pt: number) => Number((pt * preset.spacingScale).toFixed(2));
   const lh = (pt: number) =>
-    Number((pt * preset.fontScale * (0.86 + 0.14 * preset.spacingScale)).toFixed(2));
+    Number((pt * effectiveFontScale * (0.86 + 0.14 * preset.spacingScale)).toFixed(2));
 
   const doc = new jsPDF({
     unit: "pt",
@@ -407,22 +413,37 @@ function renderStructuredAtsVectorPdf(
       const dateRange = start && end ? `${start} – ${end}` : start || end;
       const heading = [title, company].filter(Boolean).join(" — ");
 
-      if (heading) {
+      if (heading || dateRange) {
         doc.setFont(fontName, "bold");
-        doc.setFontSize(fs(10.5));
+        doc.setFontSize(fs(10.2));
         doc.setTextColor(30, 41, 59);
-        const wrappedHeading = doc.splitTextToSize(heading, activeWidth) as string[];
-        ensureSpace(wrappedHeading.length * lh(14) + lh(24));
-        drawWrappedLines(wrappedHeading, activeLeft, lh(14), sp(1));
+        const dateWidth = dateRange ? doc.getTextWidth(dateRange) + 12 : 0;
+        const headingAvailWidth =
+          dateRange && activeWidth - dateWidth >= 140 ? activeWidth - dateWidth : activeWidth;
+        const wrappedHeading = heading
+          ? (doc.splitTextToSize(heading, headingAvailWidth) as string[])
+          : [];
+        ensureSpace(Math.max(1, wrappedHeading.length) * lh(13.5) + lh(22));
+        const rowTopY = cursorY;
+        if (wrappedHeading.length > 0) {
+          drawWrappedLines(wrappedHeading, activeLeft, lh(13.5), sp(1));
+        } else {
+          cursorY += lh(13.5);
+        }
+        if (dateRange) {
+          doc.setFont(fontName, "italic");
+          doc.setFontSize(fs(8.8));
+          doc.setTextColor(mutedR, mutedG, mutedB);
+          doc.text(dateRange, activeLeft + activeWidth, rowTopY, { align: "right" });
+        }
       }
 
-      const metaLine = [location, dateRange].filter(Boolean).join(" | ");
-      if (metaLine) {
+      if (location) {
         doc.setFont(fontName, "italic");
-        doc.setFontSize(fs(9));
+        doc.setFontSize(fs(8.8));
         doc.setTextColor(mutedR, mutedG, mutedB);
-        const wrappedMeta = doc.splitTextToSize(metaLine, activeWidth) as string[];
-        drawWrappedLines(wrappedMeta, activeLeft, lh(12), sp(3));
+        const wrappedMeta = doc.splitTextToSize(location, activeWidth) as string[];
+        drawWrappedLines(wrappedMeta, activeLeft, lh(11.5), sp(2));
       }
 
       if (entry.bullets.length > 0) {

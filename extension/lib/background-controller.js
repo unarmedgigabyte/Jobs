@@ -53,10 +53,23 @@ import {
   sendTabMessageSafe,
 } from "./flowfru-origin.js";
 import {
+  extractJobPostingFromPage,
+  mergeExtractedJobFrames,
+} from "./clipper.js";
+import {
   detectWebAiProvider,
+  extractWebAiOutputFromPage,
   getWebAiProviderUrl,
   pastePromptIntoWebAiPage,
 } from "./web-ai-capture.js";
+
+const AUTOFILL_RUNTIME_FILES = [
+  "lib/normalize.js",
+  "lib/ats-adapters.js",
+  "lib/autofill-engine.js",
+  "lib/open-ended-overlay.js",
+  "autofill-runtime.js",
+];
 
 /**
  * @param {{ chromeApi?: any, fetchImpl?: any, now?: () => Date }} [options]
@@ -66,6 +79,7 @@ export function createBackgroundController(options = {}) {
   const deps = { chromeApi, fetchImpl, now };
   let suppressAutoConnect = false;
   const pasteInFlightByTab = new Set();
+  const pendingExternalScanTabs = new Set();
 
   async function findOpenFlowFruTabs() {
     if (!chromeApi?.tabs?.query) return [];
@@ -186,17 +200,310 @@ export function createBackgroundController(options = {}) {
     return attemptSilentAutoConnect(deps, { appBaseUrl: detectedOrigin });
   }
 
-  async function notifyConnectedUi(status) {
+  async function broadcastUiMessage(message) {
     if (!chromeApi?.runtime || typeof chromeApi.runtime.sendMessage !== "function") {
       return;
     }
     try {
-      await sendRuntimeMessageSafe(chromeApi, {
-        type: "FLOWFRU_EXTENSION_CONNECTED",
-        payload: status,
-      });
+      await sendRuntimeMessageSafe(chromeApi, message);
     } catch {
       // No open popup/drawer listener — ignore cleanly
+    }
+  }
+
+  async function notifyConnectedUi(status) {
+    return broadcastUiMessage({
+      type: "FLOWFRU_EXTENSION_CONNECTED",
+      payload: status,
+    });
+  }
+
+  async function resolveTabTarget(payload = {}, sender = {}) {
+    const resolved = await resolveActiveTab(sender);
+    const explicitTabId = typeof payload.tabId === "number" ? payload.tabId : null;
+    if (explicitTabId !== null) {
+      if (resolved.tab && resolved.tab.id === explicitTabId) {
+        return resolved.tab;
+      }
+      if (chromeApi?.tabs && typeof chromeApi.tabs.get === "function") {
+        try {
+          const fetched = await Promise.resolve(chromeApi.tabs.get(explicitTabId));
+          if (fetched && typeof fetched.id === "number") {
+            return {
+              id: fetched.id,
+              url: fetched.url || payload.tabUrl || "",
+              title: fetched.title || "",
+              windowId: fetched.windowId ?? null,
+            };
+          }
+        } catch {
+          // Fall back to payload url
+        }
+      }
+      return {
+        id: explicitTabId,
+        url: typeof payload.tabUrl === "string" ? payload.tabUrl : "",
+        title: "",
+        windowId: null,
+      };
+    }
+    return resolved.tab;
+  }
+
+  async function executeScriptWithFrameFallback(tabId, baseDetails) {
+    if (!chromeApi?.scripting || typeof chromeApi.scripting.executeScript !== "function") {
+      throw new Error("Extension scripting API is unavailable.");
+    }
+    try {
+      return await Promise.resolve(
+        chromeApi.scripting.executeScript({
+          ...baseDetails,
+          target: { tabId, allFrames: true },
+        })
+      );
+    } catch (allFramesErr) {
+      return await Promise.resolve(
+        chromeApi.scripting.executeScript({
+          ...baseDetails,
+          target: { tabId },
+        })
+      ).catch(() => {
+        throw allFramesErr;
+      });
+    }
+  }
+
+  async function handleOpenTab(payload = {}) {
+    const rawUrl = typeof payload.url === "string" ? payload.url.trim() : "";
+    if (!rawUrl || (!rawUrl.startsWith("http://") && !rawUrl.startsWith("https://"))) {
+      return {
+        ok: false,
+        code: "INVALID_URL",
+        error: "Valid http(s) URL is required.",
+      };
+    }
+    if (!chromeApi?.tabs || typeof chromeApi.tabs.create !== "function") {
+      return {
+        ok: false,
+        code: "TABS_UNAVAILABLE",
+        error: "Extension tabs API is unavailable.",
+      };
+    }
+    try {
+      const created = await Promise.resolve(
+        chromeApi.tabs.create({ url: rawUrl, active: payload.active !== false })
+      );
+      return {
+        ok: true,
+        tabId: typeof created?.id === "number" ? created.id : null,
+        url: rawUrl,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        code: "TAB_CREATE_FAILED",
+        error: err instanceof Error ? err.message : "Could not open tab.",
+      };
+    }
+  }
+
+  async function handleOpenExternalJobForScan(payload = {}, sender = {}) {
+    const senderUrl = sender?.url || sender?.tab?.url || "";
+    const senderOrigin = extractOrigin(senderUrl);
+    if (!senderOrigin || !isAllowedFlowFruOrigin(senderOrigin)) {
+      return {
+        ok: false,
+        handled: false,
+        code: "ORIGIN_MISMATCH",
+        error: "External Job scan handoff is only accepted from an authorized FlowFRU origin.",
+      };
+    }
+
+    const opened = await handleOpenTab({ url: payload.url, active: true });
+    if (!opened.ok || typeof opened.tabId !== "number") {
+      return { ...opened, handled: false };
+    }
+
+    pendingExternalScanTabs.add(opened.tabId);
+    return {
+      ok: true,
+      handled: true,
+      tabId: opened.tabId,
+      url: opened.url,
+    };
+  }
+
+  async function handleScanJobPosting(payload = {}, sender = {}) {
+    const tab = await resolveTabTarget(payload, sender);
+    if (!tab || typeof tab.id !== "number") {
+      return {
+        ok: false,
+        code: "NO_ACTIVE_TAB",
+        error: "Open a Job Posting page to scan.",
+      };
+    }
+
+    const tabUrl = tab.url || "";
+    if (isRestrictedBrowserUrl(tabUrl)) {
+      return {
+        ok: false,
+        code: "RESTRICTED_URL",
+        tab,
+        error: "Browser internal pages cannot be scanned. Open a Job Posting page to scan and save.",
+      };
+    }
+
+    try {
+      const results = await executeScriptWithFrameFallback(tab.id, {
+        func: extractJobPostingFromPage,
+      });
+      const extracted = mergeExtractedJobFrames(results, tabUrl);
+      return {
+        ok: true,
+        tab,
+        extracted,
+        frameCount: Array.isArray(results) ? results.length : 0,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        code: "SCAN_FAILED",
+        tab,
+        error:
+          err instanceof Error && err.message
+            ? err.message
+            : "Could not inspect this tab automatically. Try reloading the job page and clicking again.",
+      };
+    }
+  }
+
+  async function handleInjectAutofillRuntime(payload = {}, sender = {}) {
+    const tab = await resolveTabTarget(payload, sender);
+    if (!tab || typeof tab.id !== "number") {
+      return {
+        ok: false,
+        code: "NO_ACTIVE_TAB",
+        frameIds: [],
+        error: "Open an employer ATS form tab to run Application Autofill.",
+      };
+    }
+
+    if (isRestrictedBrowserUrl(tab.url || "")) {
+      return {
+        ok: false,
+        code: "RESTRICTED_URL",
+        frameIds: [],
+        error: "Restricted or non-web tab cannot be autofilled.",
+      };
+    }
+
+    if (!chromeApi?.scripting || typeof chromeApi.scripting.executeScript !== "function") {
+      return {
+        ok: false,
+        code: "SCRIPTING_UNAVAILABLE",
+        frameIds: [],
+        error: "Extension scripting API is unavailable.",
+      };
+    }
+
+    // Best-effort MAIN-world ATS framework bridge (React-Select Fiber, Workday, Ashby, Oracle, SAP)
+    try {
+      await executeScriptWithFrameFallback(tab.id, {
+        world: "MAIN",
+        files: ["lib/main-world-bridge.js"],
+      });
+    } catch {
+      // Fall back gracefully if browser version restricts MAIN world injection
+    }
+
+    try {
+      const results = await executeScriptWithFrameFallback(tab.id, {
+        files: AUTOFILL_RUNTIME_FILES,
+      });
+      const frameIds = Array.isArray(results)
+        ? results
+            .map((r) => r?.frameId)
+            .filter((id) => typeof id === "number")
+        : [];
+      return {
+        ok: true,
+        tabId: tab.id,
+        frameIds: frameIds.length > 0 ? Array.from(new Set(frameIds)) : [0],
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        code: "INJECT_FAILED",
+        frameIds: [],
+        error:
+          err instanceof Error && err.message
+            ? err.message
+            : "Could not inspect this tab for ATS form fields.",
+      };
+    }
+  }
+
+  async function handleSendTabMessage(payload = {}, sender = {}) {
+    const messageType = typeof payload.messageType === "string" ? payload.messageType : "";
+    if (!messageType.startsWith("FLOWFRU_AUTOFILL_")) {
+      return {
+        ok: false,
+        code: "FORBIDDEN_TAB_MESSAGE",
+        error: "Unsupported tab message type.",
+      };
+    }
+
+    const tab = await resolveTabTarget(payload, sender);
+    if (!tab || typeof tab.id !== "number") {
+      return {
+        ok: false,
+        code: "NO_ACTIVE_TAB",
+        error: "No active ATS tab available.",
+      };
+    }
+
+    const frameOptions =
+      typeof payload.frameId === "number" ? { frameId: payload.frameId } : undefined;
+
+    return sendTabMessageSafe(
+      chromeApi,
+      tab.id,
+      { type: messageType, payload: payload.messagePayload ?? {} },
+      frameOptions
+    );
+  }
+
+  async function handleCaptureWebAi(payload = {}, sender = {}) {
+    const tab = await resolveTabTarget(payload, sender);
+    if (!tab || typeof tab.id !== "number") {
+      return {
+        ok: false,
+        code: "NO_ACTIVE_TAB",
+        error: "Switch to an active Gemini, ChatGPT, or Claude chat tab first.",
+      };
+    }
+    if (!chromeApi?.scripting || typeof chromeApi.scripting.executeScript !== "function") {
+      return {
+        ok: false,
+        code: "SCRIPTING_UNAVAILABLE",
+        error: "Extension scripting API is unavailable.",
+      };
+    }
+    try {
+      const results = await Promise.resolve(
+        chromeApi.scripting.executeScript({
+          target: { tabId: tab.id },
+          func: extractWebAiOutputFromPage,
+        })
+      );
+      const extracted = Array.isArray(results) && results[0] ? results[0].result : null;
+      return { ok: true, tab, extracted };
+    } catch (err) {
+      return {
+        ok: false,
+        code: "CAPTURE_FAILED",
+        error: err instanceof Error ? err.message : "Could not read Web AI tab output.",
+      };
     }
   }
 
@@ -358,10 +665,40 @@ export function createBackgroundController(options = {}) {
     }
   }
 
+  async function handleTabActivated(activeInfo = {}) {
+    if (typeof activeInfo?.tabId !== "number") return;
+    await broadcastUiMessage({
+      type: "FLOWFRU_ACTIVE_TAB_ACTIVATED",
+      payload: {
+        tabId: activeInfo.tabId,
+        windowId: activeInfo.windowId ?? null,
+      },
+    });
+  }
+
   async function handleTabUpdated(tabId, changeInfo = {}, tab = null) {
     if (tab && (typeof changeInfo.url === "string" || changeInfo.status === "complete")) {
       await syncActionPopupForTab(tab);
     }
+
+    if (typeof changeInfo.url === "string" || changeInfo.status === "complete") {
+      void broadcastUiMessage({
+        type: "FLOWFRU_ACTIVE_TAB_UPDATED",
+        payload: {
+          tabId,
+          url: changeInfo.url || tab?.url || "",
+          status: changeInfo.status || tab?.status || "",
+        },
+      });
+    }
+
+    if (changeInfo?.status === "complete" && pendingExternalScanTabs.has(tabId)) {
+      pendingExternalScanTabs.delete(tabId);
+      if (tab && !isRestrictedBrowserUrl(tab.url || "")) {
+        void toggleDrawerForTab(tab);
+      }
+    }
+
     if (changeInfo?.status === "complete" || tab?.status === "complete") {
       return attemptPendingWebAiPasteForTab(tabId, tab?.url || changeInfo?.url || "");
     }
@@ -754,6 +1091,24 @@ export function createBackgroundController(options = {}) {
         });
       }
 
+      case "OPEN_TAB":
+        return handleOpenTab(payload);
+
+      case "OPEN_EXTERNAL_JOB_FOR_SCAN":
+        return handleOpenExternalJobForScan(payload, sender);
+
+      case "SCAN_JOB_POSTING":
+        return handleScanJobPosting(payload, sender);
+
+      case "INJECT_AUTOFILL_RUNTIME":
+        return handleInjectAutofillRuntime(payload, sender);
+
+      case "SEND_TAB_MESSAGE":
+        return handleSendTabMessage(payload, sender);
+
+      case "CAPTURE_WEB_AI":
+        return handleCaptureWebAi(payload, sender);
+
       case "CLIP_JOB":
         return clipJobToFlowFru(deps, payload);
 
@@ -846,5 +1201,6 @@ export function createBackgroundController(options = {}) {
     toggleDrawerForTab,
     syncActionPopupForTab,
     handleTabUpdated,
+    handleTabActivated,
   };
 }

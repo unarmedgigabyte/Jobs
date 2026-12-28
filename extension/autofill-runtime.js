@@ -26,33 +26,42 @@
   }
   if (root) {
     root.__flowfruAutofillRuntimeApi = exportsObj;
-    // Auto-install singleton message listener once when injected into a real Chrome tab
+    const extApi =
+      (typeof globalThis !== "undefined" && (globalThis.browser || globalThis.chrome)) ||
+      (typeof chrome !== "undefined" ? chrome : null);
+    // Auto-install singleton message listener once when injected into a Chrome or Firefox tab
     if (
       typeof document !== "undefined" &&
-      typeof chrome !== "undefined" &&
-      chrome.runtime &&
-      chrome.runtime.onMessage &&
+      extApi &&
+      extApi.runtime &&
+      extApi.runtime.onMessage &&
       !root.__flowfruAutofillRuntimeInstance
     ) {
       const instance = exportsObj.createAutofillRuntime({
         doc: document,
         win: typeof window !== "undefined" ? window : null,
-        chromeApi: chrome,
+        chromeApi: extApi,
       });
       root.__flowfruAutofillRuntimeInstance = instance;
-      chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+      const isBrowserNs =
+        typeof globalThis !== "undefined" &&
+        Boolean(globalThis.browser) &&
+        extApi === globalThis.browser;
+
+      extApi.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         if (!message || typeof message.type !== "string" || !message.type.startsWith("FLOWFRU_AUTOFILL_")) {
-          return false;
+          return isBrowserNs ? undefined : false;
         }
-        instance
+        const promise = instance
           .handleMessage(message)
-          .then((res) => sendResponse(res))
-          .catch((err) => {
-            sendResponse({
-              ok: false,
-              error: err instanceof Error ? err.message : "Autofill action failed.",
-            });
-          });
+          .catch((err) => ({
+            ok: false,
+            error: err instanceof Error ? err.message : "Autofill action failed.",
+          }));
+        if (isBrowserNs) {
+          return promise;
+        }
+        promise.then((res) => sendResponse(res));
         return true;
       });
     }

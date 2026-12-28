@@ -76,6 +76,7 @@ export function DashboardWorkspace({
   onCustomizeResume,
 }: DashboardWorkspaceProps) {
   const [feedJobs, setFeedJobs] = useState<JobPosting[]>(jobs);
+  const [savedFeedJobs, setSavedFeedJobs] = useState<JobPosting[]>(savedJobs);
   const [profiles, setProfiles] = useState<CloudResumeProfile[]>(initialProfiles);
   const [liveCareerMemories, setLiveCareerMemories] =
     useState<CareerMemoryRecord[]>(careerMemories);
@@ -99,6 +100,10 @@ export function DashboardWorkspace({
   useEffect(() => {
     setFeedJobs(jobs);
   }, [jobs]);
+
+  useEffect(() => {
+    setSavedFeedJobs(savedJobs);
+  }, [savedJobs]);
 
   useEffect(() => {
     setLiveCareerMemories(careerMemories);
@@ -197,7 +202,7 @@ export function DashboardWorkspace({
   }, []);
 
   const handleManualJobAdded = useCallback((savedJob: JobPosting) => {
-    setFeedJobs((prev) => upsertJobPostingInFeed(prev, savedJob));
+    setSavedFeedJobs((prev) => upsertJobPostingInFeed(prev, savedJob));
     setFocusJobId(savedJob.id);
     setIsSplitScreenOpen(true);
     setIsAddJobOpen(false);
@@ -214,7 +219,7 @@ export function DashboardWorkspace({
       >
         <JobBoard
           jobs={feedJobs}
-          savedJobs={savedJobs}
+          savedJobs={savedFeedJobs}
           initialPage={initialPage}
           initialPageSize={initialPageSize}
           totalCount={totalCount}

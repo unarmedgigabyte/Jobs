@@ -511,8 +511,10 @@ function detectLayoutAndHeading(
   const allLeftXs: number[] = [];
 
   const leftMax = pageWidthPt * 0.39;
-  const rightMin = pageWidthPt * 0.4;
-  const rightMax = pageWidthPt * 0.94;
+  const rightMin = pageWidthPt * 0.36;
+  // Cap rightMin..rightMax at 68% of page width so right-aligned dates on
+  // single-column resumes (typically x > 70% of width) never false-positive as two-column.
+  const rightMax = pageWidthPt * 0.68;
   const centerMin = pageWidthPt * 0.34;
   const centerMax = pageWidthPt * 0.58;
 

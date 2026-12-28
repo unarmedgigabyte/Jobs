@@ -64,6 +64,7 @@ export interface ExtractJobFromUrlOptions {
   timeoutMs?: number;
   maxBytes?: number;
   maxRedirects?: number;
+  retryDelayMs?: number;
   now?: Date;
 }
 
@@ -452,6 +453,31 @@ async function readResponseTextWithCap(
   return { ok: true, text: new TextDecoder("utf-8").decode(merged) };
 }
 
+const BROWSER_USER_AGENT =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+const RETRYABLE_HTTP_STATUSES = new Set([429, 502, 503, 504]);
+
+function parseRetryAfterMs(headerVal: string | null, attempt: number, baseDelayMs: number): number {
+  if (headerVal) {
+    const seconds = Number(headerVal.trim());
+    if (Number.isFinite(seconds) && seconds > 0) {
+      return Math.min(Math.round(seconds * 1000), 1500);
+    }
+    const parsedDate = Date.parse(headerVal);
+    if (!Number.isNaN(parsedDate)) {
+      const delta = parsedDate - Date.now();
+      if (delta > 0) return Math.min(delta, 1500);
+    }
+  }
+  return Math.min(baseDelayMs * Math.pow(2, attempt), 1500);
+}
+
+function delay(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function safeFetchText(
   initialUrl: string,
   options: {
@@ -461,10 +487,15 @@ async function safeFetchText(
     maxBytes: number;
     maxRedirects: number;
     accept?: string;
+    referer?: string;
+    maxRetries?: number;
+    retryDelayMs?: number;
   }
 ): Promise<SafeFetchResult> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs);
+  const maxRetries = options.maxRetries ?? 2;
+  const retryDelayMs = options.retryDelayMs ?? 350;
 
   try {
     let currentUrl = initialUrl;
@@ -484,15 +515,53 @@ async function safeFetchText(
         };
       }
 
-      const response = await options.fetchImpl(check.url.toString(), {
-        method: "GET",
-        redirect: "manual",
-        signal: controller.signal,
-        headers: {
-          accept: options.accept ?? "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
-          "user-agent": "FlowFRU-JobExtractor/1.0 (+https://flowfru.app)",
-        },
-      });
+      const headers: Record<string, string> = {
+        accept:
+          options.accept ??
+          "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
+        "accept-language": "en-US,en;q=0.9,es-MX;q=0.8,es;q=0.7",
+        "user-agent": BROWSER_USER_AGENT,
+      };
+      if (options.referer) {
+        headers.referer = options.referer;
+        try {
+          headers.origin = new URL(options.referer).origin;
+        } catch {
+          // ignore invalid referer origin
+        }
+      }
+
+      let response: Response | null = null;
+      for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+        response = await options.fetchImpl(check.url.toString(), {
+          method: "GET",
+          redirect: "manual",
+          signal: controller.signal,
+          headers,
+        });
+
+        if (
+          RETRYABLE_HTTP_STATUSES.has(response.status) &&
+          attempt < maxRetries
+        ) {
+          const waitMs = parseRetryAfterMs(
+            response.headers.get("retry-after"),
+            attempt,
+            retryDelayMs
+          );
+          await delay(waitMs);
+          continue;
+        }
+        break;
+      }
+
+      if (!response) {
+        return {
+          ok: false,
+          status: "fetch_failed",
+          reason: "Could not reach this Job Posting URL.",
+        };
+      }
 
       if (REDIRECT_STATUSES.has(response.status)) {
         const location = response.headers.get("location");
@@ -710,17 +779,32 @@ async function extractFromAtsApi(
     maxBytes: number;
     maxRedirects: number;
     now: Date;
+    retryDelayMs?: number;
   }
-): Promise<UrlExtractionResult> {
+): Promise<UrlExtractionResult & { httpStatus?: number }> {
   const safeJsonFetch = async (apiUrl: string) => {
     const res = await safeFetchText(apiUrl, {
       ...fetchOpts,
-      accept: "application/json",
+      accept: "application/json, text/plain, */*",
+      referer: originalUrl,
     });
-    if (!res.ok) return { ok: false as const, error: res };
+    if (!res.ok) return { ok: false as const, error: res, httpStatus: undefined as number | undefined };
+    if (res.status === 401 || res.status === 403 || res.status === 429) {
+      return {
+        ok: false as const,
+        httpStatus: res.status,
+        error: {
+          ok: false as const,
+          status: "blocked" as const,
+          reason:
+            "This employer ATS temporarily rate-limited automated capture. Open the job page and capture it in one click with the FlowFRU Browser Extension.",
+        },
+      };
+    }
     if (res.status < 200 || res.status >= 300) {
       return {
         ok: false as const,
+        httpStatus: res.status,
         error: {
           ok: false as const,
           status: "fetch_failed" as const,
@@ -733,6 +817,7 @@ async function extractFromAtsApi(
     } catch {
       return {
         ok: false as const,
+        httpStatus: res.status,
         error: {
           ok: false as const,
           status: "fetch_failed" as const,
@@ -873,9 +958,54 @@ async function extractFromAtsApi(
   }
 
   if (target.kind === "workable") {
+    // Prefer lightweight single-job Workable v2 endpoint before full-board widget JSON
+    const singleJobApiUrl = `https://apply.workable.com/api/v2/accounts/${encodeURIComponent(target.account)}/jobs/${encodeURIComponent(target.shortcode)}`;
+    const singleRes = await safeJsonFetch(singleJobApiUrl);
+    if (singleRes.ok) {
+      const s = singleRes.data as {
+        title?: string;
+        published?: string;
+        created_at?: string;
+        url?: string;
+        company?: { name?: string };
+        location?: { city?: string; region?: string; country?: string };
+        locations?: Array<{ city?: string; region?: string; country?: string; hidden?: boolean }>;
+        remote?: boolean;
+        description?: string;
+        requirements?: string;
+        benefits?: string;
+      };
+      const sTitle = typeof s.title === "string" ? s.title.trim() : "";
+      const sDescParts = [s.description, s.requirements, s.benefits].filter(
+        (part): part is string => typeof part === "string" && part.trim().length > 0
+      );
+      const sDesc = normalizeExtractedDescription(sDescParts.join("\n"));
+      if (sTitle && sDesc) {
+        const visibleLocs = (s.locations ?? [])
+          .filter((loc) => !loc.hidden)
+          .map((loc) => [loc.city, loc.region, loc.country].filter(Boolean).join(", "))
+          .filter(Boolean);
+        const primaryLoc = s.location
+          ? [s.location.city, s.location.region, s.location.country].filter(Boolean).join(", ")
+          : "";
+        return {
+          status: "extracted",
+          job: {
+            title: sTitle,
+            company: s.company?.name?.trim() || humanizeSlug(target.account),
+            location: visibleLocs.join("; ") || primaryLoc || (s.remote ? "Remote" : ""),
+            url: s.url?.trim() || originalUrl,
+            postedAt: parsePostedDateToIso(s.published ?? s.created_at ?? null, fetchOpts.now),
+            description: sDesc,
+            sourceKind: "workable",
+          },
+        };
+      }
+    }
+
     const apiUrl = `https://apply.workable.com/api/v1/widget/accounts/${encodeURIComponent(target.account)}?details=true`;
     const res = await safeJsonFetch(apiUrl);
-    if (!res.ok) return { status: res.error.status, reason: res.error.reason, url: originalUrl };
+    if (!res.ok) return { status: res.error.status, reason: res.error.reason, url: originalUrl, httpStatus: res.httpStatus };
 
     const d = res.data as {
       name?: string;
@@ -1739,17 +1869,23 @@ export async function extractJobFromUrl(
     };
   }
 
-  // 1. Official public ATS JSON APIs first
+  // 1. Official public ATS JSON APIs first; on rate-limit/failure fall through cleanly to HTML/JSON-LD extraction!
   const atsTarget = matchAtsUrl(initialCheck.url);
+  let atsFailure: (UrlExtractionResult & { httpStatus?: number }) | null = null;
   if (atsTarget) {
-    return extractFromAtsApi(atsTarget, normalizedUrl, {
+    const atsResult = await extractFromAtsApi(atsTarget, normalizedUrl, {
       fetchImpl,
       dnsLookup,
       timeoutMs,
       maxBytes,
       maxRedirects,
       now,
+      retryDelayMs: options.retryDelayMs,
     });
+    if (atsResult.status === "extracted") {
+      return atsResult;
+    }
+    atsFailure = atsResult;
   }
 
   // 2. SSRF-hardened HTML fetch -> JSON-LD schema.org/JobPosting -> Semantic HTML Readability -> OpenGraph fallback
@@ -1759,9 +1895,17 @@ export async function extractJobFromUrl(
     timeoutMs,
     maxBytes,
     maxRedirects,
+    retryDelayMs: options.retryDelayMs,
   });
 
   if (!fetched.ok) {
+    if (atsFailure && atsFailure.status === "blocked") {
+      return {
+        status: "blocked",
+        url: normalizedUrl,
+        reason: atsFailure.reason,
+      };
+    }
     return { status: fetched.status, reason: fetched.reason, url: normalizedUrl };
   }
 
@@ -1790,6 +1934,13 @@ export async function extractJobFromUrl(
   }
 
   if (fetched.status < 200 || fetched.status >= 300) {
+    if (atsFailure && atsFailure.status === "blocked") {
+      return {
+        status: "blocked",
+        url: normalizedUrl,
+        reason: atsFailure.reason,
+      };
+    }
     return {
       status: "fetch_failed",
       url: normalizedUrl,

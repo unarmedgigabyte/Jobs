@@ -51,6 +51,9 @@
   const WEB_AI_LAUNCH_MESSAGE_TYPE = "FLOWFRU_EXTENSION_WEB_AI_LAUNCH";
   const WEB_AI_LAUNCH_ACK_TYPE = "FLOWFRU_EXTENSION_WEB_AI_LAUNCH_ACK";
   const WEB_AI_LAUNCH_EVENT_NAME = "flowfru:extension-web-ai-launch";
+  const EXTERNAL_SCAN_MESSAGE_TYPE = "FLOWFRU_EXTENSION_SCAN_EXTERNAL_JOB";
+  const EXTERNAL_SCAN_ACK_TYPE = "FLOWFRU_EXTENSION_SCAN_EXTERNAL_JOB_ACK";
+  const EXTERNAL_SCAN_EVENT_NAME = "flowfru:extension-scan-external-job";
   const BRIDGE_AUTO_CONNECT_TYPE = "FLOWFRU_BRIDGE_AUTO_CONNECT";
 
   const LOCALHOST_ORIGIN_RE = /^http:\/\/(localhost|127\.0\.0\.1)(?::\d{1,5})?$/i;
@@ -304,6 +307,41 @@
       return response;
     }
 
+    async function forwardExternalJobScan(detail) {
+      if (!detail || typeof detail !== "object") {
+        return { ok: false, handled: false, code: "INVALID_PAYLOAD" };
+      }
+      const origin = getOrigin();
+      if (!isAllowedFlowFruOrigin(origin)) {
+        return { ok: false, handled: false, code: "ORIGIN_MISMATCH" };
+      }
+      const url = typeof detail.url === "string" ? detail.url.trim() : "";
+      if (!url || (!url.startsWith("http://") && !url.startsWith("https://"))) {
+        return { ok: false, handled: false, code: "INVALID_URL" };
+      }
+      const requestId =
+        typeof detail.requestId === "string" && detail.requestId.trim()
+          ? detail.requestId.trim()
+          : "";
+      const response = await sendRuntimeMessageSafe(extApi, {
+        type: "OPEN_EXTERNAL_JOB_FOR_SCAN",
+        payload: { url, requestId },
+      });
+      if (win && typeof win.postMessage === "function") {
+        win.postMessage(
+          {
+            type: EXTERNAL_SCAN_ACK_TYPE,
+            version: 1,
+            requestId,
+            handled: Boolean(response && response.ok && response.handled),
+            tabId: typeof response?.tabId === "number" ? response.tabId : null,
+          },
+          origin
+        );
+      }
+      return response;
+    }
+
     async function requestSameOriginAutoConnect() {
       const origin = getOrigin();
       if (!isAllowedFlowFruOrigin(origin)) {
@@ -419,6 +457,8 @@
           void forwardHandoff(data);
         } else if (data.type === WEB_AI_LAUNCH_MESSAGE_TYPE) {
           void forwardWebAiLaunch(data);
+        } else if (data.type === EXTERNAL_SCAN_MESSAGE_TYPE) {
+          void forwardExternalJobScan(data);
         }
       });
 
@@ -428,6 +468,10 @@
 
       win.addEventListener(WEB_AI_LAUNCH_EVENT_NAME, (event) => {
         void forwardWebAiLaunch(event && event.detail);
+      });
+
+      win.addEventListener(EXTERNAL_SCAN_EVENT_NAME, (event) => {
+        void forwardExternalJobScan(event && event.detail);
       });
 
       if (extApi && extApi.runtime && extApi.runtime.onMessage) {
@@ -460,6 +504,7 @@
       install,
       forwardHandoff,
       forwardWebAiLaunch,
+      forwardExternalJobScan,
       requestSameOriginAutoConnect,
       tryAutoPairOnLoad,
       handleRuntimeMessage,

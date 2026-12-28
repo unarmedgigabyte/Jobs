@@ -255,6 +255,7 @@ export function CvSplitEditor({
               diffEntries={diffEntries}
               projectedLanguages={projectedLanguages}
               styleProfile={profile.styleProfile}
+              onStructuredChange={handleStructuredChange}
             />
           </div>
         </div>
