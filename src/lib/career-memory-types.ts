@@ -11,6 +11,10 @@ import {
   stripDiacritics,
 } from "@/lib/skill-match";
 import {
+  BILINGUAL_SKILL_ALIASES,
+  TECHNICAL_SKILLS_CATALOG,
+} from "@/lib/skill-taxonomy";
+import {
   resolveStructuredResumeContent,
   type StructuredResumeContent,
 } from "@/lib/structured-resume";
@@ -19,8 +23,9 @@ export type { CareerMemoryKind, CareerMemoryProvenance, CareerMemoryStatus };
 
 export const CAREER_MEMORY_KINDS = [
   "experience_story",
-  "reusable_answer",
 ] as const satisfies readonly CareerMemoryKind[];
+
+export const CROSS_CAREER_GROUP_LABEL = "Cross-Career" as const;
 
 export const CAREER_MEMORY_PROVENANCES = [
   "career_interview",
@@ -33,11 +38,18 @@ export const CAREER_MEMORY_STATUSES = [
   "verified",
 ] as const satisfies readonly CareerMemoryStatus[];
 
-export interface VerifiedMetric {
+export interface LegacyVerifiedMetric {
   value: string;
   label: string;
   timeframe?: string;
 }
+
+/**
+ * Verified metrics are stored and edited as simple 1-line readable strings.
+ * Legacy 3-part `{ value, label, timeframe }` objects remain accepted for
+ * transparent read/migration compatibility.
+ */
+export type VerifiedMetric = string | LegacyVerifiedMetric;
 
 export interface CareerMemoryRecord {
   id: string;
@@ -45,10 +57,19 @@ export interface CareerMemoryRecord {
   title: string | null;
   linkedCompany: string | null;
   linkedRole: string | null;
+  /** Primary Experience Story narrative (persisted in `context`). */
+  summary?: string | null;
+  /** Simple 1-line verified metric bullets (persisted in `verified_metrics`). */
+  metrics?: string[];
+  /** Extra Notes / Fit Angle (persisted in `actions_and_decisions`). */
+  extraNotes?: string | null;
+  /** Legacy alias mirroring `summary`. */
   context: string | null;
+  /** Legacy alias mirroring `extraNotes`. */
   actionsAndDecisions: string | null;
   questionPrompt: string | null;
   answer: string | null;
+  /** Normalized 1-line metric strings (accepts legacy objects in fixtures). */
   verifiedMetrics: VerifiedMetric[];
   skills: string[];
   provenance: CareerMemoryProvenance;
@@ -65,16 +86,21 @@ export interface CareerMemoryFilters {
 }
 
 export interface CreateCareerMemoryInput {
-  kind: unknown;
+  kind?: unknown;
   title?: unknown;
   linkedCompany?: unknown;
   linkedRole?: unknown;
+  summary?: unknown;
+  metrics?: unknown;
+  extraNotes?: unknown;
+  extra_notes?: unknown;
   context?: unknown;
   actionsAndDecisions?: unknown;
   questionPrompt?: unknown;
   answer?: unknown;
   verifiedMetrics?: unknown;
   skills?: unknown;
+  autoExtractSkills?: boolean;
   provenance?: unknown;
   status?: unknown;
 }
@@ -84,26 +110,34 @@ export interface UpdateCareerMemoryInput {
   title?: unknown;
   linkedCompany?: unknown;
   linkedRole?: unknown;
+  summary?: unknown;
+  metrics?: unknown;
+  extraNotes?: unknown;
+  extra_notes?: unknown;
   context?: unknown;
   actionsAndDecisions?: unknown;
   questionPrompt?: unknown;
   answer?: unknown;
   verifiedMetrics?: unknown;
   skills?: unknown;
+  autoExtractSkills?: boolean;
   provenance?: unknown;
   status?: unknown;
 }
 
 export interface NormalizedCareerMemoryPayload {
-  kind: CareerMemoryKind;
-  title: string | null;
+  kind: "experience_story";
+  title: string;
   linkedCompany: string | null;
   linkedRole: string | null;
+  summary: string | null;
+  metrics: string[];
+  extraNotes: string | null;
   context: string | null;
   actionsAndDecisions: string | null;
-  questionPrompt: string | null;
-  answer: string | null;
-  verifiedMetrics: VerifiedMetric[];
+  questionPrompt: null;
+  answer: null;
+  verifiedMetrics: string[];
   skills: string[];
   provenance: CareerMemoryProvenance;
   status: CareerMemoryStatus;
@@ -136,6 +170,134 @@ export function isCareerMemoryStatus(
   return value === "draft" || value === "verified";
 }
 
+const CANONICAL_TAXONOMY_BY_LOWER: ReadonlyMap<string, string> = (() => {
+  const map = new Map<string, string>();
+  for (const skill of TECHNICAL_SKILLS_CATALOG) {
+    const key = skill.toLowerCase();
+    if (!map.has(key)) map.set(key, skill);
+  }
+  return map;
+})();
+
+/**
+ * Formats a 1-line string metric or legacy 3-part `{ value, label, timeframe }`
+ * object into a single clean readable string without data loss.
+ */
+export function formatVerifiedMetric(metric: VerifiedMetric): string {
+  if (typeof metric === "string") {
+    return metric.trim().replace(/\s+/g, " ");
+  }
+  if (!metric || typeof metric !== "object") return "";
+  const value = typeof metric.value === "string" ? metric.value.trim() : "";
+  const label = typeof metric.label === "string" ? metric.label.trim() : "";
+  const timeframe =
+    typeof metric.timeframe === "string" ? metric.timeframe.trim() : "";
+  const main = [value, label].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+  if (!main) return timeframe;
+  return timeframe ? `${main} (${timeframe})` : main;
+}
+
+export function getMemorySummary(memory: Pick<CareerMemoryRecord, "summary" | "context" | "answer">): string {
+  return (
+    memory.summary?.trim() ||
+    memory.context?.trim() ||
+    memory.answer?.trim() ||
+    ""
+  );
+}
+
+export function getMemoryExtraNotes(
+  memory: Pick<CareerMemoryRecord, "extraNotes" | "actionsAndDecisions">
+): string {
+  return (
+    memory.extraNotes?.trim() ||
+    memory.actionsAndDecisions?.trim() ||
+    ""
+  );
+}
+
+export function getMemoryMetrics(
+  memory: Pick<CareerMemoryRecord, "metrics" | "verifiedMetrics">
+): string[] {
+  const source =
+    Array.isArray(memory.metrics) && memory.metrics.length > 0
+      ? memory.metrics
+      : Array.isArray(memory.verifiedMetrics)
+        ? memory.verifiedMetrics
+        : [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of source) {
+    const line = formatVerifiedMetric(item);
+    if (!line) continue;
+    const key = line.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(line);
+  }
+  return out;
+}
+
+/**
+ * Auto-extracts canonical skills from Experience Story text using FlowFRU's
+ * guarded skill taxonomy (`createSkillMatcher` + `TECHNICAL_SKILLS_CATALOG` +
+ * `BILINGUAL_SKILL_ALIASES`), preventing prose false positives like `"Less"`,
+ * `"Excel"`, `"Creo"`, or `"SAFe"`.
+ */
+export function extractSkillsFromStoryText(text: string): string[] {
+  const trimmed = text.trim();
+  if (!trimmed) return [];
+
+  const matcher = createSkillMatcher(trimmed, { contextText: trimmed });
+  const matched: string[] = [];
+  const seenLower = new Set<string>();
+
+  for (const skill of TECHNICAL_SKILLS_CATALOG) {
+    const key = skill.toLowerCase();
+    if (seenLower.has(key)) continue;
+    let found = matcher.has(skill);
+    if (!found) {
+      const aliases = BILINGUAL_SKILL_ALIASES[skill];
+      if (aliases && aliases.some((alias) => matcher.has(alias))) {
+        found = true;
+      }
+    }
+    if (found) {
+      seenLower.add(key);
+      matched.push(skill);
+    }
+  }
+
+  // Prune shorter catalog sub-phrases that only appear inside a longer matched skill
+  // (e.g. "GitHub" when only "GitHub Actions" appears in the story text)
+  const pruned: string[] = [];
+  for (const candidate of matched) {
+    const lower = candidate.toLowerCase();
+    const longerMatches = matched.filter((other) => {
+      const otherLower = other.toLowerCase();
+      return (
+        otherLower.length > lower.length &&
+        otherLower.includes(lower) &&
+        hasSkillToken(other, candidate)
+      );
+    });
+    if (longerMatches.length === 0) {
+      pruned.push(candidate);
+      continue;
+    }
+    let stripped = trimmed;
+    for (const longer of longerMatches) {
+      const escaped = longer.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      stripped = stripped.replace(new RegExp(escaped, "gi"), " ");
+    }
+    if (hasSkillToken(stripped, candidate, trimmed)) {
+      pruned.push(candidate);
+    }
+  }
+
+  return pruned;
+}
+
 function readOptionalTrimmedString(
   value: unknown,
   fieldLabel: string,
@@ -155,25 +317,46 @@ function readOptionalTrimmedString(
   return trimmed;
 }
 
-export function normalizeVerifiedMetrics(input: unknown): VerifiedMetric[] {
+export function normalizeVerifiedMetrics(input: unknown): string[] {
   if (input === undefined || input === null) return [];
   if (!Array.isArray(input)) {
     throw new CareerMemoryValidationError(
-      "verifiedMetrics must be an array of metric objects."
+      "metrics must be an array of metric strings."
     );
   }
   if (input.length > 30) {
     throw new CareerMemoryValidationError(
-      "verifiedMetrics cannot exceed 30 entries per Career Memory."
+      "metrics cannot exceed 30 entries per Experience Story."
     );
   }
 
-  return input.map((item, idx) => {
+  const out: string[] = [];
+  const seen = new Set<string>();
+
+  input.forEach((item, idx) => {
+    if (typeof item === "string") {
+      const cleaned = item.trim().replace(/\s+/g, " ");
+      if (!cleaned) return;
+      if (cleaned.length > 280) {
+        throw new CareerMemoryValidationError(
+          `metrics[${idx}] must be at most 280 characters.`
+        );
+      }
+      const key = cleaned.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(cleaned);
+      }
+      return;
+    }
+
     if (!item || typeof item !== "object" || Array.isArray(item)) {
       throw new CareerMemoryValidationError(
-        `verifiedMetrics[${idx}] must be an object with value and label.`
+        `metrics[${idx}] must be a non-empty string.`
       );
     }
+
+    // Legacy 3-part { value, label, timeframe? } migration
     const record = item as Record<string, unknown>;
     const value =
       typeof record.value === "string" ? record.value.trim() : "";
@@ -211,8 +394,18 @@ export function normalizeVerifiedMetrics(input: unknown): VerifiedMetric[] {
         `verifiedMetrics[${idx}].timeframe must be at most 80 characters.`
       );
     }
-    return timeframe ? { value, label, timeframe } : { value, label };
+
+    const formatted = formatVerifiedMetric(
+      timeframe ? { value, label, timeframe } : { value, label }
+    );
+    const key = formatted.toLowerCase();
+    if (formatted && !seen.has(key)) {
+      seen.add(key);
+      out.push(formatted);
+    }
   });
+
+  return out;
 }
 
 export function normalizeMemorySkills(input: unknown): string[] {
@@ -231,7 +424,8 @@ export function normalizeMemorySkills(input: unknown): string[] {
     const key = trimmed.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
-    normalized.push(trimmed.slice(0, 80));
+    const canonical = CANONICAL_TAXONOMY_BY_LOWER.get(key) ?? trimmed;
+    normalized.push(canonical.slice(0, 80));
     if (normalized.length >= 40) break;
   }
   return normalized;
@@ -240,10 +434,13 @@ export function normalizeMemorySkills(input: unknown): string[] {
 export function validateCareerMemoryPayload(
   input: CreateCareerMemoryInput
 ): NormalizedCareerMemoryPayload {
-  if (!isCareerMemoryKind(input.kind)) {
-    throw new CareerMemoryValidationError(
-      'kind must be "experience_story" or "reusable_answer".'
-    );
+  const rawKind =
+    input.kind === undefined || input.kind === null || input.kind === ""
+      ? "experience_story"
+      : input.kind;
+
+  if (!isCareerMemoryKind(rawKind)) {
+    throw new CareerMemoryValidationError('kind must be "experience_story".');
   }
 
   let provenance: CareerMemoryProvenance = "manual";
@@ -270,7 +467,14 @@ export function validateCareerMemoryPayload(
     status = provenance === "manual" ? "verified" : "draft";
   }
 
-  const title = readOptionalTrimmedString(input.title, "title", 180);
+  const rawTitle = readOptionalTrimmedString(input.title, "title", 180);
+  const questionPrompt = readOptionalTrimmedString(
+    input.questionPrompt,
+    "questionPrompt",
+    500
+  );
+  const title = rawTitle ?? (questionPrompt ? questionPrompt.slice(0, 180) : null);
+
   const linkedCompany = readOptionalTrimmedString(
     input.linkedCompany,
     "linkedCompany",
@@ -281,86 +485,98 @@ export function validateCareerMemoryPayload(
     "linkedRole",
     160
   );
-  const context = readOptionalTrimmedString(input.context, "context", 4000);
-  const actionsAndDecisions = readOptionalTrimmedString(
+
+  const summaryField = readOptionalTrimmedString(input.summary, "summary", 6000);
+  const contextField = readOptionalTrimmedString(input.context, "context", 6000);
+  const answerField = readOptionalTrimmedString(input.answer, "answer", 8000);
+  const summary = summaryField ?? contextField ?? answerField;
+
+  const extraNotesField = readOptionalTrimmedString(
+    input.extraNotes !== undefined ? input.extraNotes : input.extra_notes,
+    "extraNotes",
+    6000
+  );
+  const actionsField = readOptionalTrimmedString(
     input.actionsAndDecisions,
     "actionsAndDecisions",
     6000
   );
-  const questionPrompt = readOptionalTrimmedString(
-    input.questionPrompt,
-    "questionPrompt",
-    500
-  );
-  const answer = readOptionalTrimmedString(input.answer, "answer", 8000);
-  const verifiedMetrics = normalizeVerifiedMetrics(input.verifiedMetrics);
-  const skills = normalizeMemorySkills(input.skills);
+  const extraNotes = extraNotesField ?? actionsField;
 
-  if (input.kind === "experience_story") {
-    if (!title) {
-      throw new CareerMemoryValidationError(
-        "Experience Stories require a title."
-      );
-    }
-    if (!context && !actionsAndDecisions) {
-      throw new CareerMemoryValidationError(
-        "Experience Stories require context or actionsAndDecisions."
-      );
-    }
-    return {
-      kind: "experience_story",
-      title,
-      linkedCompany,
-      linkedRole,
-      context,
-      actionsAndDecisions,
-      questionPrompt: null,
-      answer: null,
-      verifiedMetrics,
-      skills,
-      provenance,
-      status,
-    };
-  }
+  const rawMetricsInput =
+    input.metrics !== undefined ? input.metrics : input.verifiedMetrics;
+  const metrics = normalizeVerifiedMetrics(rawMetricsInput);
 
-  // reusable_answer
-  if (!questionPrompt) {
+  if (!title) {
     throw new CareerMemoryValidationError(
-      "Reusable Answers require a questionPrompt."
+      "Experience Stories require a title."
     );
   }
-  if (!answer) {
-    throw new CareerMemoryValidationError("Reusable Answers require an answer.");
+  if (!summary && !extraNotes) {
+    throw new CareerMemoryValidationError(
+      "Experience Stories require a summary."
+    );
+  }
+
+  const explicitSkills = normalizeMemorySkills(input.skills);
+  const shouldAutoExtract = input.autoExtractSkills !== false;
+  let skills = explicitSkills;
+
+  if (shouldAutoExtract) {
+    const storyCorpus = [title, summary, ...metrics, extraNotes]
+      .filter(Boolean)
+      .join("\n");
+    const autoExtracted = extractSkillsFromStoryText(storyCorpus);
+    if (autoExtracted.length > 0) {
+      skills = normalizeMemorySkills([...explicitSkills, ...autoExtracted]);
+    }
   }
 
   return {
-    kind: "reusable_answer",
+    kind: "experience_story",
     title,
     linkedCompany,
     linkedRole,
-    context: null,
-    actionsAndDecisions: null,
-    questionPrompt,
-    answer,
-    verifiedMetrics,
+    summary,
+    metrics,
+    extraNotes,
+    context: summary,
+    actionsAndDecisions: extraNotes,
+    questionPrompt: null,
+    answer: null,
+    verifiedMetrics: metrics,
     skills,
     provenance,
     status,
   };
 }
 
-export function parseStoredVerifiedMetrics(raw: Json): VerifiedMetric[] {
+export function parseStoredVerifiedMetrics(raw: Json): string[] {
   if (!Array.isArray(raw)) return [];
-  const parsed: VerifiedMetric[] = [];
+  const parsed: string[] = [];
+  const seen = new Set<string>();
   for (const item of raw) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-    const obj = item as Record<string, unknown>;
-    const value = typeof obj.value === "string" ? obj.value.trim() : "";
-    const label = typeof obj.label === "string" ? obj.label.trim() : "";
-    if (!value || !label) continue;
-    const timeframe =
-      typeof obj.timeframe === "string" ? obj.timeframe.trim() : "";
-    parsed.push(timeframe ? { value, label, timeframe } : { value, label });
+    let line = "";
+    if (typeof item === "string") {
+      line = item.trim().replace(/\s+/g, " ");
+    } else if (item && typeof item === "object" && !Array.isArray(item)) {
+      const obj = item as Record<string, unknown>;
+      const value = typeof obj.value === "string" ? obj.value.trim() : "";
+      const label = typeof obj.label === "string" ? obj.label.trim() : "";
+      const timeframe =
+        typeof obj.timeframe === "string" ? obj.timeframe.trim() : "";
+      if (value || label) {
+        line = formatVerifiedMetric(
+          timeframe ? { value, label, timeframe } : { value, label }
+        );
+      }
+    }
+    if (!line) continue;
+    const key = line.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      parsed.push(line);
+    }
   }
   return parsed;
 }
@@ -368,17 +584,26 @@ export function parseStoredVerifiedMetrics(raw: Json): VerifiedMetric[] {
 export function mapCareerMemoryRow(
   row: TableRow<"career_memories">
 ): CareerMemoryRecord {
+  const title =
+    row.title?.trim() || row.question_prompt?.trim() || "Experience Story";
+  const summary = row.context?.trim() || row.answer?.trim() || null;
+  const extraNotes = row.actions_and_decisions?.trim() || null;
+  const metrics = parseStoredVerifiedMetrics(row.verified_metrics);
+
   return {
     id: row.id,
-    kind: row.kind,
-    title: row.title,
+    kind: "experience_story",
+    title,
     linkedCompany: row.linked_company,
     linkedRole: row.linked_role,
-    context: row.context,
-    actionsAndDecisions: row.actions_and_decisions,
-    questionPrompt: row.question_prompt,
-    answer: row.answer,
-    verifiedMetrics: parseStoredVerifiedMetrics(row.verified_metrics),
+    summary,
+    metrics,
+    extraNotes,
+    context: summary,
+    actionsAndDecisions: extraNotes,
+    questionPrompt: null,
+    answer: null,
+    verifiedMetrics: metrics,
     skills: Array.isArray(row.skills) ? row.skills : [],
     provenance: row.provenance,
     status: row.status,
@@ -422,14 +647,10 @@ export function filterCareerMemories(
         memory.title,
         memory.linkedCompany,
         memory.linkedRole,
-        memory.context,
-        memory.actionsAndDecisions,
-        memory.questionPrompt,
-        memory.answer,
+        getMemorySummary(memory),
+        getMemoryExtraNotes(memory),
         ...memory.skills,
-        ...memory.verifiedMetrics.map(
-          (m) => `${m.value} ${m.label} ${m.timeframe ?? ""}`
-        ),
+        ...getMemoryMetrics(memory),
       ]
         .filter(Boolean)
         .join(" ")
@@ -438,6 +659,71 @@ export function filterCareerMemories(
     }
     return true;
   });
+}
+
+export interface ExperienceStoryRoleGroup {
+  key: string;
+  label: string;
+  role: string | null;
+  company: string | null;
+  isCrossCareer: boolean;
+  stories: CareerMemoryRecord[];
+}
+
+/**
+ * Groups Experience Stories by linked Role / Company, placing stories with no
+ * linked Role or Company into the `Cross-Career` group at the end.
+ */
+export function groupExperienceStoriesByRole(
+  stories: readonly CareerMemoryRecord[]
+): ExperienceStoryRoleGroup[] {
+  const map = new Map<string, ExperienceStoryRoleGroup>();
+
+  for (const story of stories) {
+    const role = story.linkedRole?.trim() || null;
+    const company = story.linkedCompany?.trim() || null;
+    const isCrossCareer = !role && !company;
+    const key = isCrossCareer
+      ? "__cross_career__"
+      : `${(role ?? "").toLowerCase()}::${(company ?? "").toLowerCase()}`;
+    const label = isCrossCareer
+      ? CROSS_CAREER_GROUP_LABEL
+      : role && company
+        ? `${role} — ${company}`
+        : (role || company)!;
+
+    const existing = map.get(key);
+    if (existing) {
+      existing.stories.push(story);
+    } else {
+      map.set(key, {
+        key,
+        label,
+        role,
+        company,
+        isCrossCareer,
+        stories: [story],
+      });
+    }
+  }
+
+  const groups = Array.from(map.values());
+  for (const group of groups) {
+    group.stories.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  groups.sort((a, b) => {
+    if (a.isCrossCareer !== b.isCrossCareer) {
+      return a.isCrossCareer ? 1 : -1;
+    }
+    const aLatest = a.stories[0]?.updatedAt ?? "";
+    const bLatest = b.stories[0]?.updatedAt ?? "";
+    const cmp = bLatest.localeCompare(aLatest);
+    if (cmp !== 0) return cmp;
+    return a.label.localeCompare(b.label);
+  });
+
+  return groups;
 }
 
 export interface JobMemoryMatchInput {

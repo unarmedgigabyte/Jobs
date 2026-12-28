@@ -2,6 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import type { Json, TableInsert, TableRow } from "@/lib/db-types";
 import {
   CareerMemoryValidationError,
+  getMemoryExtraNotes,
+  getMemoryMetrics,
+  getMemorySummary,
   mapCareerMemoryRow,
   rankCareerMemoriesForJob,
   validateCareerMemoryPayload,
@@ -917,37 +920,20 @@ function selectTopGroundedMemories(
 }
 
 function formatMemoryForPrompt(memory: CareerMemoryRecord, index: number): string {
-  if (memory.kind === "reusable_answer") {
-    return [
-      `[Memory ${index + 1} — Verified Reusable Answer]`,
-      `Prompt: ${memory.questionPrompt ?? ""}`,
-      `Verified Answer: ${memory.answer ?? ""}`,
-      memory.skills.length > 0 ? `Skills: ${memory.skills.join(", ")}` : null,
-    ]
-      .filter(Boolean)
-      .join("\n");
-  }
-
-  const metricsText =
-    memory.verifiedMetrics.length > 0
-      ? memory.verifiedMetrics
-          .map((m) =>
-            `${m.label}: ${m.value}${m.timeframe ? ` (${m.timeframe})` : ""}`
-          )
-          .join("; ")
-      : "";
+  const metricLines = getMemoryMetrics(memory);
+  const metricsText = metricLines.length > 0 ? metricLines.join("; ") : "";
+  const summary = getMemorySummary(memory);
+  const extraNotes = getMemoryExtraNotes(memory);
 
   return [
     `[Memory ${index + 1} — Verified Experience Story]`,
-    `Title: ${memory.title ?? ""}`,
+    `Title: ${memory.title ?? memory.questionPrompt ?? ""}`,
     memory.linkedRole || memory.linkedCompany
       ? `Role/Company: ${[memory.linkedRole, memory.linkedCompany].filter(Boolean).join(" @ ")}`
       : null,
-    memory.context ? `Context: ${memory.context}` : null,
-    memory.actionsAndDecisions
-      ? `Actions & Decisions: ${memory.actionsAndDecisions}`
-      : null,
-    metricsText ? `Verified Metrics: ${metricsText}` : null,
+    summary ? `Summary: ${summary}` : null,
+    extraNotes ? `Extra Notes: ${extraNotes}` : null,
+    metricsText ? `Metrics: ${metricsText}` : null,
     memory.skills.length > 0 ? `Skills: ${memory.skills.join(", ")}` : null,
   ]
     .filter(Boolean)
@@ -955,10 +941,7 @@ function formatMemoryForPrompt(memory: CareerMemoryRecord, index: number): strin
 }
 
 function describeGroundedMemoryLabel(memory: CareerMemoryRecord): string {
-  if (memory.kind === "reusable_answer") {
-    return memory.questionPrompt?.trim() || "Reusable Answer";
-  }
-  return memory.title?.trim() || "Experience Story";
+  return memory.title?.trim() || memory.questionPrompt?.trim() || "Experience Story";
 }
 
 /**
@@ -1302,15 +1285,15 @@ export async function handlePostExtensionLearnAnswer(
 
   const insertPayload: TableInsert<"career_memories"> = {
     user_id: auth.userId,
-    kind: "reusable_answer",
-    title: null,
-    linked_company: null,
-    linked_role: null,
-    context: null,
-    actions_and_decisions: null,
+    kind: validated.kind,
+    title: validated.title,
+    linked_company: validated.linkedCompany,
+    linked_role: validated.linkedRole,
+    context: validated.context,
+    actions_and_decisions: validated.actionsAndDecisions,
     question_prompt: validated.questionPrompt,
     answer: validated.answer,
-    verified_metrics: [] as unknown as Json,
+    verified_metrics: validated.verifiedMetrics as unknown as Json,
     skills: validated.skills,
     provenance: "autofill_learned",
     status: "verified",

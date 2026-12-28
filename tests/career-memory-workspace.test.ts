@@ -109,7 +109,7 @@ test("Slice 5: extractRoleOptionsFromResume extracts unique company/role options
   });
 });
 
-test("Slice 5: CareerMemoryWorkspace renders filters, Experience Stories, Reusable Answers, verified metrics, and batch verification CTA", () => {
+test("Slice 5: CareerMemoryWorkspace renders Role-grouped expandable Experience Stories, Cross-Career group, 1-line metrics, and batch verification CTA without Reusable Answers or Guided Question Cards", () => {
   const memories: CareerMemoryRecord[] = [
     {
       id: "m-1",
@@ -117,13 +117,14 @@ test("Slice 5: CareerMemoryWorkspace renders filters, Experience Stories, Reusab
       title: "BigQuery cost optimization",
       linkedCompany: "Kavak",
       linkedRole: "Senior Analytics Engineer",
+      summary: "Monthly analytics spend grew 3x.",
+      metrics: ["58% compute cost reduction (Q4 2025)"],
+      extraNotes: "Introduced partitioned incremental dbt models.",
       context: "Monthly analytics spend grew 3x.",
       actionsAndDecisions: "Introduced partitioned incremental dbt models.",
       questionPrompt: null,
       answer: null,
-      verifiedMetrics: [
-        { value: "58%", label: "compute cost reduction", timeframe: "Q4 2025" },
-      ],
+      verifiedMetrics: ["58% compute cost reduction (Q4 2025)"],
       skills: ["BigQuery", "dbt"],
       provenance: "career_interview",
       status: "draft",
@@ -132,14 +133,17 @@ test("Slice 5: CareerMemoryWorkspace renders filters, Experience Stories, Reusab
     },
     {
       id: "m-2",
-      kind: "reusable_answer",
-      title: null,
+      kind: "experience_story",
+      title: "Automated dbt cost guardrail",
       linkedCompany: null,
       linkedRole: null,
-      context: null,
+      summary: "An automated dbt cost guardrail that saved 58% on warehouse spend.",
+      metrics: [],
+      extraNotes: null,
+      context: "An automated dbt cost guardrail that saved 58% on warehouse spend.",
       actionsAndDecisions: null,
-      questionPrompt: "What is the best thing you built and why?",
-      answer: "An automated dbt cost guardrail that saved 58% on warehouse spend.",
+      questionPrompt: null,
+      answer: null,
       verifiedMetrics: [],
       skills: ["dbt", "SQL"],
       provenance: "manual",
@@ -165,13 +169,15 @@ test("Slice 5: CareerMemoryWorkspace renders filters, Experience Stories, Reusab
 
   assert.ok(html.includes("Career Memory"));
   assert.ok(html.includes("Experience Stories"));
-  assert.ok(html.includes("Reusable Answers"));
+  assert.equal(html.includes("Reusable Answers"), false);
+  assert.equal(html.includes("Guided Question Cards"), false);
+  assert.ok(html.includes("Senior Analytics Engineer — Kavak"));
+  assert.ok(html.includes("Cross-Career"));
   assert.ok(html.includes("Drafts Needing Review"));
   assert.ok(html.includes("Verified"));
   assert.ok(html.includes("BigQuery cost optimization"));
-  assert.ok(html.includes("58%"));
-  assert.ok(html.includes("compute cost reduction"));
-  assert.ok(html.includes("What is the best thing you built and why?"));
+  assert.ok(html.includes("58% compute cost reduction (Q4 2025)"));
+  assert.ok(html.includes("Automated dbt cost guardrail"));
   assert.ok(html.includes("Verify All Drafts"));
   assert.ok(html.includes("Add Memory"));
 });

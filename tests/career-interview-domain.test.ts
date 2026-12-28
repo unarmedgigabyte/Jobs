@@ -131,8 +131,11 @@ test("Slice 1: parseCareerInterviewTurnResponse enforces draft status, career_in
     assert.equal(mem.provenance, "career_interview", "AI extractions must ALWAYS have career_interview provenance");
   }
   assert.equal(parsed.extractedMemories[0].kind, "experience_story");
-  assert.equal(parsed.extractedMemories[0].verifiedMetrics[0]?.value, "42%");
-  assert.equal(parsed.extractedMemories[1].kind, "reusable_answer");
+  assert.equal(
+    parsed.extractedMemories[0].verifiedMetrics[0],
+    "42% BigQuery monthly cost reduction (Q3 2025)"
+  );
+  assert.equal(parsed.extractedMemories[1].kind, "experience_story");
 
   // Graceful fallback when model replies in plain text instead of JSON
   const fallback = parseCareerInterviewTurnResponse(

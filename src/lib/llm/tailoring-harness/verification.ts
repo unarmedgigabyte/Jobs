@@ -5,7 +5,12 @@
  * Ported & adapted from `srbhr/Resume-Matcher` (`resume_preservation.py`, `writing_quality.py`, `improver.py`).
  */
 
-import type { CareerMemoryRecord } from "@/lib/career-memory-types";
+import {
+  getMemoryExtraNotes,
+  getMemoryMetrics,
+  getMemorySummary,
+  type CareerMemoryRecord,
+} from "@/lib/career-memory-types";
 import { hasSkillToken } from "@/lib/skill-match";
 import { serializeStructuredResumeToMarkdown } from "@/lib/structured-resume";
 import type {
@@ -425,19 +430,20 @@ export function buildVerifiedMemoryCorpus(
   const parts: string[] = [];
   for (const mem of verifiedMemories) {
     if (mem.status !== "verified") continue;
+    const summary = getMemorySummary(mem);
+    const extraNotes = getMemoryExtraNotes(mem);
+    const metrics = getMemoryMetrics(mem);
     parts.push(
       [
         mem.title,
         mem.linkedCompany,
         mem.linkedRole,
-        mem.context,
-        mem.actionsAndDecisions,
+        summary,
+        extraNotes,
         mem.questionPrompt,
         mem.answer,
         ...mem.skills,
-        ...mem.verifiedMetrics.map(
-          (m) => `Metric: ${m.value} ${m.label} ${m.timeframe ?? ""}`
-        ),
+        ...metrics.map((line) => `Metric: ${line}`),
       ]
         .filter(Boolean)
         .join(" | ")

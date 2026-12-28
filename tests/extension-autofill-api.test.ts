@@ -236,7 +236,7 @@ test("Slice 6b: extension API client & background controller fetch Active ATS Ve
       },
     });
     assert.equal(learnRes.ok, true);
-    assert.equal(learnRes.memory.kind, "reusable_answer");
+    assert.equal(learnRes.memory.kind, "experience_story");
     assert.equal(learnRes.memory.provenance, "autofill_learned");
     assert.equal(learnRes.memory.status, "verified");
 

@@ -2,10 +2,13 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { FIELD } from "@/lib/field-styles";
-import type {
-  CareerMemoryRecord,
-  CareerMemoryStatus,
-  NormalizedCareerMemoryPayload,
+import {
+  getMemoryExtraNotes,
+  getMemoryMetrics,
+  getMemorySummary,
+  type CareerMemoryRecord,
+  type CareerMemoryStatus,
+  type NormalizedCareerMemoryPayload,
 } from "@/lib/career-memory-types";
 import {
   resolveStructuredResumeContent,
@@ -57,7 +60,6 @@ export interface WebAiPromptModalProps {
    */
   resumeApplyBehavior?: "editor" | "save";
   onClose: () => void;
-  onOpenGuidedCards?: () => void;
   onMemoriesImported?: (savedMemories: CareerMemoryRecord[]) => void;
   onTailoredResumeImported?: (result: WebAiTailoredResumeImportResult) => void;
 }
@@ -89,7 +91,6 @@ export function WebAiPromptModal({
   onePageTarget = true,
   resumeApplyBehavior = "editor",
   onClose,
-  onOpenGuidedCards,
   onMemoriesImported,
   onTailoredResumeImported,
 }: WebAiPromptModalProps) {
@@ -429,15 +430,6 @@ export function WebAiPromptModal({
           </div>
 
           <div className="flex items-center gap-2">
-            {onOpenGuidedCards && (
-              <button
-                type="button"
-                onClick={onOpenGuidedCards}
-                className="rounded-full border border-line bg-surface-raised px-3 py-1.5 text-xs font-semibold text-ink transition-colors hover:border-sky-deep/40 hover:text-sky-deep"
-              >
-                Guided Question Cards ($0)
-              </button>
-            )}
             <button
               type="button"
               onClick={onClose}
@@ -728,11 +720,7 @@ export function WebAiPromptModal({
                                     onChange={() => toggleCardSelected(idx)}
                                     className="h-3.5 w-3.5 accent-sky-deep"
                                   />
-                                  <span>
-                                    {card.payload.kind === "experience_story"
-                                      ? card.payload.title
-                                      : card.payload.questionPrompt}
-                                  </span>
+                                  <span>{card.payload.title}</span>
                                 </label>
                                 <button
                                   type="button"
@@ -747,48 +735,34 @@ export function WebAiPromptModal({
                                 </button>
                               </div>
 
-                              {(card.payload.linkedRole ||
-                                card.payload.linkedCompany) && (
-                                <p className="text-[11px] font-medium text-sky-deep">
-                                  {[card.payload.linkedRole, card.payload.linkedCompany]
-                                    .filter(Boolean)
-                                    .join(" · ")}
+                              <p className="text-[11px] font-medium text-sky-deep">
+                                {card.payload.linkedRole || card.payload.linkedCompany
+                                  ? [card.payload.linkedRole, card.payload.linkedCompany]
+                                      .filter(Boolean)
+                                      .join(" · ")
+                                  : "Cross-Career"}
+                              </p>
+
+                              {getMemorySummary(card.payload) && (
+                                <p className="text-slate">
+                                  <strong className="text-ink">Summary: </strong>
+                                  {getMemorySummary(card.payload)}
                                 </p>
                               )}
 
-                              {card.payload.kind === "experience_story" ? (
-                                <div className="space-y-1 text-slate">
-                                  {card.payload.context && (
-                                    <p>
-                                      <strong className="text-ink">Context: </strong>
-                                      {card.payload.context}
-                                    </p>
-                                  )}
-                                  {card.payload.actionsAndDecisions && (
-                                    <p>
-                                      <strong className="text-ink">Decisions: </strong>
-                                      {card.payload.actionsAndDecisions}
-                                    </p>
-                                  )}
-                                </div>
-                              ) : (
-                                <p className="text-slate">{card.payload.answer}</p>
+                              {getMemoryMetrics(card.payload).length > 0 && (
+                                <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-ink">
+                                  {getMemoryMetrics(card.payload).map((metricLine, mIdx) => (
+                                    <li key={mIdx}>{metricLine}</li>
+                                  ))}
+                                </ul>
                               )}
 
-                              {card.payload.verifiedMetrics.length > 0 && (
-                                <div className="flex flex-wrap gap-1.5">
-                                  {card.payload.verifiedMetrics.map((m, mIdx) => (
-                                    <span
-                                      key={mIdx}
-                                      className="rounded-lg border border-sky-deep/20 bg-white px-2 py-0.5 text-[11px] text-ink"
-                                    >
-                                      <strong className="text-sky-deep">
-                                        {m.value}
-                                      </strong>{" "}
-                                      {m.label}
-                                    </span>
-                                  ))}
-                                </div>
+                              {getMemoryExtraNotes(card.payload) && (
+                                <p className="text-slate">
+                                  <strong className="text-ink">Extra Notes / Fit Angle: </strong>
+                                  {getMemoryExtraNotes(card.payload)}
+                                </p>
                               )}
 
                               {card.payload.skills.length > 0 && (

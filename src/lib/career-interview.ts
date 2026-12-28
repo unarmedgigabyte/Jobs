@@ -201,6 +201,7 @@ export interface ListCareerInterviewSessionsFilters {
 export interface CreateCareerInterviewSessionInput {
   mode?: unknown;
   focusKind?: unknown;
+  baseProfileId?: unknown;
   jobPostingId?: unknown;
   targetRoleOrProject?: unknown;
   linkedCompany?: unknown;
@@ -339,11 +340,30 @@ async function loadDraftMemoriesForSession(
 
 async function loadActiveResumeStructured(
   supabase: CareerInterviewSupabaseClient,
-  userId: string
+  userId: string,
+  baseProfileId?: string | null
 ): Promise<{
   name: string | null;
   structured: StructuredResumeContent | null;
 }> {
+  if (baseProfileId?.trim()) {
+    const { data: specific, error: specificErr } = await supabase
+      .from("resume_profiles")
+      .select("*")
+      .eq("user_id", userId)
+      .eq("id", baseProfileId.trim())
+      .maybeSingle();
+    if (!specificErr && specific) {
+      return {
+        name: specific.name,
+        structured: resolveStructuredResumeContent({
+          content: specific.content,
+          structuredContent: specific.structured_content,
+        }),
+      };
+    }
+  }
+
   const { data, error } = await supabase
     .from("resume_profiles")
     .select("*")
@@ -510,6 +530,11 @@ export async function createCareerInterviewSession(
   const user = await requireCareerInterviewUser(supabase);
   await requireCareerInterviewByok(supabase, user.id);
 
+  const baseProfileId = readOptionalShortString(
+    input.baseProfileId,
+    "baseProfileId",
+    160
+  );
   const jobPostingId = readOptionalShortString(
     input.jobPostingId,
     "jobPostingId",
@@ -595,7 +620,7 @@ export async function createCareerInterviewSession(
   // and always load autofill_learned Career Memories so Burble probes deeper into application answers.
   const [activeResumeForJob, autofillLearnedMemories] = await Promise.all([
     mode === "job_contextual" && unquantifiedBullets.length === 0
-      ? loadActiveResumeStructured(supabase, user.id)
+      ? loadActiveResumeStructured(supabase, user.id, baseProfileId)
       : Promise.resolve(null),
     loadAutofillLearnedMemories(supabase, user.id),
   ]);
@@ -644,6 +669,7 @@ export async function createCareerInterviewSession(
   const sessionContext: CareerInterviewSessionContext = {
     mode,
     focusKind,
+    baseProfileId,
     linkedCompany,
     linkedRole,
     jobTitle,
@@ -890,7 +916,11 @@ export async function executeCareerInterviewTurn(
   // Load grounding context (Active Resume + existing Career Memory titles + autofill_learned entries)
   const [activeResume, existingMemoriesRes, autofillLearnedMemories] =
     await Promise.all([
-      loadActiveResumeStructured(supabase, user.id),
+      loadActiveResumeStructured(
+        supabase,
+        user.id,
+        session.sessionContext.baseProfileId
+      ),
       supabase
         .from("career_memories")
         .select("title, question_prompt")
