@@ -515,12 +515,25 @@ export async function handleGetExtensionProfile(
       })
     : null;
 
+  const rawStoredSynced =
+    profileRow?.synced_career_json &&
+    typeof profileRow.synced_career_json === "object" &&
+    !Array.isArray(profileRow.synced_career_json)
+      ? (profileRow.synced_career_json as Record<string, unknown>)
+      : null;
   const storedSyncedCareer = normalizeSyncedCareerSnapshot(
     profileRow?.synced_career_json
   );
-  const syncedCareer =
-    storedSyncedCareer ??
-    (activeStructured
+  const syncedCareer = storedSyncedCareer
+    ? {
+        ...storedSyncedCareer,
+        ...(rawStoredSynced?.certifications === undefined &&
+        activeStructured?.certifications &&
+        activeStructured.certifications.length > 0
+          ? { certifications: activeStructured.certifications }
+          : {}),
+      }
+    : activeStructured
       ? {
           ...extractSyncedCareerSnapshot(
             activeStructured,
@@ -530,7 +543,7 @@ export async function handleGetExtensionProfile(
             ? { syncedAt: activeResume.updated_at }
             : {}),
         }
-      : null);
+      : null;
 
   const fullName =
     profileRow?.full_name?.trim() ||
