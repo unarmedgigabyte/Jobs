@@ -9,18 +9,16 @@
  *  - Standard Candidate Profile / Language Proficiency / Citizenship fill + Undo
  *  - CV-already-uploaded detection + DataTransfer ATS Vector PDF attachment
  *  - Zero-cache in-flight EEO Response fill (opt-in gated, discarded immediately)
- *  - Explicit-click-only open-ended answer insertion
  *
- * HARD INVARIANT (ADR-0007): NEVER clicks Submit / Apply buttons or calls .submit().
+ * HARD INVARIANTS (ADR-0007 / ADR-0009):
+ *  - NEVER clicks Submit / Apply buttons or calls .submit().
+ *  - NEVER injects overlays or DOM nodes into employer ATS form trees.
  */
 (function (root, factory) {
   const engine =
     (typeof require === "function" ? require("./lib/autofill-engine.js") : null) ||
     (root && root.__flowfruAutofillEngine);
-  const overlay =
-    (typeof require === "function" ? require("./lib/open-ended-overlay.js") : null) ||
-    (root && root.__flowfruOpenEndedOverlay);
-  const exportsObj = factory(engine, overlay);
+  const exportsObj = factory(engine);
   if (typeof module !== "undefined" && module.exports) {
     module.exports = exportsObj;
   }
@@ -66,7 +64,7 @@
       });
     }
   }
-})(typeof globalThis !== "undefined" ? globalThis : self, function (engine, overlay) {
+})(typeof globalThis !== "undefined" ? globalThis : self, function (engine) {
   "use strict";
 
   function base64ToUint8Array(base64) {
@@ -93,7 +91,6 @@
       unfilledStandardFieldCount: scan.unfilledStandardFieldCount,
       eeoFieldCount: scan.eeoFieldCount,
       resumeStatus: scan.resumeStatus,
-      openEndedQuestions: scan.openEndedQuestions,
       jobContext: scan.jobContext,
     };
   }
@@ -124,129 +121,6 @@
       url: (doc && doc.location && doc.location.href) || "",
     });
 
-    const mountedOpenEndedHosts = new Map();
-    const observedOpenEndedElements = new WeakSet();
-    const lastProgrammaticDraftByEl = new WeakMap();
-    const uploadedLearnKeys = new Set();
-    const MIN_LEARN_ANSWER_LENGTH = 20;
-
-    function attachOpenEndedLearnListener(q, fieldEl, statusEl) {
-      if (!fieldEl || typeof fieldEl.addEventListener !== "function") return;
-      if (observedOpenEndedElements.has(fieldEl)) return;
-      observedOpenEndedElements.add(fieldEl);
-
-      async function handleCommit() {
-        const raw = fieldEl.isContentEditable ? fieldEl.textContent : fieldEl.value;
-        const answer = String(raw || "").trim();
-        if (answer.length < MIN_LEARN_ANSWER_LENGTH) return;
-        if (lastProgrammaticDraftByEl.get(fieldEl) === answer) return;
-
-        const questionPrompt = String(q.label || "Open-ended application question").trim();
-        if (!questionPrompt) return;
-
-        const dedupeKey = `${questionPrompt}\0${answer}`;
-        if (uploadedLearnKeys.has(dedupeKey)) return;
-        uploadedLearnKeys.add(dedupeKey);
-
-        const res = await sendExtensionRuntimeMessage("LEARN_OPEN_ENDED_ANSWER", {
-          questionPrompt,
-          answer,
-        });
-        if (res && res.ok) {
-          if (statusEl) {
-            statusEl.textContent = "Saved to Career Memory for future Burble interviews.";
-          }
-        } else {
-          uploadedLearnKeys.delete(dedupeKey);
-        }
-      }
-
-      fieldEl.addEventListener("blur", () => {
-        void handleCommit();
-      });
-      fieldEl.addEventListener("change", () => {
-        void handleCommit();
-      });
-    }
-
-    function sendExtensionRuntimeMessage(type, payload) {
-      if (!chromeApi || !chromeApi.runtime || typeof chromeApi.runtime.sendMessage !== "function") {
-        return Promise.resolve({
-          ok: false,
-          error: "FlowFRU extension background is unavailable.",
-        });
-      }
-      try {
-        const res = chromeApi.runtime.sendMessage({ type, payload });
-        if (res && typeof res.then === "function") {
-          return res.catch((err) => ({
-            ok: false,
-            error: err instanceof Error ? err.message : "Extension request failed.",
-          }));
-        }
-        return Promise.resolve(res || { ok: false, error: "Empty response." });
-      } catch (err) {
-        return Promise.resolve({
-          ok: false,
-          error: err instanceof Error ? err.message : "Extension request failed.",
-        });
-      }
-    }
-
-    function syncOpenEndedOverlays(scan) {
-      const questions = (scan && Array.isArray(scan.openEndedQuestions)) ? scan.openEndedQuestions : [];
-      const activeIds = new Set(questions.map((q) => q.fieldId));
-
-      for (const [fieldId, entry] of mountedOpenEndedHosts.entries()) {
-        if (!activeIds.has(fieldId)) {
-          overlay.removeElementSafely(entry.host);
-          mountedOpenEndedHosts.delete(fieldId);
-        }
-      }
-
-      for (const q of questions) {
-        const fieldEl =
-          typeof session.getFieldElement === "function"
-            ? session.getFieldElement(q.fieldId)
-            : null;
-        if (!fieldEl) continue;
-
-        const existing = mountedOpenEndedHosts.get(q.fieldId);
-        if (existing && existing.fieldEl === fieldEl) {
-          continue;
-        }
-        if (existing) {
-          overlay.removeElementSafely(existing.host);
-          mountedOpenEndedHosts.delete(q.fieldId);
-        }
-
-        const mounted =
-          overlay && typeof overlay.mountOpenEndedOverlay === "function"
-            ? overlay.mountOpenEndedOverlay({
-                doc,
-                question: q,
-                fieldEl,
-                jobContext: scan.jobContext,
-                onDraftRequest: (payload) =>
-                  sendExtensionRuntimeMessage("DRAFT_OPEN_ENDED_ANSWER", payload),
-                onInsertAnswer: (fieldId, text) => {
-                  const res = session.insertOpenEndedAnswer(fieldId, text, {
-                    appendToUndoBatch: true,
-                  });
-                  if (res && res.ok) {
-                    lastProgrammaticDraftByEl.set(fieldEl, text);
-                  }
-                  return res;
-                },
-              })
-            : null;
-        if (mounted) {
-          mountedOpenEndedHosts.set(q.fieldId, mounted);
-        }
-        attachOpenEndedLearnListener(q, fieldEl, mounted ? mounted.statusEl : null);
-      }
-    }
-
     const watcher = engine.createStepTransitionWatcher({
       doc,
       win,
@@ -254,7 +128,6 @@
       MutationObserverCtor,
       debounceMs,
       onStepChanged(scan) {
-        syncOpenEndedOverlays(scan);
         if (chromeApi && chromeApi.runtime && typeof chromeApi.runtime.sendMessage === "function") {
           try {
             const maybePromise = chromeApi.runtime.sendMessage({
@@ -278,7 +151,6 @@
       switch (type) {
         case "FLOWFRU_AUTOFILL_SCAN": {
           const scan = session.scanStep();
-          syncOpenEndedOverlays(scan);
           return sanitizeScanSummary(scan);
         }
 
@@ -291,6 +163,8 @@
             onlyEmpty: payload.onlyEmpty !== false,
             respectUserEdits: true,
             company: typeof payload.company === "string" ? payload.company : "",
+            comboboxTimeoutMs: payload.comboboxTimeoutMs,
+            chipDelayMs: payload.chipDelayMs,
           });
           const latestScan = session.scanStep();
           return {
@@ -308,6 +182,7 @@
               : session.fillEeoFields;
           const result = await fillEeoFn(eeoInFlight, {
             eeoOptIn: payload.eeoOptIn === true,
+            onlyEmpty: payload.onlyEmpty === true,
             appendToUndoBatch: payload.appendToUndoBatch === true,
           });
           eeoInFlight = null;
@@ -323,53 +198,8 @@
           });
         }
 
-        case "FLOWFRU_AUTOFILL_INSERT_ANSWER": {
-          return session.insertOpenEndedAnswer(payload.fieldId, payload.answer, {
-            appendToUndoBatch: payload.appendToUndoBatch === true,
-          });
-        }
-
-        case "FLOWFRU_AUTOFILL_FILL_OPEN_ENDED": {
-          const result = session.fillOpenEndedAnswers(payload.answers || [], {
-            appendToUndoBatch: payload.appendToUndoBatch !== false,
-            onlyEmpty: payload.onlyEmpty !== false,
-            respectUserEdits: true,
-          });
-          if (result && Array.isArray(result.filledFieldIds)) {
-            const answerById = new Map(
-              (Array.isArray(payload.answers) ? payload.answers : []).map((a) => [a.fieldId, a.answer])
-            );
-            for (const fid of result.filledFieldIds) {
-              const entry = mountedOpenEndedHosts.get(fid);
-              const filledText = answerById.get(fid) || "";
-              const targetEl =
-                typeof session.getFieldElement === "function"
-                  ? session.getFieldElement(fid)
-                  : null;
-              if (targetEl && filledText) {
-                lastProgrammaticDraftByEl.set(targetEl, String(filledText).trim());
-              }
-              if (entry) {
-                entry.previewArea.value = filledText;
-                entry.statusEl.textContent = "Auto-drafted for review — check before submitting.";
-              }
-            }
-          }
-          const latestScan = session.scanStep();
-          return {
-            ...result,
-            scan: sanitizeScanSummary(latestScan),
-          };
-        }
-
         case "FLOWFRU_AUTOFILL_UNDO": {
-          const undoResult = session.undoLastFill();
-          for (const entry of mountedOpenEndedHosts.values()) {
-            if (entry.statusEl) {
-              entry.statusEl.textContent = "FlowFRU Career Memory ready (never auto-submits).";
-            }
-          }
-          return undoResult;
+          return session.undoLastFill();
         }
 
         default:
@@ -382,12 +212,6 @@
 
     function destroy() {
       watcher.stop();
-      for (const entry of mountedOpenEndedHosts.values()) {
-        if (overlay && typeof overlay.removeElementSafely === "function") {
-          overlay.removeElementSafely(entry.host);
-        }
-      }
-      mountedOpenEndedHosts.clear();
     }
 
     return {

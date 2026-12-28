@@ -48,11 +48,18 @@
     '[role="option"]',
     '[role="menuitem"]',
     '[role="menuitemradio"]',
+    '[data-automation-id="promptOption"]',
+    '[data-automation-id="promptLeafNode"]',
+    '[data-automation-id="menuItem"]',
+    '[data-automation-id*="promptOption"]',
+    ".select__option",
     ".oj-listbox-result",
     ".oj-select-choice",
     ".sapMSelectListItem",
     ".sapMSLI",
-    '[data-automation-id*="promptOption"]',
+    "spl-select-option",
+    "spl-dropdown-item",
+    "spl-custom-option",
   ].join(", ");
 
   function cleanText(value) {
@@ -138,6 +145,9 @@
           key: options.key || "Unidentified",
         });
       }
+      if ((name === "pointerdown" || name === "pointerup") && typeof PointerEvent === "function") {
+        return new PointerEvent(name, { bubbles, cancelable, composed });
+      }
       if ((name === "mousedown" || name === "mouseup" || name === "click") && typeof MouseEvent === "function") {
         return new MouseEvent(name, { bubbles, cancelable, composed });
       }
@@ -188,14 +198,57 @@
     return out;
   }
 
+  const FLOWFRU_FIELD_STATE_ATTRS = new Set([
+    "data-flowfru-filled",
+    "data-flowfru-review",
+    "data-flowfru-bridge-target",
+  ]);
+
+  function isFlowFruHostElement(el) {
+    if (!el || typeof el !== "object") return false;
+    const id = String(el.id || (el.getAttribute && el.getAttribute("id")) || "").toLowerCase();
+    if (id.startsWith("flowfru-")) return true;
+    let attrNames = [];
+    if (typeof el.getAttributeNames === "function") {
+      try {
+        attrNames = el.getAttributeNames();
+      } catch {
+        attrNames = [];
+      }
+    } else if (el.attributes instanceof Map) {
+      attrNames = Array.from(el.attributes.keys());
+    } else if (el.attributes) {
+      try {
+        attrNames = Array.from(el.attributes).map((a) => (a && a.name) || "").filter(Boolean);
+      } catch {
+        attrNames = [];
+      }
+    }
+    return attrNames.some((name) => {
+      const lower = String(name).toLowerCase();
+      return lower.startsWith("data-flowfru-") && !FLOWFRU_FIELD_STATE_ATTRS.has(lower);
+    });
+  }
+
+  function isInsideFlowFruHost(node) {
+    let cur = node;
+    while (cur) {
+      if (isFlowFruHostElement(cur)) return true;
+      cur = cur.parentElement || cur.host || null;
+    }
+    return false;
+  }
+
   function deepFindOptions(root, selector) {
     const found = [];
     const seen = new Set();
 
     function walk(nodeRoot) {
       if (!nodeRoot || typeof nodeRoot.querySelectorAll !== "function") return;
+      if (isInsideFlowFruHost(nodeRoot)) return;
       try {
         for (const match of nodeRoot.querySelectorAll(selector)) {
+          if (isInsideFlowFruHost(match)) continue;
           if (!seen.has(match)) {
             seen.add(match);
             found.push(match);
@@ -211,7 +264,8 @@
         descendants = [];
       }
       for (const child of descendants) {
-        if (child && child.shadowRoot) {
+        if (!child || isInsideFlowFruHost(child)) continue;
+        if (child.shadowRoot) {
           walk(child.shadowRoot);
         }
       }
@@ -229,15 +283,6 @@
         keys.find((k) => k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$")) ||
         null
       );
-    } catch {
-      return null;
-    }
-  }
-
-  function findReactPropsKey(el) {
-    if (!el || typeof el !== "object") return null;
-    try {
-      return Object.keys(el).find((k) => k.startsWith("__reactProps$")) || null;
     } catch {
       return null;
     }
@@ -333,50 +378,13 @@
             selectInstance.setValue(props.data, "select-option");
             return true;
           } catch {
-            // Fall through to onClick
+            // Fall through to genuine DOM click sequence
           }
-        }
-      }
-      if (props && typeof props.onClick === "function") {
-        try {
-          props.onClick({ preventDefault() {}, stopPropagation() {} });
-          return true;
-        } catch {
-          // Ignore and continue walking
-        }
-      }
-      if (props && props.innerProps && typeof props.innerProps.onClick === "function") {
-        try {
-          props.innerProps.onClick({ preventDefault() {}, stopPropagation() {} });
-          return true;
-        } catch {
-          // Ignore and continue walking
         }
       }
       fiber = fiber.return;
     }
     return false;
-  }
-
-  function invokeReactPropsChange(el, strVal) {
-    const propsKey = findReactPropsKey(el);
-    if (!propsKey) return false;
-    const props = el[propsKey];
-    if (!props || typeof props.onChange !== "function") return false;
-    try {
-      const synthetic = {
-        target: el,
-        currentTarget: el,
-        type: "change",
-        preventDefault() {},
-        stopPropagation() {},
-        nativeEvent: { target: el, currentTarget: el, type: "change", data: strVal },
-      };
-      props.onChange(synthetic);
-      return true;
-    } catch {
-      return false;
-    }
   }
 
   /**
@@ -454,19 +462,9 @@
       composed: true,
     });
 
-    // Workday / React 17+ controlled input reinforcement via __reactProps$ when value drifted back
-    const reactPropsUsed =
-      !el.isContentEditable && String(el.value || "") !== strVal
-        ? (() => {
-            if (nativeSetter) nativeSetter.call(el, strVal);
-            else el.value = strVal;
-            return invokeReactPropsChange(el, strVal);
-          })()
-        : false;
-
     return {
       ok: true,
-      framework: el._valueTracker || reactPropsUsed ? "react" : isVue ? "vue" : "native",
+      framework: el._valueTracker ? "react" : isVue ? "vue" : "native",
     };
   }
 
@@ -510,7 +508,13 @@
     const seen = new Set();
     const collect = (node) => {
       if (!node || seen.has(node)) return;
-      if (node.disabled || node.getAttribute?.("aria-disabled") === "true") return;
+      if (
+        node.disabled ||
+        node.getAttribute?.("aria-disabled") === "true" ||
+        (node.classList && node.classList.contains("select__option--is-disabled"))
+      ) {
+        return;
+      }
       if (isSubmitControl(node) || !isVisible(node)) return;
       seen.add(node);
       candidates.push(node);
@@ -571,7 +575,7 @@
     const chosenText = readText(matched) || String(targetValue);
     const fiberHandled = invokeReactOptionFiber(matched, el);
     if (!fiberHandled) {
-      emitEvents(matched, ["mousedown", "mouseup"]);
+      emitEvents(matched, ["pointerdown", "mousedown", "pointerup", "mouseup"]);
       if (typeof matched.click === "function") {
         matched.click();
       }
