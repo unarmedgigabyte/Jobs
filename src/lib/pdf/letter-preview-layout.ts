@@ -7,7 +7,10 @@ import {
   type StructuredResumeContent,
 } from "@/lib/structured-resume";
 import {
+  MIN_COMFORTABLE_MARGIN_PT,
+  clampComfortableMarginPt,
   mergePdfStyleProfile,
+  resolveSpacingScale,
   type PdfFontFamilyClass,
   type PdfStyleProfile,
 } from "@/lib/pdf/style-profile";
@@ -540,15 +543,13 @@ export function buildLetterPreviewDocument(params: {
   styleProfile?: Partial<PdfStyleProfile> | null;
 }): LetterPreviewDocument {
   const mergedStyle = mergePdfStyleProfile(params.styleProfile, { pageSize: "letter" });
-  const initialMarginPt =
-    typeof mergedStyle.marginPt === "number" && Number.isFinite(mergedStyle.marginPt)
-      ? Math.max(24, Math.min(54, Math.round(mergedStyle.marginPt)))
-      : 36;
+  const initialMarginPt = clampComfortableMarginPt(mergedStyle.marginPt);
   const baseFontSizePt =
     typeof mergedStyle.baseFontSizePt === "number" && Number.isFinite(mergedStyle.baseFontSizePt)
-      ? Math.max(8, Math.min(11, mergedStyle.baseFontSizePt))
+      ? Math.max(8.5, Math.min(11, mergedStyle.baseFontSizePt))
       : 9.5;
   const initialFontScale = Number((baseFontSizePt / 9.5).toFixed(3));
+  const initialSpacingScale = resolveSpacingScale(mergedStyle.spacingDensity);
 
   const structured =
     params.structuredContent ??
@@ -704,21 +705,18 @@ export function buildLetterPreviewDocument(params: {
     return { marginPt, fontScale, spacingScale, pages };
   };
 
-  // Start with the uploaded CV's own margins & font scale; if a near-1-page CV spills
-  // slightly onto page 2, gently calibrate density so genuine 1-page uploads stay on 1 page
-  // while truly multi-page CVs still flow naturally onto 2+ pages.
-  let chosen = layoutPass(initialMarginPt, initialFontScale, 1);
-  if (chosen.pages.length === 2) {
-    const mildPresets: Array<[number, number, number]> = [
-      [Math.min(initialMarginPt, 32), Number((initialFontScale * 0.94).toFixed(3)), 0.86],
-      [Math.min(initialMarginPt, 26), Number((initialFontScale * 0.88).toFixed(3)), 0.76],
-    ];
-    for (const [m, f, s] of mildPresets) {
-      const candidate = layoutPass(m, f, s);
-      if (candidate.pages.length === 1) {
-        chosen = candidate;
-        break;
-      }
+  // Honor the candidate's comfortable margins and explicit spacingDensity without crushing layout.
+  // Only if spacingDensity is unset and a near-1-page CV spills by a tiny amount, apply one
+  // gentle calibration step while preserving the comfortable 32pt margin floor.
+  let chosen = layoutPass(initialMarginPt, initialFontScale, initialSpacingScale);
+  if (chosen.pages.length === 2 && !mergedStyle.spacingDensity) {
+    const gentleCandidate = layoutPass(
+      Math.max(MIN_COMFORTABLE_MARGIN_PT, Math.min(initialMarginPt, 34)),
+      Number((initialFontScale * 0.96).toFixed(3)),
+      0.92
+    );
+    if (gentleCandidate.pages.length === 1) {
+      chosen = gentleCandidate;
     }
   }
 

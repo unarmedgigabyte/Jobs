@@ -404,6 +404,7 @@ export async function handleDownloadResumePdf(
     const fontFamily = url.searchParams.get("fontFamily");
     const layout = url.searchParams.get("layout");
     const headingStyle = url.searchParams.get("headingStyle");
+    const spacingDensity = url.searchParams.get("spacingDensity");
     if (accentColor) styleOverrides.accentColor = accentColor;
     if (fontFamily === "sans" || fontFamily === "serif" || fontFamily === "mono") {
       styleOverrides.fontFamily = fontFamily;
@@ -418,6 +419,13 @@ export async function handleDownloadResumePdf(
       headingStyle === "centered"
     ) {
       styleOverrides.headingStyle = headingStyle;
+    }
+    if (
+      spacingDensity === "compact" ||
+      spacingDensity === "normal" ||
+      spacingDensity === "relaxed"
+    ) {
+      styleOverrides.spacingDensity = spacingDensity;
     }
 
     const formatParam = url.searchParams.get("format")?.toLowerCase();

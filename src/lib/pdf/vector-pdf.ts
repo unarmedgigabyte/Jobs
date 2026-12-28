@@ -7,8 +7,10 @@ import {
   type StructuredResumeContent,
 } from "@/lib/structured-resume";
 import {
+  clampComfortableMarginPt,
   hexToRgb,
   mergePdfStyleProfile,
+  resolveSpacingScale,
   type PdfFontFamilyClass,
   type PdfStyleProfile,
 } from "@/lib/pdf/style-profile";
@@ -180,14 +182,16 @@ function renderStructuredAtsVectorPdf(
 
   const uploadedFontScale =
     typeof style.baseFontSizePt === "number" && Number.isFinite(style.baseFontSizePt)
-      ? Math.max(0.84, Math.min(1.15, style.baseFontSizePt / 9.5))
+      ? Math.max(0.88, Math.min(1.15, style.baseFontSizePt / 9.5))
       : 1;
   const effectiveFontScale = Number((preset.fontScale * uploadedFontScale).toFixed(3));
+  const densitySpacingScale = resolveSpacingScale(style.spacingDensity);
+  const effectiveSpacingScale = Number((preset.spacingScale * densitySpacingScale).toFixed(3));
 
   const fs = (pt: number) => Number((pt * effectiveFontScale).toFixed(2));
-  const sp = (pt: number) => Number((pt * preset.spacingScale).toFixed(2));
+  const sp = (pt: number) => Number((pt * effectiveSpacingScale).toFixed(2));
   const lh = (pt: number) =>
-    Number((pt * effectiveFontScale * (0.86 + 0.14 * preset.spacingScale)).toFixed(2));
+    Number((pt * effectiveFontScale * (0.86 + 0.14 * effectiveSpacingScale)).toFixed(2));
 
   const doc = new jsPDF({
     unit: "pt",
@@ -205,16 +209,14 @@ function renderStructuredAtsVectorPdf(
   });
 
   const baseMargin =
-    typeof style.marginPt === "number" &&
-    Number.isFinite(style.marginPt) &&
     preset === DEFAULT_PDF_LAYOUT_PRESET
-      ? Math.max(24, Math.min(64, Math.round(style.marginPt)))
+      ? clampComfortableMarginPt(style.marginPt)
       : preset.margin;
   const margin = baseMargin;
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
   const contentWidth = pageWidth - margin * 2;
-  const topY = margin + Math.round(12 * preset.spacingScale);
+  const topY = margin + Math.round(12 * effectiveSpacingScale);
   const maxY = pageHeight - margin;
   let cursorY = topY;
 

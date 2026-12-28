@@ -107,14 +107,14 @@ test("Slice 1: PdfExportBar renders strictly two thin lines (Line 1 editable .pd
     /<input[^>]*data-testid="pdf-filename-input"[^>]*value="Sofía Garza - Nubank - Staff Data Analyst\.pdf"/
   );
 
-  // Line 2: 4 inline filename preset buttons + Download PDF button on the same line
+  // Line 2: 3 inline filename preset buttons + Download PDF button on the same line (no Custom button)
   assert.match(html, /data-testid="pdf-export-line-2"/);
   assert.match(html, /data-testid="pdf-filename-presets"/);
   assert.equal(html.includes('<select'), false, "Filename format dropdown must be replaced with inline buttons");
   assert.match(html, /data-testid="pdf-filename-preset-name-role"[^>]*>Name - Role<\/button>/);
   assert.match(html, /data-testid="pdf-filename-preset-name-company-role"[^>]*>Name - Company - Role<\/button>/);
   assert.match(html, /data-testid="pdf-filename-preset-name-resume"[^>]*>Name - Resume<\/button>/);
-  assert.match(html, /data-testid="pdf-filename-preset-custom"[^>]*>Custom<\/button>/);
+  assert.equal(html.includes('data-testid="pdf-filename-preset-custom"'), false, "Custom preset button must be removed");
   assert.match(html, /Download PDF/);
 
   // Removed clutter must NOT exist (even when profile has originalDocxPath)
@@ -125,9 +125,9 @@ test("Slice 1: PdfExportBar renders strictly two thin lines (Line 1 editable .pd
   assert.equal(html.includes("A4"), false, "Must not render A4 toggle");
   assert.equal(html.includes("sofia_garza_cv_final_v3"), false, "Must prefer contact.fullName over profile.name");
 
-  // Exactly 5 buttons inside the 2-line bar: 4 filename presets + Download PDF
+  // Exactly 4 buttons inside the 2-line bar: 3 filename presets + Download PDF
   const buttons = html.match(/<button\b/g) ?? [];
-  assert.equal(buttons.length, 5, `Expected 4 filename preset buttons + Download PDF (5 total), got ${buttons.length}`);
+  assert.equal(buttons.length, 4, `Expected 3 filename preset buttons + Download PDF (4 total), got ${buttons.length}`);
 
   // 2. Switching initialTemplate updates Line 1 editable filename input value
   const htmlNameResume = renderToStaticMarkup(
@@ -241,11 +241,11 @@ test("Slice 2: CvSplitEditor keeps top workspace bar intact, compresses right ex
   assert.ok(html.includes("Tailor for Job"), "Top workspace bar must keep Tailor for Job");
   assert.ok(html.includes("Update to profile"), "Top workspace bar must keep Update to profile");
 
-  // Split grid allocates ~40% left / ~60% right (2fr / 3fr)
+  // Split grid allocates ~35% left / ~65% right preview width
   assert.match(
     html,
-    /data-testid="cv-split-grid"[^>]*class="[^"]*minmax\(0,2fr\)_minmax\(0,3fr\)/,
-    "Split editor grid must allocate ~40% left / ~60% right preview width"
+    /data-testid="cv-split-grid"[^>]*class="[^"]*minmax\(0,35fr\)_minmax\(0,65fr\)/,
+    "Split editor grid must allocate ~35% left / ~65% right preview width"
   );
 
   // Right export header is strictly the thin 2-line card (no Letter/A4, no helper text, no HTML/DOCX buttons)

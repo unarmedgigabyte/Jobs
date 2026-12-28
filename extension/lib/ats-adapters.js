@@ -77,6 +77,23 @@
         '[data-automation-id="email"]': "email",
         '[data-automation-id="linkedinQuestion"]': "linkedin_url",
         '[data-automation-id="websiteQuestion"]': "website",
+        '[data-automation-id="jobTitle"]': "experience_job_title",
+        '[data-automation-id="company"]': "experience_company",
+        '[data-automation-id="school"]': "school",
+        '[data-automation-id="degree"]': "degree",
+        '[data-automation-id="fieldOfStudy"]': "field_of_study",
+        '[data-automation-id="certificationName"]': "certification_name",
+        '[data-automation-id="certification"]': "certification_name",
+        '[data-automation-id="issuingOrganization"]': "certification_issuer",
+        '[data-automation-id="certificationNumber"]': "certification_id",
+        '[data-automation-id="language"]': "language_name",
+        '[data-automation-id="native"]': "language_fluent",
+        '[data-automation-id="fluent"]': "language_fluent",
+        '[data-automation-id="currentlyWorkHere"]': "experience_current",
+        '[data-automation-id="agreementCheckbox"]': "screening_privacy_notice",
+        '[data-automation-id="consentCheckbox"]': "screening_privacy_notice",
+        '[data-automation-id="privacyPolicyCheckbox"]': "screening_privacy_notice",
+        '[data-automation-id="termsAndConditions"]': "screening_privacy_notice",
         '[data-automation-id="file-upload-input-ref"]': "resume",
         '[data-automation-id="gender"]': "eeo_gender",
         '[data-automation-id="hispanicOrLatino"]': "eeo_hispanic_latino",
@@ -106,10 +123,29 @@
         el && typeof el.getAttribute === "function"
           ? el.getAttribute("data-automation-id")
           : null;
-      if (autoId) {
-        if (!field.atsHint) field.atsHint = autoId;
-        if (!field.label) {
-          field.label = autoId
+      const formFieldHost =
+        el && typeof el.closest === "function"
+          ? el.closest('[data-automation-id^="formField-"]')
+          : null;
+      const formFieldAutoId = formFieldHost
+        ? formFieldHost.getAttribute("data-automation-id")
+        : null;
+      const formFieldKey = formFieldAutoId
+        ? formFieldAutoId.replace(/^formField-/i, "")
+        : null;
+
+      const effectiveId =
+        autoId && !/^(searchBox|selectWidget|promptIcon|input|dropdown)$/i.test(autoId)
+          ? autoId
+          : formFieldKey || autoId;
+
+      if (effectiveId) {
+        if (!field.atsHint) field.atsHint = effectiveId;
+        if (
+          !field.label ||
+          /^(search\s*box|select\s*widget)$/i.test(field.label)
+        ) {
+          field.label = effectiveId
             .replace(/([A-Z])/g, " $1")
             .replace(/[_-]+/g, " ")
             .trim();
@@ -460,6 +496,83 @@
     },
   };
 
+  // ─── 5d. SmartRecruiters Adapter ──────────────────────────────────────────
+
+  const smartrecruiters = {
+    name: "SmartRecruiters",
+    key: "smartrecruiters",
+
+    match(url, doc) {
+      if (/smartrecruiters\.com/i.test(String(url || ""))) return true;
+      return (
+        safeQuery(doc, "oc-experience, oc-education, oc-consent, spl-select, spl-checkbox") !==
+        null
+      );
+    },
+
+    getFormRoot(doc) {
+      return safeQuery(doc, "form") || doc;
+    },
+
+    getFieldMap() {
+      return {
+        'input[name="firstName"]': "first_name",
+        'input[name="lastName"]': "last_name",
+        'input[name="email"]': "email",
+        'input[name="phoneNumber"]': "phone",
+      };
+    },
+
+    getNextStepIndicator(doc) {
+      return safeQuery(doc, 'oc-button[data-test="next"], button[data-test*="next"]') || null;
+    },
+
+    getResumeUploadContainers(doc) {
+      return safeQueryAll(doc, '[data-test*="resume"], [class*="resume-upload"]');
+    },
+
+    enhanceField(field) {
+      return field;
+    },
+  };
+
+  // ─── 5e. iCIMS Adapter ────────────────────────────────────────────────────
+
+  const icims = {
+    name: "iCIMS",
+    key: "icims",
+
+    match(url, doc) {
+      if (/icims\.com/i.test(String(url || ""))) return true;
+      return safeQuery(doc, "#icims_content_iframe, .iCIMS_MainWrapper") !== null;
+    },
+
+    getFormRoot(doc) {
+      return safeQuery(doc, ".iCIMS_MainWrapper") || safeQuery(doc, "form") || doc;
+    },
+
+    getFieldMap() {
+      return {
+        'input[id*="FirstName"]': "first_name",
+        'input[id*="LastName"]': "last_name",
+        'input[id*="Email"]': "email",
+        'input[id*="Phone"]': "phone",
+      };
+    },
+
+    getNextStepIndicator(doc) {
+      return safeQuery(doc, ".iCIMS_PrimaryButton, #next_button") || null;
+    },
+
+    getResumeUploadContainers(doc) {
+      return safeQueryAll(doc, '[id*="Resume"], [class*="iCIMS_Resume"]');
+    },
+
+    enhanceField(field) {
+      return field;
+    },
+  };
+
   // ─── 6. Generic Heuristic Fallback Adapter ────────────────────────────────
 
   const GENERIC_ADAPTER = {
@@ -501,7 +614,7 @@
   };
 
   const ATS_ADAPTERS = [workday, greenhouse, lever, ashby, workable];
-  const EXTENDED_ATS_ADAPTERS = [oracle, successfactors];
+  const EXTENDED_ATS_ADAPTERS = [oracle, successfactors, smartrecruiters, icims];
 
   function detectAtsAdapter(url, doc) {
     for (const adapter of [...ATS_ADAPTERS, ...EXTENDED_ATS_ADAPTERS]) {
@@ -529,6 +642,8 @@
     workable,
     oracle,
     successfactors,
+    smartrecruiters,
+    icims,
     detectAtsAdapter,
     listAtsAdapters,
   };
