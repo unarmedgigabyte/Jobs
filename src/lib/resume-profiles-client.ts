@@ -4,7 +4,11 @@ import type {
   StructuredResumeContent,
   SyncedCareerSnapshot,
 } from "@/lib/types";
-import type { PdfStyleProfile } from "@/lib/pdf/style-dna";
+import type {
+  PdfHeadingStyle,
+  PdfSpacingDensity,
+  PdfStyleProfile,
+} from "@/lib/pdf/style-dna";
 import type { ResumeProfilesChangeMeta } from "@/lib/cv-editor-state";
 
 export const MAX_RESUME_PROFILES = 5;
@@ -153,6 +157,8 @@ export function buildResumePdfDownloadUrl(
     pageSize?: "letter" | "a4";
     format?: "pdf" | "docx" | "html";
     editable?: boolean;
+    headingStyle?: PdfHeadingStyle;
+    spacingDensity?: PdfSpacingDensity;
   } = {}
 ): string {
   const params = new URLSearchParams();
@@ -164,6 +170,8 @@ export function buildResumePdfDownloadUrl(
   if (options.pageSize) params.set("pageSize", options.pageSize);
   if (options.format) params.set("format", options.format);
   if (options.editable) params.set("editable", "1");
+  if (options.headingStyle) params.set("headingStyle", options.headingStyle);
+  if (options.spacingDensity) params.set("spacingDensity", options.spacingDensity);
   const qs = params.toString();
   return `/api/resumes/${encodeURIComponent(id)}/pdf${qs ? `?${qs}` : ""}`;
 }
@@ -196,6 +204,7 @@ export async function updateCloudResumeProfile(
     parsedSkills?: string[];
     isActive?: boolean;
     syncToProfile?: boolean;
+    styleProfile?: PdfStyleProfile | null;
   },
   options?: { meta?: ResumeProfilesChangeMeta }
 ): Promise<ResumeProfileMutationResponse> {

@@ -513,7 +513,12 @@ test("Slice 6: PdfExportBar renders live resolved filenames directly underneath 
   );
   assert.match(
     htmlDefault,
-    /data-testid="pdf-filename-preset-name-role"[^>]*>Name - Role<\/button>[\s\S]*?data-testid="pdf-filename-preset-name-company-role"[^>]*aria-pressed="true"[^>]*>Name - Company - Role<\/button>[\s\S]*?data-testid="pdf-filename-preset-name-resume"[^>]*>Name - Resume<\/button>[\s\S]*?data-testid="pdf-filename-preset-custom"[^>]*>Custom<\/button>/
+    /data-testid="pdf-filename-preset-name-role"[^>]*>Name - Role<\/button>[\s\S]*?data-testid="pdf-filename-preset-name-company-role"[^>]*aria-pressed="true"[^>]*>Name - Company - Role<\/button>[\s\S]*?data-testid="pdf-filename-preset-name-resume"[^>]*>Name - Resume<\/button>/
+  );
+  assert.equal(
+    htmlDefault.includes('data-testid="pdf-filename-preset-custom"'),
+    false,
+    "Custom preset button is removed in favor of direct filename input editing"
   );
 
   // Must NOT use raw uploaded profile.name when contact.fullName is populated
@@ -543,7 +548,7 @@ test("Slice 6: PdfExportBar renders live resolved filenames directly underneath 
     /data-testid="pdf-filename-input"[^>]*value="Sofía Garza - Resume\.pdf"/
   );
 
-  // 3. Selecting custom option renders custom filename directly in Line 1 input
+  // 3. Direct custom filename renders directly in Line 1 input with none of the 3 preset buttons pressed
   const htmlCustom = renderToStaticMarkup(
     React.createElement(pdfBarMod.PdfExportBar, {
       profile: profileWithContactName,
@@ -553,9 +558,9 @@ test("Slice 6: PdfExportBar renders live resolved filenames directly underneath 
       initialCustomFilename: "Sofia_Nubank_2026",
     })
   );
-  assert.match(
-    htmlCustom,
-    /data-testid="pdf-filename-preset-custom"[^>]*aria-pressed="true"/
+  assert.equal(
+    htmlCustom.includes('aria-pressed="true"'),
+    false
   );
   assert.match(
     htmlCustom,

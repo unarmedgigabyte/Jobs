@@ -1,33 +1,103 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { getGuestGatedHref } from "@/lib/redirect-next";
 
 export const NAV_ITEMS = [
-  { href: "/dashboard", label: "Job feed", requiresAuth: false },
-  { href: "/cv-customizer", label: "CV", requiresAuth: true },
-  { href: "/memory", label: "Career Memory", requiresAuth: true },
-  { href: "/profile", label: "Profile", requiresAuth: true },
-  { href: "/settings", label: "Settings", requiresAuth: true },
+  { href: "/dashboard", label: "Job feed", shortLabel: "Jobs", requiresAuth: false },
+  { href: "/cv-customizer", label: "CV", shortLabel: "CV", requiresAuth: true },
+  { href: "/memory", label: "Career Memory", shortLabel: "Mem", requiresAuth: true },
+  { href: "/profile", label: "Profile", shortLabel: "Prof", requiresAuth: true },
+  { href: "/settings", label: "Settings", shortLabel: "Set", requiresAuth: true },
 ] as const;
 
 export interface SideRailProps {
   isGuest?: boolean;
+  collapsed?: boolean;
+  onToggleCollapse?: () => void;
 }
 
-export function SideRail({ isGuest = false }: SideRailProps) {
+export function SideRail({
+  isGuest = false,
+  collapsed: controlledCollapsed,
+  onToggleCollapse,
+}: SideRailProps) {
   const pathname = usePathname();
+  const [internalCollapsed, setInternalCollapsed] = useState(false);
+  const isCollapsed =
+    typeof controlledCollapsed === "boolean"
+      ? controlledCollapsed
+      : internalCollapsed;
+
+  const handleToggle = () => {
+    if (onToggleCollapse) {
+      onToggleCollapse();
+    } else {
+      setInternalCollapsed((prev) => !prev);
+    }
+  };
 
   return (
-    <aside className="sticky top-0 hidden h-screen w-56 shrink-0 self-start flex-col justify-between overflow-y-auto border-r border-ink/10 bg-white/60 px-6 py-8 backdrop-blur-sm md:flex">
+    <aside
+      data-collapsed={isCollapsed ? "true" : "false"}
+      className={`sticky top-0 hidden h-screen shrink-0 self-start flex-col justify-between overflow-y-auto border-r border-ink/10 bg-white/60 backdrop-blur-sm transition-[width,padding] duration-150 md:flex ${
+        isCollapsed ? "w-16 px-2 py-6" : "w-56 px-6 py-8"
+      }`}
+    >
       <div>
-        <Link
-          href={isGuest ? "/" : "/dashboard"}
-          className="mb-10 inline-block font-display text-2xl font-bold tracking-tight text-ink"
+        <div
+          className={`mb-8 flex items-center ${
+            isCollapsed ? "flex-col gap-3" : "justify-between gap-2"
+          }`}
         >
-          FlowFRU
-        </Link>
+          <Link
+            href={isGuest ? "/" : "/dashboard"}
+            title="FlowFRU"
+            className={`inline-block font-display font-bold tracking-tight text-ink ${
+              isCollapsed ? "text-lg" : "text-2xl"
+            }`}
+          >
+            {isCollapsed ? "FF" : "FlowFRU"}
+          </Link>
+
+          <button
+            type="button"
+            data-testid="siderail-toggle"
+            aria-label={isCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+            aria-expanded={!isCollapsed}
+            title={isCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+            onClick={handleToggle}
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-ink/10 bg-white/80 text-slate transition-colors hover:border-ink/25 hover:text-ink"
+          >
+            <svg
+              viewBox="0 0 16 16"
+              fill="none"
+              className="h-3.5 w-3.5"
+              aria-hidden="true"
+            >
+              {isCollapsed ? (
+                <path
+                  d="M6 3.5 10.5 8 6 12.5"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              ) : (
+                <path
+                  d="M10 3.5 5.5 8l4.5 4.5"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              )}
+            </svg>
+          </button>
+        </div>
+
         <nav className="flex flex-col gap-1" aria-label="Primary navigation">
           {NAV_ITEMS.map((item) => {
             const href = item.requiresAuth
@@ -46,16 +116,22 @@ export function SideRail({ isGuest = false }: SideRailProps) {
                 title={
                   isGated
                     ? `Sign up to unlock ${item.label}`
-                    : undefined
+                    : isCollapsed
+                      ? item.label
+                      : undefined
                 }
-                className={`flex items-center justify-between rounded-full px-3.5 py-2 text-sm transition-colors ${
+                className={`flex items-center rounded-full transition-colors ${
+                  isCollapsed
+                    ? "justify-center px-2 py-2 text-[11px]"
+                    : "justify-between px-3.5 py-2 text-sm"
+                } ${
                   isActive
                     ? "bg-sky-soft/90 font-semibold text-sky-deep shadow-2xs"
                     : "font-medium text-slate hover:bg-white hover:text-ink"
                 }`}
               >
-                <span>{item.label}</span>
-                {isGated && (
+                <span>{isCollapsed ? item.shortLabel : item.label}</span>
+                {!isCollapsed && isGated && (
                   <svg
                     viewBox="0 0 16 16"
                     fill="none"
@@ -86,7 +162,7 @@ export function SideRail({ isGuest = false }: SideRailProps) {
       </div>
 
       <div className="space-y-4">
-        {isGuest && (
+        {!isCollapsed && isGuest && (
           <div className="rounded-2xl border border-sky-deep/15 bg-gradient-to-br from-sky-soft/60 to-white p-4 shadow-sm">
             <span className="inline-flex items-center rounded-full bg-sky-soft px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-sky-deep">
               Guest Preview
@@ -115,14 +191,17 @@ export function SideRail({ isGuest = false }: SideRailProps) {
         <div className="border-t border-ink/10 pt-3">
           <Link
             href="/privacy"
+            title={isCollapsed ? "Privacy Policy" : undefined}
             aria-current={pathname === "/privacy" ? "page" : undefined}
-            className={`inline-flex items-center px-3.5 py-1 text-xs transition-colors ${
+            className={`inline-flex items-center transition-colors ${
+              isCollapsed ? "w-full justify-center px-1 py-1 text-[10px]" : "px-3.5 py-1 text-xs"
+            } ${
               pathname === "/privacy"
                 ? "font-semibold text-sky-deep"
                 : "text-slate hover:text-ink"
             }`}
           >
-            Privacy Policy
+            {isCollapsed ? "Priv" : "Privacy Policy"}
           </Link>
         </div>
       </div>

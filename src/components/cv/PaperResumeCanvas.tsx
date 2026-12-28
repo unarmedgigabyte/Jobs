@@ -21,12 +21,16 @@ import {
 } from "@/lib/pdf/letter-preview-layout";
 import type { CvItemRemovalEvent } from "@/lib/cv-editor-state";
 
+export type CvPreviewZoom = "fit" | "100" | "125";
+
 export interface PaperResumeCanvasProps {
   content: string;
   structuredContent?: StructuredResumeContent | null;
   diffEntries?: CvDiffEntry[];
   projectedLanguages?: readonly ResumeLanguageEntry[];
   styleProfile?: Partial<PdfStyleProfile> | null;
+  /** Preview zoom scale: "fit" (container width), "100" (816px Letter), or "125" (1020px). */
+  zoom?: CvPreviewZoom;
   /** When supplied, enables direct inline editing on the CV canvas synced with the structured form. */
   onStructuredChange?: (next: StructuredResumeContent) => void;
   /** Optional callback fired when an inline bullet is deleted from the canvas. */
@@ -199,10 +203,16 @@ function applyInlineEdit(
   return base;
 }
 
-function scaledCqi(baseCqi: number, minPx: number, maxPx: number, scale: number): string {
+function scaledCqi(
+  baseCqi: number,
+  minPx: number,
+  maxPx: number,
+  scale: number,
+  maxZoomMultiplier = 1
+): string {
   const minVal = (minPx * scale).toFixed(2);
   const cqiVal = (baseCqi * scale).toFixed(3);
-  const maxVal = (maxPx * scale).toFixed(2);
+  const maxVal = (maxPx * scale * maxZoomMultiplier).toFixed(2);
   return `clamp(${minVal}px, ${cqiVal}cqi, ${maxVal}px)`;
 }
 
@@ -212,6 +222,7 @@ function renderBlocks(
   changed: Set<string>,
   fontScale: number,
   spacingScale: number,
+  maxZoomMultiplier: number,
   editable: boolean,
   commitEdit?: (
     target: LetterPreviewEditTarget,
@@ -242,7 +253,7 @@ function renderBlocks(
         style.headingStyle === "clean-bold" ? block.title : block.title.toUpperCase();
       const baseStyle: React.CSSProperties = {
         color: accentColor,
-        fontSize: scaledCqi(1.78, 8.5, 14.5, fontScale),
+        fontSize: scaledCqi(1.78, 8.5, 14.5, fontScale, maxZoomMultiplier),
         lineHeight: 1.22,
         marginTop: idx === 0 ? 0 : `${(1.45 * spacingScale).toFixed(2)}cqi`,
         marginBottom: `${(0.75 * spacingScale).toFixed(2)}cqi`,
@@ -301,7 +312,7 @@ function renderBlocks(
                       : undefined
                   }
                   style={{
-                    fontSize: scaledCqi(1.65, 8, 13.5, fontScale),
+                    fontSize: scaledCqi(1.65, 8, 13.5, fontScale, maxZoomMultiplier),
                     lineHeight: 1.28,
                     color: "#1e293b",
                   }}
@@ -325,7 +336,7 @@ function renderBlocks(
                       : undefined
                   }
                   style={{
-                    fontSize: scaledCqi(1.42, 7.2, 11.6, fontScale),
+                    fontSize: scaledCqi(1.42, 7.2, 11.6, fontScale, maxZoomMultiplier),
                     lineHeight: 1.28,
                     color: style.mutedColor,
                   }}
@@ -351,7 +362,7 @@ function renderBlocks(
                   : undefined
               }
               style={{
-                fontSize: scaledCqi(1.4, 7.2, 11.4, fontScale),
+                fontSize: scaledCqi(1.4, 7.2, 11.4, fontScale, maxZoomMultiplier),
                 lineHeight: 1.25,
                 color: style.mutedColor,
               }}
@@ -374,7 +385,7 @@ function renderBlocks(
             isHighlighted ? "rounded-xs border-l-2 border-emerald-500 bg-emerald-50/80 pl-1" : ""
           }`}
           style={{
-            fontSize: scaledCqi(1.52, 7.6, 12.4, fontScale),
+            fontSize: scaledCqi(1.52, 7.6, 12.4, fontScale, maxZoomMultiplier),
             lineHeight: 1.32,
             color: style.textColor,
             paddingLeft: "0.9cqi",
@@ -449,7 +460,7 @@ function renderBlocks(
             : undefined
         }
         style={{
-          fontSize: scaledCqi(1.52, 7.6, 12.4, fontScale),
+          fontSize: scaledCqi(1.52, 7.6, 12.4, fontScale, maxZoomMultiplier),
           lineHeight: 1.32,
           color: style.textColor,
           marginBottom: `${(0.55 * spacingScale).toFixed(2)}cqi`,
@@ -470,6 +481,7 @@ export const PaperResumeCanvas = memo(function PaperResumeCanvas({
   diffEntries = EMPTY_DIFF_ENTRIES,
   projectedLanguages,
   styleProfile,
+  zoom = "fit",
   onStructuredChange,
   onItemRemoved,
 }: PaperResumeCanvasProps) {
@@ -537,6 +549,13 @@ export const PaperResumeCanvas = memo(function PaperResumeCanvas({
         : "font-sans";
   const isCustomAccent = previewDoc.style.accentColor !== "#0f172a";
   const pageCount = previewDoc.pages.length;
+  const maxZoomMultiplier = zoom === "125" ? 1.25 : 1;
+  const pageWidthClass =
+    zoom === "125"
+      ? "w-[1020px] shrink-0"
+      : zoom === "100"
+        ? "w-[816px] shrink-0"
+        : "w-full min-w-0 max-w-[816px]";
 
   return (
     <div className="flex w-full min-w-0 flex-col items-center gap-5">
@@ -550,7 +569,9 @@ export const PaperResumeCanvas = memo(function PaperResumeCanvas({
           data-aspect-ratio={letterDims.aspectRatio}
           data-layout={previewDoc.style.layout}
           data-heading-style={previewDoc.style.headingStyle}
+          data-spacing-density={previewDoc.style.spacingDensity ?? "normal"}
           data-font-family={previewDoc.style.fontFamily}
+          data-zoom={zoom}
           data-inline-editable={editable ? "true" : "false"}
           style={{
             aspectRatio: letterDims.aspectRatio,
@@ -562,7 +583,7 @@ export const PaperResumeCanvas = memo(function PaperResumeCanvas({
             paddingTop: `${previewDoc.marginYPercent}%`,
             paddingBottom: `${previewDoc.marginYPercent}%`,
           }}
-          className={`resume-preview-document relative w-full min-w-0 max-w-[816px] overflow-x-hidden rounded-sm bg-white shadow-xl shadow-ink/10 ring-1 ring-ink/10 ${fontClass}`}
+          className={`resume-preview-document relative ${pageWidthClass} overflow-x-hidden rounded-sm bg-white shadow-xl shadow-ink/10 ring-1 ring-ink/10 ${fontClass}`}
         >
           {page.hasHeader && (previewDoc.fullName || previewDoc.contactLine) && (
             <header
@@ -581,7 +602,7 @@ export const PaperResumeCanvas = memo(function PaperResumeCanvas({
                       : undefined
                   }
                   style={{
-                    fontSize: scaledCqi(2.8, 12.5, 22.8, previewDoc.fontScale),
+                    fontSize: scaledCqi(2.8, 12.5, 22.8, previewDoc.fontScale, maxZoomMultiplier),
                     lineHeight: 1.18,
                     color: isCustomAccent ? previewDoc.style.accentColor : "#141821",
                     marginBottom: `${(0.4 * previewDoc.spacingScale).toFixed(2)}cqi`,
@@ -598,7 +619,7 @@ export const PaperResumeCanvas = memo(function PaperResumeCanvas({
               {previewDoc.contactLine && (
                 <p
                   style={{
-                    fontSize: scaledCqi(1.42, 7.2, 11.6, previewDoc.fontScale),
+                    fontSize: scaledCqi(1.42, 7.2, 11.6, previewDoc.fontScale, maxZoomMultiplier),
                     lineHeight: 1.3,
                     color: previewDoc.style.mutedColor,
                   }}
@@ -619,6 +640,7 @@ export const PaperResumeCanvas = memo(function PaperResumeCanvas({
                   changed,
                   previewDoc.fontScale,
                   previewDoc.spacingScale,
+                  maxZoomMultiplier,
                   editable,
                   commitEdit
                 )}
@@ -630,6 +652,7 @@ export const PaperResumeCanvas = memo(function PaperResumeCanvas({
                   changed,
                   previewDoc.fontScale,
                   previewDoc.spacingScale,
+                  maxZoomMultiplier,
                   editable,
                   commitEdit
                 )}
@@ -643,6 +666,7 @@ export const PaperResumeCanvas = memo(function PaperResumeCanvas({
                 changed,
                 previewDoc.fontScale,
                 previewDoc.spacingScale,
+                maxZoomMultiplier,
                 editable,
                 commitEdit
               )}
