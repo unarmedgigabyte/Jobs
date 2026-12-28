@@ -90,6 +90,7 @@ function mergePreservingLocalLiveDraft(
     content: local.content,
     structuredContent: local.structuredContent,
     parsedSkills: local.parsedSkills,
+    styleProfile: local.styleProfile,
   };
 }
 

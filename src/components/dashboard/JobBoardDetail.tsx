@@ -664,9 +664,9 @@ export function JobBoardDetail({
                   </div>
                 ) : structuredSummary.hasStructuredBullets ? (
                   <div className="space-y-4">
-                    {structuredSummary.sections.map((section) => (
+                    {structuredSummary.sections.map((section, sectionIdx) => (
                       <div
-                        key={section.key}
+                        key={section.id ?? `${section.key}-${sectionIdx}`}
                         className="rounded-xl border border-line/80 bg-surface-raised/35 p-3.5"
                       >
                         <h4 className="font-display text-xs font-bold uppercase tracking-wider text-ink">
@@ -674,7 +674,7 @@ export function JobBoardDetail({
                         </h4>
                         <ul className="mt-2 list-disc space-y-1.5 pl-5 text-sm leading-relaxed text-ink/90 marker:text-sky-deep/75">
                           {section.bullets.map((bullet, bulletIdx) => (
-                            <li key={`${section.key}-${bulletIdx}`}>{bullet}</li>
+                            <li key={`${section.id ?? section.key}-${bulletIdx}`}>{bullet}</li>
                           ))}
                         </ul>
                       </div>

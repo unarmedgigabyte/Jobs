@@ -179,37 +179,176 @@ function stripDangerousBlocks(input: string): string {
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
     .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, " ")
     .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe>/gi, " ")
+    .replace(/<object\b[^>]*>[\s\S]*?<\/object>/gi, " ")
+    .replace(/<embed\b[^>]*>[\s\S]*?<\/embed>/gi, " ")
+    .replace(/<embed\b[^>]*\/?>/gi, " ")
     .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, " ")
     .replace(/<!--[\s\S]*?-->/g, " ");
 }
 
+const ALLOWED_SEMANTIC_HTML_TAGS = new Set([
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "p",
+  "ul",
+  "ol",
+  "li",
+  "strong",
+  "b",
+  "em",
+  "i",
+  "br",
+]);
+
+const CONTAINER_WRAPPER_TAGS = new Set(["div", "section", "article", "blockquote"]);
+const BLOCK_CHILD_TAG_RE = /<(?:h[1-6]|p|ul|ol|li|div|section|article|blockquote)\b/i;
+
 /**
  * Sanitizes a raw Job Posting description while preserving safe semantic HTML
- * headings, lists, paragraphs, and emphasis tags for downstream block parsing.
+ * headings, lists, paragraphs, and emphasis tags (h1-h6, p, ul, ol, li, strong,
+ * b, em, i, br) stripped of unsafe or noisy attributes for downstream block parsing.
  */
 export function sanitizeJobDescriptionHtml(raw?: string | null): string {
   if (!raw) return "";
   const prepared = stripDangerousBlocks(prepareRawDescription(raw));
-  return prepared
-    .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
-    .replace(/\s+(?:href|src)\s*=\s*(?:"\s*javascript:[^"]*"|'\s*javascript:[^']*')/gi, "")
+
+  // Plain-text descriptions pass through with normalized whitespace
+  if (!/<[a-z][a-z0-9-]*(?:\s[^<>]*)?\/?>/i.test(prepared)) {
+    return prepared
+      .replace(/[ \t\f\v]+/g, " ")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+  }
+
+  // Convert leaf <div>/<section>/<article> elements (containing no nested block tags) to <p>
+  let normalized = prepared;
+  for (let pass = 0; pass < 3; pass += 1) {
+    const next = normalized.replace(
+      /<(div|section|article)\b[^>]*>([\s\S]*?)<\/\1>/gi,
+      (_match, _tag: string, inner: string) => {
+        if (BLOCK_CHILD_TAG_RE.test(inner)) {
+          return `\n${inner}\n`;
+        }
+        const trimmedInner = inner.trim();
+        return trimmedInner ? `<p>${trimmedInner}</p>` : "";
+      }
+    );
+    if (next === normalized) break;
+    normalized = next;
+  }
+
+  // Strip attributes on allowed semantic tags and drop all non-semantic tags
+  const cleaned = normalized
+    .replace(/<\/?\s*([a-z][a-z0-9-]*)(?:\s+[^<>]*)?\s*\/?>/gi, (match, rawTag: string) => {
+      const tag = rawTag.toLowerCase();
+      const isClose = match.startsWith("</");
+      if (tag === "br") return isClose ? "" : "<br>";
+      if (ALLOWED_SEMANTIC_HTML_TAGS.has(tag)) {
+        return isClose ? `</${tag}>` : `<${tag}>`;
+      }
+      if (CONTAINER_WRAPPER_TAGS.has(tag) || tag === "tr" || tag === "dt" || tag === "dd") {
+        return isClose ? "\n" : "\n";
+      }
+      return "";
+    })
+    .replace(/<p>\s*<\/p>/gi, "")
+    .replace(/<li>\s*<\/li>/gi, "")
     .replace(/[ \t\f\v]+/g, " ")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
+
+  return cleaned;
 }
 
 const HEADING_MARKER_OPEN = "\u0002H\u0002";
 const HEADING_MARKER_CLOSE = "\u0003H\u0003";
 const LIST_ITEM_MARKER = "\u0002LI\u0002";
 
-const PLAIN_BULLET_RE = /^(?:[•●◦▪▸►‣⁃\-*])\s+(.+)$/;
+const UNICODE_BULLET_GLYPHS = "•●◦▪▸►‣⁃·○■□❖➢➤✓✔";
+const PLAIN_BULLET_RE = new RegExp(
+  `^(?:[${UNICODE_BULLET_GLYPHS}]\\s*(.+)|(?:[\\-*–—]|o)\\s+(.+))$`
+);
 const NUMBERED_BULLET_RE = /^\d{1,2}[.)]\s+(.+)$/;
+const INLINE_MULTI_BULLET_GLYPH_RE = /[•●▪◦]/;
+const INLINE_MULTI_BULLET_SPLIT_RE = /\s*[•●▪◦]\s*/;
 
 const INLINE_WRAPPER_TAG = "(?:span|em|i|u|font|mark|small|big)";
 const NESTED_BOLD_BLOCK_RE = new RegExp(
   `<(?:p|div)\\b[^>]*>\\s*(?:<${INLINE_WRAPPER_TAG}\\b[^>]*>\\s*)*<(?:strong|b)\\b[^>]*>([\\s\\S]*?)<\\/(?:strong|b)>(?:\\s*:?\\s*<\\/${INLINE_WRAPPER_TAG}>)*\\s*:?\\s*<\\/(?:p|div)>`,
   "gi"
 );
+const INLINE_LEADING_BOLD_BR_RE = new RegExp(
+  `(<(?:p|div)\\b[^>]*>\\s*)(?:<${INLINE_WRAPPER_TAG}\\b[^>]*>\\s*)*<(?:strong|b)\\b[^>]*>([\\s\\S]*?)<\\/(?:strong|b)>(?:\\s*:?\\s*<\\/${INLINE_WRAPPER_TAG}>)*\\s*:?\\s*<br\\s*\\/?>`,
+  "gi"
+);
+const INLINE_LEADING_BOLD_COLON_RE = new RegExp(
+  `<(?:p|div)\\b[^>]*>\\s*(?:<${INLINE_WRAPPER_TAG}\\b[^>]*>\\s*)*<(?:strong|b)\\b[^>]*>([^<]{3,75}:)<\\/(?:strong|b)>(?:\\s*<\\/${INLINE_WRAPPER_TAG}>)*\\s+([\\s\\S]*?)<\\/(?:p|div)>`,
+  "gi"
+);
+const STANDALONE_BOLD_BEFORE_LIST_RE =
+  /<(?:strong|b)\b[^>]*>([^<]{3,85})<\/(?:strong|b)>\s*(?=<(?:ul|ol)\b)/gi;
+
+function matchPlainBullet(line: string): string | null {
+  const match = line.match(PLAIN_BULLET_RE);
+  if (!match) return null;
+  const text = (match[1] ?? match[2] ?? "").trim();
+  return text || null;
+}
+
+function expandInlineMultiBullets(line: string): string[] {
+  if (!INLINE_MULTI_BULLET_GLYPH_RE.test(line)) return [line];
+  if (line.includes(HEADING_MARKER_OPEN)) return [line];
+
+  const isMarkedLi = line.startsWith(LIST_ITEM_MARKER);
+  const content = isMarkedLi ? line.slice(LIST_ITEM_MARKER.length).trim() : line;
+  const glyphMatches = content.match(/[•●▪◦]/g);
+  if (!glyphMatches || glyphMatches.length < 2) {
+    return [line];
+  }
+
+  const parts = content
+    .split(INLINE_MULTI_BULLET_SPLIT_RE)
+    .map((p) => p.trim())
+    .filter((p) => p.length > 0);
+  if (parts.length < 2) return [line];
+
+  return parts.map((part) => `• ${part}`);
+}
+
+function unwrapNestedBlocksInsideListItems(html: string): string {
+  // Unwrap <p>/<div> wrappers inside <li>...</li> so <li><p>Item</p></li> keeps its list marker
+  let result = html
+    .replace(/(<li\b[^>]*>)(?:\s*<(?:p|div)\b[^>]*>)+/gi, "$1")
+    .replace(/(?:<\/(?:p|div)>\s*)+(<\/li>)/gi, "$1");
+
+  // Join inner </p><p> or </div><div> inside leaf <li>...</li> blocks cleanly
+  result = result.replace(
+    /<li\b[^>]*>((?:(?!<\/?li\b|<\/?(?:ul|ol)\b)[\s\S])*?)<\/li>/gi,
+    (_match, inner: string) => {
+      const normalizedInner = inner
+        .replace(/<\/(?:p|div)>\s*<(?:p|div)\b[^>]*>/gi, " ")
+        .replace(/<\/?(?:p|div)\b[^>]*>/gi, " ");
+      return `<li>${normalizedInner}</li>`;
+    }
+  );
+
+  return result;
+}
+
+function extractInlineBoldHeadingText(inner: string): string | null {
+  const plain = inner
+    .replace(/<\/?[a-z][a-z0-9-]*(?:\s+[^<>]*)?\/?>/gi, "")
+    .replace(/\s+/g, " ")
+    .replace(/:+$/, "")
+    .trim();
+  if (plain.length < 3 || plain.length > 90) return null;
+  if (/[.!]$/.test(plain)) return null;
+  return plain;
+}
 
 export type JobDescriptionBlock =
   | { type: "heading"; text: string }
@@ -292,7 +431,9 @@ export function parseJobDescriptionBlocks(
 ): JobDescriptionBlock[] {
   if (!raw) return [];
 
-  let prepared = stripDangerousBlocks(prepareRawDescription(raw));
+  let prepared = unwrapNestedBlocksInsideListItems(
+    stripDangerousBlocks(prepareRawDescription(raw))
+  );
 
   // Mark explicit semantic headings from HTML before stripping inline tags
   prepared = prepared
@@ -302,15 +443,34 @@ export function parseJobDescriptionBlocks(
         `\n\n${HEADING_MARKER_OPEN}${inner}${HEADING_MARKER_CLOSE}\n\n`
     )
     .replace(NESTED_BOLD_BLOCK_RE, (_match, inner: string) => {
-      const plain = inner
-        .replace(/<\/?[a-z][a-z0-9-]*(?:\s+[^<>]*)?\/?>/gi, "")
-        .replace(/\s+/g, " ")
-        .trim();
-      if (plain.length >= 3 && plain.length <= 90 && !/[.!]$/.test(plain)) {
+      const plain = extractInlineBoldHeadingText(inner);
+      if (plain) {
         return `\n\n${HEADING_MARKER_OPEN}${plain}${HEADING_MARKER_CLOSE}\n\n`;
       }
       return `\n\n${inner}\n\n`;
     })
+    .replace(INLINE_LEADING_BOLD_BR_RE, (match, openTag: string, inner: string) => {
+      const plain = extractInlineBoldHeadingText(inner);
+      if (plain && plain.split(/\s+/).length <= 10) {
+        return `\n\n${HEADING_MARKER_OPEN}${plain}${HEADING_MARKER_CLOSE}\n\n${openTag}`;
+      }
+      return match;
+    })
+    .replace(INLINE_LEADING_BOLD_COLON_RE, (match, headingRaw: string, rest: string) => {
+      const plain = extractInlineBoldHeadingText(headingRaw);
+      if (plain && plain.split(/\s+/).length <= 8) {
+        return `\n\n${HEADING_MARKER_OPEN}${plain}${HEADING_MARKER_CLOSE}\n\n<p>${rest}</p>`;
+      }
+      return match;
+    })
+    .replace(STANDALONE_BOLD_BEFORE_LIST_RE, (match, inner: string) => {
+      const plain = extractInlineBoldHeadingText(inner);
+      if (plain && plain.split(/\s+/).length <= 10) {
+        return `\n\n${HEADING_MARKER_OPEN}${plain}${HEADING_MARKER_CLOSE}\n\n`;
+      }
+      return match;
+    })
+    .replace(/<br\s*\/?>\s*<br\s*\/?>/gi, "\n\n")
     .replace(/<br\s*\/?>/gi, "\n")
     .replace(/<li\b[^>]*>/gi, `\n${LIST_ITEM_MARKER}`)
     .replace(/<\/li>/gi, "\n")
@@ -320,7 +480,8 @@ export function parseJobDescriptionBlocks(
 
   const rawLines = prepared
     .split("\n")
-    .map((line) => line.replace(/[ \t\f\v]+/g, " ").trim());
+    .map((line) => line.replace(/[ \t\f\v]+/g, " ").trim())
+    .flatMap((line) => (line ? expandInlineMultiBullets(line) : [""]));
 
   const blocks: JobDescriptionBlock[] = [];
   let pendingParagraphLines: string[] = [];
@@ -386,21 +547,21 @@ export function parseJobDescriptionBlocks(
     // Explicit HTML <li> marker
     if (line.startsWith(LIST_ITEM_MARKER)) {
       flushParagraph();
-      const itemText = line.slice(LIST_ITEM_MARKER.length).trim();
-      if (itemText) {
-        pendingListItems.push(itemText);
+      const rawItem = line.slice(LIST_ITEM_MARKER.length).trim();
+      const strippedBullet = matchPlainBullet(rawItem) ?? rawItem;
+      if (strippedBullet) {
+        pendingListItems.push(strippedBullet);
       }
       continue;
     }
 
     // Plain-text bullet or numbered item
-    const bulletMatch = line.match(PLAIN_BULLET_RE) ?? line.match(NUMBERED_BULLET_RE);
-    if (bulletMatch) {
+    const plainBullet = matchPlainBullet(line);
+    const numberedMatch = plainBullet ? null : line.match(NUMBERED_BULLET_RE);
+    const itemText = plainBullet ?? numberedMatch?.[1]?.trim() ?? null;
+    if (itemText) {
       flushParagraph();
-      const itemText = bulletMatch[1].trim();
-      if (itemText) {
-        pendingListItems.push(itemText);
-      }
+      pendingListItems.push(itemText);
       continue;
     }
 
@@ -413,16 +574,28 @@ export function parseJobDescriptionBlocks(
       }
     }
 
-    if (
-      pendingParagraphLines.length === 0 &&
-      isLikelyPlainHeading(line, nextNonEmpty)
-    ) {
-      flushList();
-      const headingText = line.replace(/:+$/, "").trim();
-      if (headingText) {
-        blocks.push({ type: "heading", text: headingText });
+    if (isLikelyPlainHeading(line, nextNonEmpty)) {
+      const isRecognizedHeading =
+        classifyJobHeadingSection(line.replace(/:+$/, "").trim()) !== null;
+      const followedByBullet = Boolean(
+        nextNonEmpty &&
+          (nextNonEmpty.startsWith(LIST_ITEM_MARKER) ||
+            Boolean(matchPlainBullet(nextNonEmpty)) ||
+            NUMBERED_BULLET_RE.test(nextNonEmpty))
+      );
+      if (
+        pendingParagraphLines.length === 0 ||
+        isRecognizedHeading ||
+        (line.endsWith(":") && followedByBullet)
+      ) {
+        flushParagraph();
+        flushList();
+        const headingText = line.replace(/:+$/, "").trim();
+        if (headingText) {
+          blocks.push({ type: "heading", text: headingText });
+        }
+        continue;
       }
-      continue;
     }
 
     flushList();
@@ -440,16 +613,13 @@ export type StructuredJobSectionKey =
   | "responsibilities"
   | "requirements"
   | "niceToHave"
-  | "compensation";
+  | "compensation"
+  | "other";
 
 export interface StructuredJobSection {
   key: StructuredJobSectionKey;
-  title:
-    | "Overview"
-    | "Tasks / Responsibilities"
-    | "Requirements"
-    | "Nice to Have"
-    | "Compensation & Benefits";
+  id?: string;
+  title: string;
   bullets: string[];
 }
 
@@ -459,7 +629,7 @@ export interface StructuredJobDescriptionSummary {
   hasStructuredBullets: boolean;
 }
 
-const SECTION_TITLES: Record<StructuredJobSectionKey, StructuredJobSection["title"]> = {
+const SECTION_TITLES: Record<Exclude<StructuredJobSectionKey, "other">, string> = {
   overview: "Overview",
   responsibilities: "Tasks / Responsibilities",
   requirements: "Requirements",
@@ -467,7 +637,7 @@ const SECTION_TITLES: Record<StructuredJobSectionKey, StructuredJobSection["titl
   compensation: "Compensation & Benefits",
 };
 
-const SECTION_ORDER: readonly StructuredJobSectionKey[] = [
+const SECTION_ORDER: readonly Exclude<StructuredJobSectionKey, "other">[] = [
   "overview",
   "responsibilities",
   "requirements",
@@ -581,14 +751,14 @@ export function extractStructuredJobSections(
     return { sections: [], boilerplateCount: 0, hasStructuredBullets: false };
   }
 
-  const buckets: Record<StructuredJobSectionKey, string[]> = {
+  const buckets: Record<Exclude<StructuredJobSectionKey, "other">, string[]> = {
     overview: [],
     responsibilities: [],
     requirements: [],
     niceToHave: [],
     compensation: [],
   };
-  const seenPerBucket: Record<StructuredJobSectionKey, Set<string>> = {
+  const seenPerBucket: Record<Exclude<StructuredJobSectionKey, "other">, Set<string>> = {
     overview: new Set(),
     responsibilities: new Set(),
     requirements: new Set(),
@@ -596,12 +766,22 @@ export function extractStructuredJobSections(
     compensation: new Set(),
   };
 
+  interface CustomSectionBucket {
+    id: string;
+    title: string;
+    bullets: string[];
+    seen: Set<string>;
+  }
+  const customSections: CustomSectionBucket[] = [];
+  const customSectionByTitle = new Map<string, CustomSectionBucket>();
+
   let activeSection: StructuredJobSectionKey | "boilerplate" | null = null;
+  let activeCustomTitle: string | null = null;
   let boilerplateCount = 0;
   let nonBoilerplateChars = 0;
   let preservedChars = 0;
 
-  const pushBullet = (key: StructuredJobSectionKey, text: string) => {
+  const pushBullet = (key: Exclude<StructuredJobSectionKey, "other">, text: string) => {
     const clean = text.replace(/\s+/g, " ").trim();
     if (clean.length < 4) return;
     const dedupeKey = clean.toLowerCase();
@@ -611,11 +791,43 @@ export function extractStructuredJobSections(
     preservedChars += clean.length;
   };
 
+  const pushCustomBullet = (headingTitle: string, text: string) => {
+    const clean = text.replace(/\s+/g, " ").trim();
+    if (clean.length < 4) return;
+    const normTitle = headingTitle.trim() || "Additional Details";
+    const mapKey = normTitle.toLowerCase();
+    let bucket = customSectionByTitle.get(mapKey);
+    if (!bucket) {
+      bucket = {
+        id: `other-${customSections.length + 1}`,
+        title: normTitle,
+        bullets: [],
+        seen: new Set(),
+      };
+      customSectionByTitle.set(mapKey, bucket);
+      customSections.push(bucket);
+    }
+    const dedupeKey = clean.toLowerCase();
+    if (bucket.seen.has(dedupeKey)) return;
+    bucket.seen.add(dedupeKey);
+    bucket.bullets.push(clean);
+    preservedChars += clean.length;
+  };
+
   for (const block of blocks) {
     if (block.type === "heading") {
-      activeSection = classifyJobHeadingSection(block.text);
-      if (activeSection === "boilerplate") {
+      const classified = classifyJobHeadingSection(block.text);
+      if (classified === "boilerplate") {
+        activeSection = "boilerplate";
+        activeCustomTitle = null;
         boilerplateCount += 1;
+      } else if (classified !== null) {
+        activeSection = classified;
+        activeCustomTitle = null;
+      } else {
+        // Retain content under unrecognized non-boilerplate headings instead of dropping it
+        activeSection = "other";
+        activeCustomTitle = block.text.trim();
       }
       continue;
     }
@@ -627,6 +839,18 @@ export function extractStructuredJobSections(
 
     for (const item of candidates) {
       const cleanItem = item.replace(/\s+/g, " ").trim();
+      if (activeSection === "other") {
+        if (BOILERPLATE_SENTENCE_RE.test(cleanItem)) {
+          boilerplateCount += 1;
+        } else {
+          if (cleanItem.length >= 4) {
+            nonBoilerplateChars += cleanItem.length;
+          }
+          pushCustomBullet(activeCustomTitle || "Additional Details", cleanItem);
+        }
+        continue;
+      }
+
       const target = classifySentenceSection(cleanItem, activeSection);
       if (target === "boilerplate") {
         boilerplateCount += 1;
@@ -634,20 +858,30 @@ export function extractStructuredJobSections(
         if (cleanItem.length >= 4) {
           nonBoilerplateChars += cleanItem.length;
         }
-        if (target) {
+        if (target && target !== "other") {
           pushBullet(target, cleanItem);
+        } else if (cleanItem.length >= 4) {
+          pushCustomBullet("Additional Details", cleanItem);
         }
       }
     }
   }
 
-  const sections: StructuredJobSection[] = SECTION_ORDER
-    .filter((key) => buckets[key].length > 0)
-    .map((key) => ({
+  const sections: StructuredJobSection[] = [
+    ...SECTION_ORDER.filter((key) => buckets[key].length > 0).map((key) => ({
       key,
       title: SECTION_TITLES[key],
       bullets: buckets[key],
-    }));
+    })),
+    ...customSections
+      .filter((section) => section.bullets.length > 0)
+      .map((section) => ({
+        key: "other" as const,
+        id: section.id,
+        title: section.title,
+        bullets: section.bullets,
+      })),
+  ];
 
   const totalItems = sections.reduce((sum, section) => sum + section.bullets.length, 0);
   const coverageRatio =

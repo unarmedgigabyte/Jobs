@@ -66,6 +66,7 @@ interface PendingSavePayload {
   targetRole?: string;
   content?: string;
   structuredContent?: StructuredResumeContent;
+  styleProfile?: PdfStyleProfile | null;
 }
 
 const AUTOSAVE_DELAY_MS = 500;
@@ -229,6 +230,7 @@ export function ResumeProfileManager({
       targetRole?: string;
       content?: string;
       structuredContent?: StructuredResumeContent;
+      styleProfile?: PdfStyleProfile | null;
     } = {};
 
     if (pending.name !== undefined && pending.name.trim()) {
@@ -242,6 +244,9 @@ export function ResumeProfileManager({
     }
     if (pending.content !== undefined) {
       patch.content = pending.content;
+    }
+    if (pending.styleProfile !== undefined) {
+      patch.styleProfile = pending.styleProfile;
     }
 
     if (Object.keys(patch).length === 0) {
@@ -297,6 +302,7 @@ export function ResumeProfileManager({
           targetRole?: string;
           content?: string;
           structuredContent?: StructuredResumeContent;
+          styleProfile?: PdfStyleProfile | null;
         } = {};
         if (pending.name?.trim()) patch.name = pending.name.trim();
         if (pending.targetRole !== undefined) patch.targetRole = pending.targetRole.trim();
@@ -304,6 +310,9 @@ export function ResumeProfileManager({
           patch.structuredContent = pending.structuredContent;
         }
         if (pending.content !== undefined) patch.content = pending.content;
+        if (pending.styleProfile !== undefined) {
+          patch.styleProfile = pending.styleProfile;
+        }
         if (Object.keys(patch).length > 0) {
           void updateCloudResumeProfile(pending.id, patch).catch(() => {});
         }
@@ -401,6 +410,23 @@ export function ResumeProfileManager({
       structuredContent: update.structuredContent,
       content: update.content,
     });
+  };
+
+  const handleStyleProfileChange = (nextStyle: PdfStyleProfile) => {
+    if (!selectedProfile) return;
+    const id = selectedProfile.id;
+    setProfiles((prev) =>
+      prev.map((p) =>
+        p.id === id
+          ? {
+              ...p,
+              styleProfile: nextStyle,
+              updatedAt: new Date().toISOString(),
+            }
+          : p
+      )
+    );
+    queueAutosave(id, { styleProfile: nextStyle });
   };
 
   const handleUseAsPrimary = async (id: string) => {
@@ -877,6 +903,7 @@ export function ResumeProfileManager({
           onTitleChange={handleTitleChange}
           onTargetRoleChange={handleTargetRoleChange}
           onDocumentChange={handleDocumentChange}
+          onStyleProfileChange={handleStyleProfileChange}
           onSetPrimary={(id) => void handleUseAsPrimary(id)}
           onSyncToProfile={(id) => void handleUpdateToProfile(id)}
           onOpenTailor={targetJob ? () => setViewMode("tailor") : undefined}

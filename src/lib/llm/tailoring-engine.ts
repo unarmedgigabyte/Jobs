@@ -5,6 +5,7 @@ import type {
 } from "@/lib/types";
 import { createSkillMatcher, type SkillTextMatcher } from "@/lib/skill-match";
 import {
+  extractClassifiedJobKeywords,
   extractJobKeywords,
   matcherHasSkillOrAlias,
 } from "@/lib/scoring";
@@ -29,6 +30,10 @@ export interface KeywordChecklistSummary {
   allKeywords: string[];
   presentKeywords: string[];
   missingKeywords: string[];
+  requiredPresentKeywords?: string[];
+  requiredMissingKeywords?: string[];
+  preferredPresentKeywords?: string[];
+  preferredMissingKeywords?: string[];
   coverageScore: number; // 0-100
 }
 
@@ -107,15 +112,24 @@ export function buildKeywordChecklist(
   job: Partial<JobPosting>,
   options?: { extraKeywords?: readonly string[] }
 ): KeywordChecklistSummary {
-  const allKeywords = extractKeywordsFromJob(job, options);
+  const classified = extractClassifiedJobKeywords(job, options);
+  const allKeywords = classified.allKeywords;
   if (allKeywords.length === 0) {
     return {
       allKeywords: [],
       presentKeywords: [],
       missingKeywords: [],
+      requiredPresentKeywords: [],
+      requiredMissingKeywords: [],
+      preferredPresentKeywords: [],
+      preferredMissingKeywords: [],
       coverageScore: 100,
     };
   }
+
+  const preferredLower = new Set(
+    classified.preferredKeywords.map((kw) => kw.toLowerCase())
+  );
 
   const content = profile.content || "";
   const structuredSkills = Array.isArray(profile.structuredContent?.skills)
@@ -133,12 +147,21 @@ export function buildKeywordChecklist(
 
   const presentKeywords: string[] = [];
   const missingKeywords: string[] = [];
+  const requiredPresentKeywords: string[] = [];
+  const requiredMissingKeywords: string[] = [];
+  const preferredPresentKeywords: string[] = [];
+  const preferredMissingKeywords: string[] = [];
 
   for (const kw of allKeywords) {
+    const isPreferred = preferredLower.has(kw.toLowerCase());
     if (resumeHasKeyword(resumeMatcher, parsedSkillsSet, parsedSkillsMatcher, kw)) {
       presentKeywords.push(kw);
+      if (isPreferred) preferredPresentKeywords.push(kw);
+      else requiredPresentKeywords.push(kw);
     } else {
       missingKeywords.push(kw);
+      if (isPreferred) preferredMissingKeywords.push(kw);
+      else requiredMissingKeywords.push(kw);
     }
   }
 
@@ -150,6 +173,10 @@ export function buildKeywordChecklist(
     allKeywords,
     presentKeywords,
     missingKeywords,
+    requiredPresentKeywords,
+    requiredMissingKeywords,
+    preferredPresentKeywords,
+    preferredMissingKeywords,
     coverageScore: Math.min(100, Math.max(0, coverageScore)),
   };
 }
@@ -178,6 +205,74 @@ export function toggleAllMissingKeywords(
   return areAllMissingKeywordsSelected(missingKeywords, selectedKeywords)
     ? []
     : [...missingKeywords];
+}
+
+export interface AddCustomKeywordInput {
+  rawKeyword: string;
+  customKeywords: readonly string[];
+  existingMissingKeywords: readonly string[];
+  existingPresentKeywords: readonly string[];
+  selectedKeywords: readonly string[];
+}
+
+export interface AddCustomKeywordResult {
+  keyword: string;
+  added: boolean;
+  customKeywords: string[];
+  selectedKeywords: string[];
+}
+
+/**
+ * Normalizes and adds a candidate-supplied custom keyword to the Keyword Checklist,
+ * deduplicating case-insensitively against existing extracted/custom keywords and
+ * automatically ticking the keyword so it flows into tailoring immediately.
+ */
+export function addCustomKeywordToSelection(
+  input: AddCustomKeywordInput
+): AddCustomKeywordResult | null {
+  const cleaned = input.rawKeyword.replace(/\s+/g, " ").trim().slice(0, 60);
+  if (!cleaned) return null;
+
+  const lower = cleaned.toLowerCase();
+
+  const existingPresent = input.existingPresentKeywords.find(
+    (kw) => kw.trim().toLowerCase() === lower
+  );
+  if (existingPresent) {
+    return {
+      keyword: existingPresent,
+      added: false,
+      customKeywords: [...input.customKeywords],
+      selectedKeywords: [...input.selectedKeywords],
+    };
+  }
+
+  const existingMissing = input.existingMissingKeywords.find(
+    (kw) => kw.trim().toLowerCase() === lower
+  );
+  const existingCustom = input.customKeywords.find(
+    (kw) => kw.trim().toLowerCase() === lower
+  );
+  const canonical = existingMissing ?? existingCustom ?? cleaned;
+
+  const nextCustom =
+    existingMissing || existingCustom
+      ? [...input.customKeywords]
+      : [...input.customKeywords, canonical];
+
+  const alreadySelected = input.selectedKeywords.some(
+    (kw) => kw.trim().toLowerCase() === canonical.toLowerCase()
+  );
+  const nextSelected = alreadySelected
+    ? [...input.selectedKeywords]
+    : [...input.selectedKeywords, canonical];
+
+  return {
+    keyword: canonical,
+    added: !existingMissing && !existingCustom,
+    customKeywords: nextCustom,
+    selectedKeywords: nextSelected,
+  };
 }
 
 /**
