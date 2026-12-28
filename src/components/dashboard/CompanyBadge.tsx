@@ -1,7 +1,11 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { buildCompanyLogoUrl, resolveCompanyDomain } from "@/lib/company-logo";
+import {
+  buildCompanyLogoUrl,
+  normalizeCompanyName,
+  resolveCompanyDomain,
+} from "@/lib/company-logo";
 
 const SHADES = ["#1D5FA3", "#2E8FE0", "#5BA8EA", "#0F4A84"];
 
@@ -36,7 +40,8 @@ export function CompanyBadge({
   sourceUrl?: string | null;
   size?: "sm" | "md" | "lg";
 }) {
-  const domain = resolveCompanyDomain(company, sourceUrl);
+  const displayCompany = normalizeCompanyName(company, sourceUrl) || company;
+  const domain = resolveCompanyDomain(displayCompany, sourceUrl);
   const logoUrl = buildCompanyLogoUrl(domain);
   const [logoFailed, setLogoFailed] = useState(false);
 
@@ -45,7 +50,7 @@ export function CompanyBadge({
     setLogoFailed(false);
   }, [logoUrl]);
 
-  const initials = company
+  const initials = displayCompany
     .split(/\s+/)
     .filter(Boolean)
     .slice(0, 2)
@@ -55,8 +60,8 @@ export function CompanyBadge({
   return (
     <div
       className={`flex shrink-0 items-center justify-center overflow-hidden border border-line/70 font-display font-semibold text-white shadow-2xs ${SIZE_CLASSES[size]}`}
-      style={{ backgroundColor: shadeFor(company) }}
-      aria-label={`${company} logo`}
+      style={{ backgroundColor: shadeFor(displayCompany) }}
+      aria-label={`${displayCompany} logo`}
     >
       {logoUrl && !logoFailed ? (
         <img

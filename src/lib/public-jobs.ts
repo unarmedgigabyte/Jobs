@@ -3,6 +3,7 @@ import { revalidateTag } from "next/cache";
 import type { TableRow } from "@/lib/db-types";
 import { createClient } from "@/lib/supabase/server";
 import { computeReadTimeFreshnessVerdict } from "@/lib/discovery/freshness";
+import { normalizeCompanyName } from "@/lib/company-logo";
 import { sanitizeJobDescription, sanitizeJobDescriptionHtml } from "@/lib/job-description";
 import {
   GLOBAL_MIDDLEMAN_BOARD_IDS,
@@ -276,7 +277,7 @@ function mapJobPostingBase(
   return {
     id: row.id,
     title: row.title,
-    company: row.company,
+    company: normalizeCompanyName(row.company, row.source_url) || row.company,
     location: row.location,
     countryCode: row.country_code || "MX",
     remote: row.workplace_type === "remote",

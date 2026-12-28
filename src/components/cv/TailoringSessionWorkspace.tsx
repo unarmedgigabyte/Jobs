@@ -9,6 +9,7 @@ import type {
 } from "@/lib/types";
 import { evaluateUnifiedJobMatch } from "@/lib/scoring";
 import {
+  addCustomKeywordToSelection,
   applyDiffsToResumeContent,
   areAllMissingKeywordsSelected,
   mergeAndSaveProfile,
@@ -33,6 +34,7 @@ import { LLMSettingsModal } from "@/components/llm/LLMSettingsModal";
 import { WebAiPromptModal } from "@/components/ai/WebAiPromptModal";
 import type { CareerMemoryRecord } from "@/lib/career-memory-types";
 import { buildCvPdfExport, syncPaperToStructured } from "@/lib/cv-workspace";
+import { KeywordChecklistGroups } from "./KeywordChecklistGroups";
 import { PaperResumeCanvas } from "./PaperResumeCanvas";
 
 export interface TailoringSessionWorkspaceProps {
@@ -63,6 +65,7 @@ export function TailoringSessionWorkspace({
     initialProfileId ?? propActiveProfile?.id ?? propProfiles?.[0]?.id ?? ""
   );
   const [selectedKeywords, setSelectedKeywords] = useState<string[]>([]);
+  const [customKeywords, setCustomKeywords] = useState<string[]>([]);
   const [focusNotes, setFocusNotes] = useState("");
   const [analysis, setAnalysis] = useState<TailoringAnalysisResult | null>(null);
   const [canvasContentOverride, setCanvasContentOverride] = useState<string | null>(null);
@@ -171,15 +174,29 @@ export function TailoringSessionWorkspace({
         allKeywords: [],
         presentKeywords: [],
         missingKeywords: [],
+        requiredPresentKeywords: [],
+        requiredMissingKeywords: [],
+        preferredPresentKeywords: [],
+        preferredMissingKeywords: [],
         coverageScore: 0,
       };
     }
     return unifiedMatch.checklist;
   }, [unifiedMatch]);
 
+  const allMissingSelectableKeywords = useMemo(() => {
+    if (customKeywords.length === 0) return checklist.missingKeywords;
+    const seen = new Set(checklist.missingKeywords.map((kw) => kw.toLowerCase()));
+    return [
+      ...checklist.missingKeywords,
+      ...customKeywords.filter((kw) => !seen.has(kw.toLowerCase())),
+    ];
+  }, [checklist.missingKeywords, customKeywords]);
+
   // Reset unchecked Keyword Checklist and previous session diffs when profile or job changes
   useEffect(() => {
     setSelectedKeywords([]);
+    setCustomKeywords([]);
     setCanvasContentOverride(null);
     setSaveSuccess(null);
     setError(null);
@@ -583,24 +600,24 @@ export function TailoringSessionWorkspace({
             <div>
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-amber-800">
-                  Keyword Checklist ({checklist.missingKeywords.length}) —{" "}
+                  Keyword Checklist ({allMissingSelectableKeywords.length}) —{" "}
                   <span className="text-sky-deep">
                     {selectedKeywords.length} ticked
                   </span>
                 </span>
                 <div className="flex items-center gap-3">
-                  {checklist.missingKeywords.length > 0 && (
+                  {allMissingSelectableKeywords.length > 0 && (
                     <button
                       type="button"
                       onClick={() =>
                         setSelectedKeywords((prev) =>
-                          toggleAllMissingKeywords(checklist.missingKeywords, prev)
+                          toggleAllMissingKeywords(allMissingSelectableKeywords, prev)
                         )
                       }
                       className="text-xs font-semibold text-sky-deep hover:underline"
                     >
                       {areAllMissingKeywordsSelected(
-                        checklist.missingKeywords,
+                        allMissingSelectableKeywords,
                         selectedKeywords
                       )
                         ? "Clear All"
@@ -619,35 +636,36 @@ export function TailoringSessionWorkspace({
                 </div>
               </div>
 
-              {checklist.missingKeywords.length > 0 ? (
-                <div className="mt-2 flex flex-wrap gap-2">
-                  {checklist.missingKeywords.map((kw) => {
-                    const checked = selectedKeywords.includes(kw);
-                    return (
-                      <label
-                        key={kw}
-                        className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors select-none ${
-                          checked
-                            ? "border-sky-deep bg-sky-soft text-sky-deep shadow-2xs"
-                            : "border-amber-300 bg-white text-ink hover:border-sky-deep/50"
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => handleToggleKeyword(kw)}
-                          className="h-3.5 w-3.5 rounded border-line text-sky-deep focus:ring-sky-deep"
-                        />
-                        <span>{kw}</span>
-                      </label>
-                    );
-                  })}
-                </div>
-              ) : (
-                <p className="mt-1.5 text-xs text-emerald-700 italic">
-                  Your Resume Profile already covers all extracted keywords for this Job Posting.
-                </p>
-              )}
+              <div className="mt-2 space-y-2">
+                {allMissingSelectableKeywords.length === 0 && (
+                  <p className="text-xs text-emerald-700 italic">
+                    Your Resume Profile already covers all extracted keywords for this Job Posting.
+                  </p>
+                )}
+                <KeywordChecklistGroups
+                  requiredMissingKeywords={
+                    checklist.requiredMissingKeywords ?? checklist.missingKeywords
+                  }
+                  preferredMissingKeywords={
+                    checklist.preferredMissingKeywords ?? []
+                  }
+                  customKeywords={customKeywords}
+                  selectedKeywords={selectedKeywords}
+                  onToggleKeyword={handleToggleKeyword}
+                  onAddCustomKeyword={(rawKeyword) => {
+                    const result = addCustomKeywordToSelection({
+                      rawKeyword,
+                      customKeywords,
+                      existingMissingKeywords: checklist.missingKeywords,
+                      existingPresentKeywords: checklist.presentKeywords,
+                      selectedKeywords,
+                    });
+                    if (!result) return;
+                    setCustomKeywords(result.customKeywords);
+                    setSelectedKeywords(result.selectedKeywords);
+                  }}
+                />
+              </div>
             </div>
           </div>
 
