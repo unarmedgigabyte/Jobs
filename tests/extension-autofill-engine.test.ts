@@ -644,21 +644,11 @@ test("Slice 6a: EEO autofill requires explicit opt-in, discards EEO data after f
   assert.equal(veteranSelect.value, "no");
   assert.equal(disabilitySelect.value, "no");
 
-  // Open-ended question stayed empty until explicit insertOpenEndedAnswer call
+  // Open-ended textarea stays completely untouched (Ticket #118 removed extension open-ended drafting)
   assert.equal(essayBox.value, "");
   const scan = session.scanStep();
   assert.equal(scan.openEndedQuestions.length, 1);
   assert.equal(scan.openEndedQuestions[0].maxLength, 500);
-
-  const inserted = session.insertOpenEndedAnswer(
-    scan.openEndedQuestions[0].fieldId,
-    "At Kavak I redesigned our BigQuery dbt pipeline using incremental partitioning, cutting warehouse spend by 42%."
-  );
-  assert.equal(inserted.ok, true);
-  assert.match(essayBox.value, /42%/);
-  assert.ok(essayBox.events.some((e) => e.type === "input"));
-  assert.ok(essayBox.events.some((e) => e.type === "change"));
-  assert.ok(essayBox.events.some((e) => e.type === "blur"));
 
   // Submit button NEVER clicked
   assert.equal(submitBtn.clickCount, 0);
@@ -842,11 +832,11 @@ test("Slice 8: dispatches KeyboardEvent (keydown/keyup) on text inputs and selec
   assert.ok(countryCombo.events.some((e) => e.type === "change"));
   assert.ok(countryCombo.events.some((e) => e.type === "blur"));
 
-  // Fallback combobox without rendered options sets native value + Enter key event
-  assert.equal(cityCombo.value, "Mexico City");
+  // Unmatched combobox without rendered options clears invalid free text and dismisses with Escape (Ticket #118)
+  assert.equal(cityCombo.value, "");
   assert.ok(
-    cityCombo.events.some((e) => e.type === "keydown" && e.key === "Enter"),
-    "fallback combobox must dispatch Enter keydown"
+    cityCombo.events.some((e) => e.type === "keydown" && e.key === "Escape"),
+    "unmatched combobox must dismiss popup with Escape instead of force-submitting invalid text"
   );
   assert.equal(submitBtn.clickCount, 0);
 });

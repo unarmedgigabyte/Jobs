@@ -67,7 +67,6 @@ const AUTOFILL_RUNTIME_FILES = [
   "lib/normalize.js",
   "lib/ats-adapters.js",
   "lib/autofill-engine.js",
-  "lib/open-ended-overlay.js",
   "autofill-runtime.js",
 ];
 
