@@ -1,7 +1,32 @@
 export type PdfFontFamilyClass = "sans" | "serif" | "mono";
 export type PdfLayoutMode = "single-column" | "two-column";
 export type PdfHeadingStyle = "uppercase-rule" | "accent-bar" | "clean-bold" | "centered";
+export type PdfSpacingDensity = "compact" | "normal" | "relaxed";
 export type PdfPageSize = "letter" | "a4";
+
+export const MIN_COMFORTABLE_MARGIN_PT = 32;
+export const DEFAULT_MARGIN_PT = 40;
+export const MAX_COMFORTABLE_MARGIN_PT = 64;
+
+export const SPACING_DENSITY_SCALES: Record<PdfSpacingDensity, number> = {
+  compact: 0.85,
+  normal: 1.0,
+  relaxed: 1.2,
+};
+
+export function resolveSpacingScale(density?: PdfSpacingDensity): number {
+  return SPACING_DENSITY_SCALES[density ?? "normal"] ?? 1.0;
+}
+
+export function clampComfortableMarginPt(marginPt?: number): number {
+  if (typeof marginPt !== "number" || !Number.isFinite(marginPt)) {
+    return DEFAULT_MARGIN_PT;
+  }
+  return Math.max(
+    MIN_COMFORTABLE_MARGIN_PT,
+    Math.min(MAX_COMFORTABLE_MARGIN_PT, Math.round(marginPt))
+  );
+}
 
 export interface PdfPageDimensions {
   pageSize: PdfPageSize;
@@ -50,6 +75,7 @@ export interface PdfStyleProfile {
   fontFamily: PdfFontFamilyClass;
   layout: PdfLayoutMode;
   headingStyle: PdfHeadingStyle;
+  spacingDensity?: PdfSpacingDensity;
   pageSize?: PdfPageSize;
   primaryFontName?: string;
   headerAlignment?: "left" | "center";
@@ -94,6 +120,7 @@ export function mergePdfStyleProfile(
     "clean-bold",
     "centered",
   ];
+  const validDensities: PdfSpacingDensity[] = ["compact", "normal", "relaxed"];
 
   const pick = <T extends string>(
     val: unknown,
@@ -122,6 +149,16 @@ export function mergePdfStyleProfile(
     layout: pick(overrides?.layout, validLayouts, layoutAfterBase),
     headingStyle: pick(overrides?.headingStyle, validHeadings, headingAfterBase),
   };
+
+  const spacingDensity =
+    typeof overrides?.spacingDensity === "string" &&
+    (validDensities as readonly string[]).includes(overrides.spacingDensity)
+      ? (overrides.spacingDensity as PdfSpacingDensity)
+      : typeof base?.spacingDensity === "string" &&
+          (validDensities as readonly string[]).includes(base.spacingDensity)
+        ? (base.spacingDensity as PdfSpacingDensity)
+        : undefined;
+  if (spacingDensity) merged.spacingDensity = spacingDensity;
 
   const pageSize =
     overrides?.pageSize === "letter" || overrides?.pageSize === "a4"
