@@ -24,6 +24,7 @@ import type {
 import type { CandidateDashboardContext } from "@/lib/dashboard-jobs";
 import { findCareerMemoryCoveredKeywords } from "@/lib/tailoring-potential";
 import {
+  addCustomKeywordToSelection,
   areAllMissingKeywordsSelected,
   toggleAllMissingKeywords,
 } from "@/lib/llm/tailoring-engine";
@@ -81,6 +82,7 @@ import { MatchScoreDial } from "@/components/jobs/MatchScoreDial";
 import { LLMSettingsModal } from "@/components/llm/LLMSettingsModal";
 import { CareerInterviewModal } from "@/components/memory/CareerInterviewModal";
 import { detectUnquantifiedBullets } from "@/lib/career-interview-types";
+import { KeywordChecklistGroups } from "./KeywordChecklistGroups";
 import { PaperResumeCanvas } from "./PaperResumeCanvas";
 import { StructuredResumeForm } from "./StructuredResumeForm";
 
@@ -354,6 +356,7 @@ export function TailoringSessionDrawer({
   const onePageTarget = true;
   const [selectedBaseProfileId, setSelectedBaseProfileId] = useState<string>("");
   const [selectedKeywords, setSelectedKeywords] = useState<string[]>([]);
+  const [customKeywords, setCustomKeywords] = useState<string[]>([]);
   const [noneOfTheseApply, setNoneOfTheseApply] = useState(false);
   const [webAiProvider, setWebAiProvider] = useState<WebAiProviderId>(() =>
     readSavedWebAiProvider()
@@ -510,6 +513,7 @@ export function TailoringSessionDrawer({
     setTailoringDepth(null);
     setSelectedBaseProfileId(defaultProfileId);
     setSelectedKeywords([]);
+    setCustomKeywords([]);
     setNoneOfTheseApply(false);
     setPromptCopiedNotice(null);
     setShowInlinePasteBox(false);
@@ -541,6 +545,7 @@ export function TailoringSessionDrawer({
   const handleBaseProfileChange = (nextId: string) => {
     setSelectedBaseProfileId(nextId);
     setSelectedKeywords([]);
+    setCustomKeywords([]);
     setNoneOfTheseApply(false);
     setErrorMessage(null);
   };
@@ -689,6 +694,21 @@ export function TailoringSessionDrawer({
     );
   };
 
+  const handleAddCustomKeyword = (rawKeyword: string) => {
+    if (!beforeSnapshot) return;
+    const result = addCustomKeywordToSelection({
+      rawKeyword,
+      customKeywords,
+      existingMissingKeywords: beforeSnapshot.checklist.missingKeywords,
+      existingPresentKeywords: beforeSnapshot.checklist.presentKeywords,
+      selectedKeywords,
+    });
+    if (!result) return;
+    setNoneOfTheseApply(false);
+    setCustomKeywords(result.customKeywords);
+    setSelectedKeywords(result.selectedKeywords);
+  };
+
   const toggleSection = (section: TailorableSectionKey) => {
     setSelectedSections((prev) =>
       prev.includes(section)
@@ -734,7 +754,17 @@ export function TailoringSessionDrawer({
     }
   };
 
-  const missingKeywordsCount = beforeSnapshot?.checklist.missingKeywords.length ?? 0;
+  const allMissingSelectableKeywords = useMemo(() => {
+    const baseMissing = beforeSnapshot?.checklist.missingKeywords ?? [];
+    if (customKeywords.length === 0) return baseMissing;
+    const seen = new Set(baseMissing.map((kw) => kw.toLowerCase()));
+    return [
+      ...baseMissing,
+      ...customKeywords.filter((kw) => !seen.has(kw.toLowerCase())),
+    ];
+  }, [beforeSnapshot, customKeywords]);
+
+  const missingKeywordsCount = allMissingSelectableKeywords.length;
 
   const isPromptYourAiReady = canLaunchPromptYourAi({
     depth: tailoringDepth,
@@ -1580,18 +1610,18 @@ export function TailoringSessionDrawer({
                       <div>
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <p className="text-[11px] font-semibold text-amber-900">
-                            Missing Keywords to Add ({beforeSnapshot.checklist.missingKeywords.length}) —{" "}
+                            Missing Keywords to Add ({allMissingSelectableKeywords.length}) —{" "}
                             <span className="text-sky-deep">{selectedKeywords.length} ticked</span>
                           </p>
                           <div className="flex flex-wrap items-center gap-3">
-                            {beforeSnapshot.checklist.missingKeywords.length > 0 && (
+                            {allMissingSelectableKeywords.length > 0 && (
                               <button
                                 type="button"
                                 onClick={() => {
                                   setNoneOfTheseApply(false);
                                   setSelectedKeywords((prev) =>
                                     toggleAllMissingKeywords(
-                                      beforeSnapshot.checklist.missingKeywords,
+                                      allMissingSelectableKeywords,
                                       prev
                                     )
                                   );
@@ -1599,7 +1629,7 @@ export function TailoringSessionDrawer({
                                 className="text-[11px] font-semibold text-sky-deep hover:underline"
                               >
                                 {areAllMissingKeywordsSelected(
-                                  beforeSnapshot.checklist.missingKeywords,
+                                  allMissingSelectableKeywords,
                                   selectedKeywords
                                 )
                                   ? "Clear All"
@@ -1612,7 +1642,7 @@ export function TailoringSessionDrawer({
                                 onClick={() => {
                                   setNoneOfTheseApply(false);
                                   const memoryBacked =
-                                    beforeSnapshot.checklist.missingKeywords.filter((kw) =>
+                                    allMissingSelectableKeywords.filter((kw) =>
                                       careerMemoryCoveredSet.has(kw.toLowerCase())
                                     );
                                   setSelectedKeywords((prev) =>
@@ -1626,46 +1656,28 @@ export function TailoringSessionDrawer({
                             )}
                           </div>
                         </div>
-                        {beforeSnapshot.checklist.missingKeywords.length > 0 ? (
-                          <div className="mt-2 space-y-2.5">
-                            <div className="flex flex-wrap gap-2">
-                              {beforeSnapshot.checklist.missingKeywords.map((kw) => {
-                                const checked = selectedKeywords.includes(kw);
-                                const inCareerMemory = careerMemoryCoveredSet.has(
-                                  kw.toLowerCase()
-                                );
-                                return (
-                                  <label
-                                    key={kw}
-                                    title={
-                                      inCareerMemory
-                                        ? "Suggested from your verified Career Memory"
-                                        : undefined
-                                    }
-                                    className={`inline-flex cursor-pointer select-none items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-all ${
-                                      checked
-                                        ? "border-sky-deep bg-sky-soft text-sky-deep shadow-2xs"
-                                        : inCareerMemory
-                                          ? "border-sky-deep/40 bg-sky-soft/45 text-sky-deep hover:border-sky-deep hover:bg-sky-soft/70"
-                                          : "border-amber-200 bg-amber-50/40 text-ink hover:border-sky-deep/45 hover:bg-white"
-                                    }`}
-                                  >
-                                    <input
-                                      type="checkbox"
-                                      checked={checked}
-                                      onChange={() => toggleKeyword(kw)}
-                                      className="h-3.5 w-3.5 rounded border-line accent-sky-deep"
-                                    />
-                                    <span>{kw}</span>
-                                    {inCareerMemory && (
-                                      <span className="rounded-full bg-white/90 px-1.5 py-0.2 text-[10px] font-semibold text-sky-deep">
-                                        Memory
-                                      </span>
-                                    )}
-                                  </label>
-                                );
-                              })}
-                            </div>
+                        <div className="mt-2 space-y-2.5">
+                          {allMissingSelectableKeywords.length === 0 && (
+                            <p className="text-xs text-emerald-700">
+                              Your selected Resume Profile already covers every extracted keyword
+                              from this Job Posting.
+                            </p>
+                          )}
+                          <KeywordChecklistGroups
+                            requiredMissingKeywords={
+                              beforeSnapshot.checklist.requiredMissingKeywords ??
+                              beforeSnapshot.checklist.missingKeywords
+                            }
+                            preferredMissingKeywords={
+                              beforeSnapshot.checklist.preferredMissingKeywords ?? []
+                            }
+                            customKeywords={customKeywords}
+                            selectedKeywords={selectedKeywords}
+                            careerMemoryCoveredSet={careerMemoryCoveredSet}
+                            onToggleKeyword={toggleKeyword}
+                            onAddCustomKeyword={handleAddCustomKeyword}
+                          />
+                          {allMissingSelectableKeywords.length > 0 && (
                             <label className="inline-flex cursor-pointer select-none items-center gap-2 text-xs font-medium text-slate hover:text-ink">
                               <input
                                 type="checkbox"
@@ -1681,13 +1693,8 @@ export function TailoringSessionDrawer({
                               />
                               <span>None of these apply</span>
                             </label>
-                          </div>
-                        ) : (
-                          <p className="mt-1.5 text-xs text-emerald-700">
-                            Your selected Resume Profile already covers every extracted keyword
-                            from this Job Posting.
-                          </p>
-                        )}
+                          )}
+                        </div>
                       </div>
                     </section>
 

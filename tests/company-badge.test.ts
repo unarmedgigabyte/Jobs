@@ -55,61 +55,53 @@ test("resolveCompanyDomain extracts root employer domain from non-aggregator cor
   );
 });
 
-test("resolveCompanyDomain returns null for non-watchlist companies on ATS or aggregator hosts so monogram fallback is used", () => {
-  // Direct ATS hosts belong to the ATS vendor, not the employer
+test("resolveCompanyDomain derives domains from ATS tenant/board slugs and normalized brands while never returning aggregator hosts", () => {
+  // Direct ATS tenant/board slugs derive employer domain (e.g. Workday, Greenhouse, Lever, Workable)
   assert.equal(
     resolveCompanyDomain(
       "Mystery Startup",
       "https://boards.greenhouse.io/mysterystartup/jobs/101"
     ),
-    null
+    "mysterystartup.com"
   );
   assert.equal(
     resolveCompanyDomain(
       "Mystery Startup",
       "https://jobs.lever.co/mysterystartup/abc"
     ),
-    null
+    "mysterystartup.com"
   );
   assert.equal(
     resolveCompanyDomain(
       "Mystery Startup",
       "https://apply.workable.com/mysterystartup/j/123/"
     ),
-    null
+    "mysterystartup.com"
   );
   assert.equal(
     resolveCompanyDomain(
-      "Mystery Startup",
-      "https://mystery.wd5.myworkdayjobs.com/External/job/CDMX/1"
+      "FTMEX Fortrea Clinical Development Mexico S.DeR.L.DeC.V.",
+      "https://fortrea.wd1.myworkdayjobs.com/en-US/Fortrea_Careers/job/Mexico/1"
     ),
-    null
+    "fortrea.com"
   );
 
   // Middleman aggregators & boards must never be mistaken for company domains
-  assert.equal(
-    resolveCompanyDomain("Mystery Startup", "https://mx.indeed.com/viewjob?jk=1"),
-    null
-  );
-  assert.equal(
-    resolveCompanyDomain("Mystery Startup", "https://himalayas.app/companies/foo/jobs/bar"),
-    null
-  );
-  assert.equal(
-    resolveCompanyDomain("Mystery Startup", "https://freehire.me/jobs/123"),
-    null
-  );
-  assert.equal(
-    resolveCompanyDomain("Mystery Startup", "https://torre.ai/post/123"),
-    null
-  );
-  assert.equal(
-    resolveCompanyDomain("Mystery Startup", "https://www.getonbrd.com/jobs/data-123"),
-    null
-  );
+  for (const aggregatorUrl of [
+    "https://mx.indeed.com/viewjob?jk=1",
+    "https://himalayas.app/companies/foo/jobs/bar",
+    "https://freehire.me/jobs/123",
+    "https://torre.ai/post/123",
+    "https://www.getonbrd.com/jobs/data-123",
+  ]) {
+    assert.equal(resolveCompanyDomain("Unknown Company", aggregatorUrl), null);
+    const derived = resolveCompanyDomain("Fortrea", aggregatorUrl);
+    assert.equal(derived, "fortrea.com");
+  }
 
-  // No Watchlist entry and no URL -> null (clean initials fallback)
-  assert.equal(resolveCompanyDomain("Unknown Boutique Studio"), null);
+  // Empty or placeholder company names return null so clean initials fallback is used
+  assert.equal(resolveCompanyDomain("Unknown Company"), null);
+  assert.equal(resolveCompanyDomain("Confidential"), null);
   assert.equal(resolveCompanyDomain(""), null);
   assert.equal(companyDomain(""), null);
 });

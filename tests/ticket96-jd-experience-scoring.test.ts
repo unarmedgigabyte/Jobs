@@ -590,6 +590,10 @@ test("Slice 5: optional LLM keyword enrichment grounds results strictly in JD, f
 
   const baseline = extractKeywordsFromJob(job);
   assert.ok(baseline.includes("Lake Formation"), "Deterministic cue extraction should already find Lake Formation");
+  assert.ok(
+    baseline.some((k) => k.toLowerCase() === "query federation"),
+    "Deterministic lowercase multi-word extraction should already capture query federation"
+  );
   const prompt = buildKeywordEnrichmentPrompt(job, baseline);
   assert.ok(prompt.includes("Snowpipe"));
   assert.ok(prompt.includes("schema evolution"));
@@ -600,7 +604,7 @@ test("Slice 5: optional LLM keyword enrichment grounds results strictly in JD, f
     job,
     baseline
   );
-  assert.deepEqual(grounded, ["Snowpipe", "schema evolution", "query federation"]);
+  assert.deepEqual(grounded, ["Snowpipe", "schema evolution"]);
 
   // HTTP handler seam: 401 anon -> 200 deterministic fallback without AI Connection -> 200 LLM-enriched with AI Connection
   const masterKey = randomBytes(32).toString("base64");
