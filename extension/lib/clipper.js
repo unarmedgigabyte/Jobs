@@ -782,6 +782,73 @@ export function extractJobPostingFromPage(docOverride, urlOverride) {
     descriptionHtml = descriptionHtml.slice(0, 80_000).trim();
   }
 
+  function normalizeCompanyBrand(rawName, rawUrl) {
+    const original = String(rawName || "").replace(/\s+/g, " ").trim();
+    const urlSlug = deriveCompanyFromUrl(rawUrl || "");
+    if (!original) return urlSlug;
+
+    const legalSuffixRe =
+      /(?:(?:,\s*corp\.?|\s+corp\.|\s+corporation)|[\s,–—-]+(?:\([^)]*\)\s*)?(?:s\.?\s*de\s*r\.?\s*l\.?(?:\s*de\s*c\.?\s*v\.?)?|s\.?\s*r\.?\s*l\.?(?:\s*de\s*c\.?\s*v\.?)?|s\.?\s*a\.?\s*p\.?\s*i\.?\s*b?\.?(?:\s*de\s*c\.?\s*v\.?)?|s\.?\s*a\.?\s*b\.?(?:\s*de\s*c\.?\s*v\.?)?|s\.?\s*a\.?\s*s\.?(?:\s*de\s*c\.?\s*v\.?)?|s\.?\s*a\.?(?:\s*de\s*c\.?\s*v\.?)?|de\s+c\.?\s*v\.?|instituci[oó]n\s+de\s+banca\s+m[uú]ltiple|ltda\.?|s\.?\s*p\.?\s*a\.?|s\.?\s*l\.?\s*u?\.?|incorporated|inc\.?|l\.?\s*l\.?\s*c\.?|limited|ltd\.?|p\.?\s*l\.?\s*c\.?|gmbh|b\.?\s*v\.?|n\.?\s*v\.?|s\.?\s*a\.?\s*r\.?\s*l\.?))+[\s.,–—-]*$/i;
+    const regionTailRe =
+      /(?:[\s,–—-]+(?:de\s+)?(?:m[eé]xico|mexico|mx|latam|latin\s+america|americas|usa|united\s+states|us|global|international))+[\s.,–—-]*$/i;
+    const subsidiaryTailRe =
+      /(?:[\s,–—-]+(?:clinical\s+development|clinical\s+research|business\s+services|shared\s+services|financial\s+services|technologies|technology|solutions|operations|development|services|rds|holdings?|group|grupo|industries|commercial))+[\s.,–—-]*$/i;
+
+    let current = original;
+    let hadNoise = false;
+    for (let i = 0; i < 3; i += 1) {
+      const stripped = current.replace(legalSuffixRe, "").trim();
+      if (!stripped || stripped === current) break;
+      current = stripped;
+      hadNoise = true;
+    }
+
+    const noNumericCode = current.replace(/^[A-Z]{1,5}[-_]?\d{1,4}[\s\-_]+(?=[A-ZÁÉÍÓÚÑ])/, "").trim();
+    if (noNumericCode && noNumericCode !== current) {
+      current = noNumericCode;
+      hadNoise = true;
+    } else {
+      const noRegionCode = current
+        .replace(
+          /^([A-Z]{2,5}(?:MEX|MX|USA|US|BRA|BR|COL|CO|ARG|AR|LATAM|EMEA|APAC|NAM|EU|UK|CORP)|(?:MX|US|BR|CO|AR|LATAM|EMEA|APAC)[A-Z]{2,4})[\s\-_]+(?=[A-ZÁÉÍÓÚÑ][a-zA-ZáéíóúñÁÉÍÓÚÑ]{2,})/,
+          ""
+        )
+        .trim();
+      if (noRegionCode && noRegionCode !== current) {
+        current = noRegionCode;
+        hadNoise = true;
+      }
+    }
+
+    if (urlSlug) {
+      const slugKey = urlSlug.toLowerCase().replace(/[^a-z0-9]/g, "");
+      const words = current.split(/\s+/).filter(Boolean);
+      const matchedWord = words.find(
+        (w) => w.toLowerCase().replace(/[^a-z0-9]/g, "") === slugKey
+      );
+      if (matchedWord && (hadNoise || words.length >= 3)) {
+        return matchedWord;
+      }
+    }
+
+    if (hadNoise) {
+      for (let i = 0; i < 3; i += 1) {
+        const afterRegion = current.replace(regionTailRe, "").trim();
+        if (afterRegion && afterRegion.length >= 2) current = afterRegion;
+        const afterSub = current.replace(subsidiaryTailRe, "").trim();
+        if (afterSub && afterSub.length >= 2 && afterSub !== current) {
+          current = afterSub;
+        } else {
+          break;
+        }
+      }
+    }
+
+    return current.replace(/^[\s,–—-]+|[\s,–—-]+$/g, "").trim() || original;
+  }
+
+  company = normalizeCompanyBrand(company, url || canonicalUrl || ogUrl || pageUrl);
+
   return {
     title,
     company,

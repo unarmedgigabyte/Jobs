@@ -8,11 +8,9 @@
  *  4. On-demand Job Posting clipping via chrome.scripting.executeScript and
  *     "Open & Tailor in FlowFRU →" web-app handoff.
  *  5. Multi-step ATS Application Autofill:
- *     - Standard fields fill ("Scan & Fill This Step") + 1-click Undo
+ *     - Standard fields fill ("AutoFill") + 1-click Undo
  *     - CV already-uploaded check + ATS Vector PDF DataTransfer attach + Download fallback
  *     - Opt-in zero-cache in-flight EEO Response fill
- *     - Open-Ended Question review, interactive prompt box refinement, explicit
- *       "Insert Answer", and 1-click "Save to Career Memory"
  *
  * Strictly zero CV editing/tailoring UI, zero PII in local storage, zero
  * console logging, and NEVER clicks final Submit buttons.
@@ -68,12 +66,7 @@ const afNotice = $("af-notice");
 const afError = $("af-error");
 const btnFillStep = $("btn-fill-step");
 const btnUndoAutofill = $("btn-undo-autofill");
-
-const afOpenEndedCard = $("af-open-ended-card");
-const afOpenEndedCount = $("af-open-ended-count");
-const afBurbleCta = $("af-burble-cta");
-const btnStartBurble = $("btn-start-burble");
-const openEndedList = $("open-ended-list");
+const afOverwriteExisting = $("af-overwrite-existing");
 
 // Job Clipper controls
 const clipSourceBadge = $("clip-source-badge");
@@ -191,7 +184,6 @@ function scoreFrameScan(scan) {
   score += (scan.standardFieldCount || 0) * 10;
   if (scan.resumeStatus?.hasFileInput) score += 8;
   score += (scan.eeoFieldCount || 0) * 5;
-  score += (scan.openEndedQuestions?.length || 0) * 5;
   if (scan.adapterName && scan.adapterName !== "Generic Heuristic") score += 6;
   return score;
 }
@@ -286,219 +278,6 @@ function renderConnectedStatus(status) {
 
 // ─── Application Autofill Rendering & Handlers ───────────────────────────────
 
-function renderOpenEndedQuestions(scan) {
-  const questions = (scan && scan.openEndedQuestions) || [];
-  afOpenEndedCount.textContent = String(questions.length);
-  openEndedList.textContent = "";
-
-  if (questions.length === 0) {
-    hide(afOpenEndedCard);
-    hide(afBurbleCta);
-    return;
-  }
-
-  show(afOpenEndedCard);
-  if (currentStatus?.hasVerifiedCareerMemory === true) {
-    hide(afBurbleCta);
-  } else {
-    show(afBurbleCta);
-  }
-
-  for (const q of questions) {
-    const item = document.createElement("div");
-    item.className = "open-ended-item";
-    item.dataset.fieldId = q.fieldId;
-
-    const labelEl = document.createElement("div");
-    labelEl.className = "open-ended-label";
-    labelEl.textContent = q.label;
-    item.appendChild(labelEl);
-
-    if (q.maxLength || q.required) {
-      const metaEl = document.createElement("div");
-      metaEl.className = "open-ended-meta";
-      metaEl.textContent = [
-        q.required ? "Required" : "Optional",
-        q.maxLength ? `Max ${q.maxLength} chars` : null,
-      ]
-        .filter(Boolean)
-        .join(" · ");
-      item.appendChild(metaEl);
-    }
-
-    const chipsContainer = document.createElement("div");
-    chipsContainer.className = "memory-chips hidden";
-    item.appendChild(chipsContainer);
-
-    const draftTextarea = document.createElement("textarea");
-    draftTextarea.className = "open-ended-textarea";
-    draftTextarea.placeholder =
-      "Click 'Draft with Career Memory' or type your answer here. Review before inserting.";
-    draftTextarea.value = q.currentValue || "";
-    item.appendChild(draftTextarea);
-
-    // Interactive prompt box for iterative refinement
-    const promptRow = document.createElement("div");
-    promptRow.className = "prompt-box-row";
-    const promptInput = document.createElement("input");
-    promptInput.type = "text";
-    promptInput.className = "prompt-box-input";
-    promptInput.placeholder =
-      "Refine prompt (e.g. shorten to 2 sentences, focus on Snowflake)";
-    const refineBtn = document.createElement("button");
-    refineBtn.type = "button";
-    refineBtn.className = "btn btn-secondary btn-sm";
-    refineBtn.textContent = "Refine";
-    promptRow.appendChild(promptInput);
-    promptRow.appendChild(refineBtn);
-    item.appendChild(promptRow);
-
-    const itemStatus = document.createElement("div");
-    itemStatus.className = "notice notice-info hidden";
-    item.appendChild(itemStatus);
-
-    const actions = document.createElement("div");
-    actions.className = "open-ended-actions";
-
-    const draftBtn = document.createElement("button");
-    draftBtn.type = "button";
-    draftBtn.className = "btn btn-secondary btn-sm";
-    draftBtn.textContent = "Draft with Career Memory";
-
-    const insertBtn = document.createElement("button");
-    insertBtn.type = "button";
-    insertBtn.className = "btn btn-primary btn-sm";
-    insertBtn.textContent = "Insert Answer";
-
-    const saveMemoryBtn = document.createElement("button");
-    saveMemoryBtn.type = "button";
-    saveMemoryBtn.className = "btn btn-secondary btn-sm";
-    saveMemoryBtn.textContent = "Save to Career Memory";
-
-    actions.appendChild(draftBtn);
-    actions.appendChild(insertBtn);
-    actions.appendChild(saveMemoryBtn);
-    item.appendChild(actions);
-
-    function showItemStatus(text, isError = false) {
-      itemStatus.textContent = text;
-      itemStatus.className = isError ? "notice notice-error" : "notice notice-info";
-      show(itemStatus);
-    }
-
-    async function runDraft(instructionText = "") {
-      draftBtn.disabled = true;
-      refineBtn.disabled = true;
-      showItemStatus(
-        instructionText
-          ? "Refining draft with verified Career Memory…"
-          : "Drafting grounded answer from verified Career Memory…"
-      );
-
-      const res = await sendBackgroundMessage("DRAFT_OPEN_ENDED_ANSWER", {
-        question: q.label,
-        jobTitle: scan?.jobContext?.jobTitle || lastExtractedJob?.title || "",
-        company: scan?.jobContext?.company || lastExtractedJob?.company || "",
-        jobDescription:
-          scan?.jobContext?.jobDescription || lastExtractedJob?.description || "",
-        previousDraft: draftTextarea.value.trim(),
-        refinementInstruction: instructionText,
-        maxLength: q.maxLength,
-      });
-
-      draftBtn.disabled = false;
-      refineBtn.disabled = false;
-
-      if (!res.ok) {
-        showItemStatus(res.error || "Could not draft answer.", true);
-        return;
-      }
-
-      draftTextarea.value = res.draft || "";
-      chipsContainer.textContent = "";
-      if (Array.isArray(res.groundedMemories) && res.groundedMemories.length > 0) {
-        for (const mem of res.groundedMemories) {
-          const chip = document.createElement("span");
-          chip.className = "memory-chip";
-          chip.textContent = `Grounded: ${mem.label}`;
-          chipsContainer.appendChild(chip);
-        }
-        show(chipsContainer);
-      } else {
-        hide(chipsContainer);
-      }
-
-      if (instructionText) {
-        promptInput.value = "";
-      }
-      showItemStatus(
-        "Draft ready. Edit or refine below, then click 'Insert Answer' when satisfied."
-      );
-    }
-
-    draftBtn.addEventListener("click", () => {
-      void runDraft("");
-    });
-
-    refineBtn.addEventListener("click", () => {
-      const instruction = promptInput.value.trim();
-      if (!instruction) {
-        showItemStatus("Enter a refinement instruction in the prompt box first.", true);
-        return;
-      }
-      void runDraft(instruction);
-    });
-
-    insertBtn.addEventListener("click", async () => {
-      const answerText = draftTextarea.value.trim();
-      if (!answerText) {
-        showItemStatus("Write or draft an answer before inserting.", true);
-        return;
-      }
-      if (!activeTabId) {
-        showItemStatus("No active ATS tab available.", true);
-        return;
-      }
-      const res = await sendTabMessage(
-        activeTabId,
-        "FLOWFRU_AUTOFILL_INSERT_ANSWER",
-        {
-          fieldId: q.fieldId,
-          answer: answerText,
-        },
-        activeAtsFrameId
-      );
-      if (!res.ok) {
-        showItemStatus(res.error || "Failed to insert answer into page.", true);
-        return;
-      }
-      btnUndoAutofill.disabled = !res.canUndo;
-      showItemStatus("Inserted into ATS textarea. Review carefully before submitting.");
-    });
-
-    saveMemoryBtn.addEventListener("click", async () => {
-      const answerText = draftTextarea.value.trim();
-      if (!answerText) {
-        showItemStatus("Finalize an answer before saving to Career Memory.", true);
-        return;
-      }
-      saveMemoryBtn.disabled = true;
-      const res = await sendBackgroundMessage("LEARN_OPEN_ENDED_ANSWER", {
-        questionPrompt: q.label,
-        answer: answerText,
-      });
-      saveMemoryBtn.disabled = false;
-      if (!res.ok) {
-        showItemStatus(res.error || "Could not save to Career Memory.", true);
-        return;
-      }
-      showItemStatus("Saved to Career Memory as a verified reusable answer.");
-    });
-
-    openEndedList.appendChild(item);
-  }
-}
-
 function renderAutofillScan(scan, { showStepBanner = false } = {}) {
   lastAutofillScan = scan;
   hide(afError);
@@ -509,7 +288,6 @@ function renderAutofillScan(scan, { showStepBanner = false } = {}) {
       afError.textContent = scan.error;
       show(afError);
     }
-    renderOpenEndedQuestions(null);
     return;
   }
 
@@ -523,8 +301,6 @@ function renderAutofillScan(scan, { showStepBanner = false } = {}) {
   } else {
     hide(afStepBanner);
   }
-
-  renderOpenEndedQuestions(scan);
 }
 
 async function scanActiveTabAutofill({ autoSwitchTab = false } = {}) {
@@ -555,8 +331,7 @@ async function scanActiveTabAutofill({ autoSwitchTab = false } = {}) {
     const looksLikeAtsForm =
       scan.adapterName !== "Generic Heuristic" ||
       scan.standardFieldCount >= 2 ||
-      scan.resumeStatus?.hasFileInput ||
-      scan.openEndedQuestions?.length > 0;
+      scan.resumeStatus?.hasFileInput;
     if (looksLikeAtsForm) {
       selectWorkspaceTab("autofill");
     }
@@ -789,11 +564,14 @@ btnFillStep.addEventListener("click", async () => {
   }
 
   let totalFilled = 0;
+  let failedCount = 0;
   let skippedEdits = 0;
+  let skippedAlreadyFilled = 0;
   let canUndo = false;
   let attachedPdf = false;
   let filledEeoCount = 0;
-  let autoDraftedOpenEndedCount = 0;
+  const overwriteExisting = Boolean(afOverwriteExisting && afOverwriteExisting.checked);
+  const onlyEmpty = !overwriteExisting;
 
   if (liveScan.standardFieldCount > 0) {
     const profileRes = await sendBackgroundMessage("GET_PROFILE_CACHED");
@@ -810,22 +588,32 @@ btnFillStep.addEventListener("click", async () => {
       "FLOWFRU_AUTOFILL_FILL_STANDARD",
       {
         profileData: profileRes.data,
-        onlyEmpty: false,
+        onlyEmpty,
         company: liveScan?.jobContext?.company || lastExtractedJob?.company || "",
       },
       activeAtsFrameId
     );
 
-    if (!fillRes.ok) {
+    const hasAtsError =
+      !fillRes.ok ||
+      fillRes.hasWorkdayVpsError === true ||
+      (Array.isArray(fillRes.atsErrors) && fillRes.atsErrors.length > 0);
+    if (hasAtsError) {
       btnFillStep.disabled = false;
       btnFillStep.textContent = "AutoFill";
-      afError.textContent = fillRes.error || "Autofill failed on this step.";
+      btnUndoAutofill.disabled = !fillRes.canUndo;
+      afError.textContent =
+        fillRes.error ||
+        (Array.isArray(fillRes.atsErrors) && fillRes.atsErrors[0]?.message) ||
+        "ATS reported an error during autofill. Review the page or click Undo.";
       show(afError);
       return;
     }
 
     totalFilled = fillRes.filledCount || 0;
+    failedCount = fillRes.failedCount || 0;
     skippedEdits = fillRes.skippedUserEditedCount || 0;
+    skippedAlreadyFilled = fillRes.skippedAlreadyFilledCount || 0;
     canUndo = Boolean(fillRes.canUndo);
     if (fillRes.scan) {
       renderAutofillScan(fillRes.scan);
@@ -878,62 +666,6 @@ btnFillStep.addEventListener("click", async () => {
     }
   }
 
-  // Auto-draft open-ended questions when verified Career Memory and an AI Connection exist
-  if (
-    currentStatus?.hasVerifiedCareerMemory === true &&
-    currentStatus?.hasByokKey === true &&
-    (liveScan.openEndedQuestions?.length || 0) > 0
-  ) {
-    const emptyQuestions = liveScan.openEndedQuestions.filter(
-      (q) => !String(q.currentValue || "").trim()
-    );
-    if (emptyQuestions.length > 0) {
-      btnFillStep.textContent = "Auto-drafting answers…";
-      const jobTitle = liveScan?.jobContext?.jobTitle || lastExtractedJob?.title || "";
-      const company = liveScan?.jobContext?.company || lastExtractedJob?.company || "";
-      const jobDescription =
-        liveScan?.jobContext?.jobDescription || lastExtractedJob?.description || "";
-
-      const draftResults = await Promise.all(
-        emptyQuestions.map(async (q) => {
-          const draftRes = await sendBackgroundMessage("DRAFT_OPEN_ENDED_ANSWER", {
-            question: q.label,
-            jobTitle,
-            company,
-            jobDescription,
-            previousDraft: "",
-            refinementInstruction: "",
-            maxLength: q.maxLength,
-          });
-          if (draftRes && draftRes.ok && typeof draftRes.draft === "string" && draftRes.draft.trim()) {
-            return { fieldId: q.fieldId, answer: draftRes.draft.trim() };
-          }
-          return null;
-        })
-      );
-
-      const draftedAnswers = draftResults.filter(Boolean);
-      if (draftedAnswers.length > 0) {
-        const oeFillRes = await sendTabMessage(
-          tab.id,
-          "FLOWFRU_AUTOFILL_FILL_OPEN_ENDED",
-          {
-            answers: draftedAnswers,
-            appendToUndoBatch: true,
-          },
-          activeAtsFrameId
-        );
-        if (oeFillRes && oeFillRes.ok) {
-          autoDraftedOpenEndedCount = oeFillRes.filledCount || 0;
-          canUndo = canUndo || Boolean(oeFillRes.canUndo);
-          if (oeFillRes.scan) {
-            renderAutofillScan(oeFillRes.scan);
-          }
-        }
-      }
-    }
-  }
-
   btnFillStep.disabled = false;
   btnFillStep.textContent = "AutoFill";
   btnUndoAutofill.disabled = !canUndo;
@@ -946,23 +678,35 @@ btnFillStep.addEventListener("click", async () => {
   if (filledEeoCount > 0) {
     summaryParts.push(`filled ${filledEeoCount} EEO field${filledEeoCount === 1 ? "" : "s"}`);
   }
-  if (autoDraftedOpenEndedCount > 0) {
-    summaryParts.push(
-      `auto-drafted ${autoDraftedOpenEndedCount} open-ended answer${
-        autoDraftedOpenEndedCount === 1 ? "" : "s"
-      } for review`
-    );
-  }
   if (summaryParts.length === 0) {
+    if (failedCount > 0) {
+      afError.textContent = `${failedCount} field${failedCount === 1 ? "" : "s"} could not be verified on this ATS form — fill manually before submitting.`;
+      show(afError);
+      return;
+    }
     afNotice.textContent =
-      (liveScan.openEndedQuestions?.length || 0) > 0
-        ? "No standard fields on this step — review Open-Ended Questions below."
+      skippedAlreadyFilled > 0
+        ? `Kept ${skippedAlreadyFilled} pre-filled field${skippedAlreadyFilled === 1 ? "" : "s"} — enable "Overwrite existing" to replace them.`
         : "No unfilled ATS fields detected on this step.";
   } else {
+    const keptNotes = [];
+    if (failedCount > 0) {
+      keptNotes.push(
+        `${failedCount} field${failedCount === 1 ? "" : "s"} need manual review`
+      );
+    }
+    if (skippedAlreadyFilled > 0) {
+      keptNotes.push(
+        `kept ${skippedAlreadyFilled} pre-filled field${skippedAlreadyFilled === 1 ? "" : "s"}`
+      );
+    }
+    if (skippedEdits > 0) {
+      keptNotes.push(
+        `kept ${skippedEdits} manual edit${skippedEdits === 1 ? "" : "s"}`
+      );
+    }
     afNotice.textContent = `${summaryParts.join(" · ")}${
-      skippedEdits
-        ? ` (kept ${skippedEdits} manual edit${skippedEdits === 1 ? "" : "s"})`
-        : ""
+      keptNotes.length > 0 ? ` (${keptNotes.join(", ")})` : ""
     }. Final Submit is never clicked automatically.`;
   }
   show(afNotice);
@@ -992,13 +736,6 @@ btnOpenSettings.addEventListener("click", () => {
 if (btnCloseDrawer) {
   btnCloseDrawer.addEventListener("click", () => {
     void sendBackgroundMessage("CLOSE_DRAWER");
-  });
-}
-
-if (btnStartBurble) {
-  btnStartBurble.addEventListener("click", () => {
-    const baseUrl = getResolvedBaseUrl();
-    openTab(`${baseUrl}/memory`);
   });
 }
 

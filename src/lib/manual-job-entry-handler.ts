@@ -168,10 +168,12 @@ export async function handlePostManualJobEntry(
   let company = readField(body, "company", MAX_COMPANY_LENGTH);
   let url = readField(body, "url", MAX_URL_LENGTH);
   let description = readField(body, "description", MAX_DESCRIPTION_LENGTH);
+  let descriptionHtml = readField(body, "descriptionHtml", MAX_DESCRIPTION_LENGTH);
   let location = readField(body, "location", MAX_LOCATION_LENGTH);
   const sector = readField(body, "sector", 50);
   const postedAtRaw = readField(body, "postedAt", 64);
 
+  if (descriptionHtml === null) return json({ success: false, error: "Description HTML is invalid" }, 400);
   if (sector === null) return json({ success: false, error: "Sector is invalid" }, 400);
   if (postedAtRaw === null) return json({ success: false, error: "Posted date is invalid" }, 400);
   if (!url || !isHttpUrl(url)) {
@@ -256,6 +258,9 @@ export async function handlePostManualJobEntry(
     location = extracted.job.location.slice(0, MAX_LOCATION_LENGTH);
     url = extracted.job.url || url;
     description = extracted.job.description.slice(0, MAX_DESCRIPTION_LENGTH);
+    descriptionHtml = extracted.job.descriptionHtml
+      ? extracted.job.descriptionHtml.slice(0, MAX_DESCRIPTION_LENGTH)
+      : "";
     postedAt = extracted.job.postedAt ?? postedAt;
   } else {
     if (!title) return json({ success: false, error: "Title is required" }, 400);
@@ -314,7 +319,7 @@ export async function handlePostManualJobEntry(
       url: sourceUrl,
       departments: [],
       postedAt,
-      content: description,
+      content: descriptionHtml || description,
       source: "manual",
       sector: sector || undefined,
     },

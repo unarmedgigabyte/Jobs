@@ -9,6 +9,7 @@ import {
   normalizeSectorId,
 } from "@/lib/sectors";
 import { hasSkillToken, stripDiacritics } from "@/lib/skill-match";
+import { normalizeCompanyName } from "@/lib/company-logo";
 import { sanitizeJobDescription, sanitizeJobDescriptionHtml } from "@/lib/job-description";
 import { canonicalizeSourceUrl } from "./url";
 import { computeFreshnessVerdict, MS_PER_DAY } from "./freshness";
@@ -428,7 +429,7 @@ export function normalizeToDbJobPosting(
   const title = (job.title ?? "").trim();
   if (!title) return null;
 
-  const company = (job.company ?? "").trim() || "Unknown Company";
+  const company = normalizeCompanyName(job.company, sourceUrl) || "Unknown Company";
   const location = (job.location ?? "").trim() || "Mexico";
   const rawContent = job.content ?? "";
   const safeHtmlDescription = sanitizeJobDescriptionHtml(rawContent);
@@ -582,7 +583,7 @@ export function normalizeToJobPosting(job: RawJob, source: string): JobPosting {
   return {
     id: job.externalKey ?? `${source}_${job.id}`,
     title: job.title,
-    company: job.company,
+    company: normalizeCompanyName(job.company, canonicalUrl) || job.company,
     location,
     countryCode: normalizeCountryCode(job.country, location),
     remote: workplaceType === "remote",
