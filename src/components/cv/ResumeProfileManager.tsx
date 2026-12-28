@@ -32,6 +32,15 @@ import {
   buildParsedCvCreatePayload,
   type ParsedCvCreatePayload,
 } from "@/lib/cv-workspace";
+import {
+  clearProfileAutosaveState,
+  createCvAutosaveGuardState,
+  hasPendingOrInFlightSave,
+  markLocalProfileEdit,
+  markSaveFlushFinished,
+  markSaveFlushStarted,
+  reconcileServerProfilesPayload,
+} from "@/lib/cv-editor-state";
 import type { PdfStyleProfile } from "@/lib/pdf/style-dna";
 import { CvManagementTable } from "./CvManagementTable";
 import { CvSlotReplacementModal } from "./CvSlotReplacementModal";
@@ -122,6 +131,7 @@ export function ResumeProfileManager({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingSaveRef = useRef<PendingSavePayload | null>(null);
+  const autosaveGuardRef = useRef(createCvAutosaveGuardState());
 
   // Create New Blank CV Modal
   const [isCreateOpen, setIsCreateOpen] = useState(false);
@@ -148,7 +158,15 @@ export function ResumeProfileManager({
     const handleExternalProfilesChange = (event: Event) => {
       const detail = (event as CustomEvent<ResumeProfilesPayload>).detail;
       if (!detail || !Array.isArray(detail.profiles)) return;
-      setProfiles(detail.profiles);
+      setProfiles((prev) => {
+        const reconciled = reconcileServerProfilesPayload({
+          localProfiles: prev,
+          serverProfiles: detail.profiles,
+          guard: autosaveGuardRef.current,
+          meta: detail.meta,
+        });
+        return reconciled.profiles;
+      });
       setActiveProfileId(detail.activeProfileId);
       setSelectedProfileId((prev) => {
         if (prev && detail.profiles.some((p) => p.id === prev)) return prev;
@@ -227,14 +245,30 @@ export function ResumeProfileManager({
     }
 
     if (Object.keys(patch).length === 0) {
-      setIsSaving(false);
+      autosaveGuardRef.current.pendingIds.delete(pending.id);
+      setIsSaving(hasPendingOrInFlightSave(autosaveGuardRef.current));
       return;
     }
 
+    const sentRevision = markSaveFlushStarted(autosaveGuardRef.current, pending.id);
     setIsSaving(true);
     try {
-      const payload = await updateCloudResumeProfile(pending.id, patch);
-      setProfiles(payload.profiles);
+      const payload = await updateCloudResumeProfile(pending.id, patch, {
+        meta: {
+          source: "autosave",
+          profileId: pending.id,
+          revision: sentRevision,
+        },
+      });
+      setProfiles((prev) => {
+        const reconciled = reconcileServerProfilesPayload({
+          localProfiles: prev,
+          serverProfiles: payload.profiles,
+          guard: autosaveGuardRef.current,
+          responseFor: { profileId: pending.id, revision: sentRevision },
+        });
+        return reconciled.profiles;
+      });
       setActiveProfileId(payload.activeProfileId);
       setErrorBanner(null);
     } catch (err) {
@@ -244,7 +278,8 @@ export function ResumeProfileManager({
           : "Failed to save Resume Profile changes to the cloud."
       );
     } finally {
-      setIsSaving(false);
+      markSaveFlushFinished(autosaveGuardRef.current, pending.id, sentRevision);
+      setIsSaving(hasPendingOrInFlightSave(autosaveGuardRef.current));
     }
   }, []);
 
@@ -278,6 +313,7 @@ export function ResumeProfileManager({
 
   const queueAutosave = useCallback(
     (id: string, patch: Omit<PendingSavePayload, "id">) => {
+      markLocalProfileEdit(autosaveGuardRef.current, id);
       const existing = pendingSaveRef.current;
       if (existing && existing.id === id) {
         pendingSaveRef.current = { ...existing, ...patch };
@@ -430,6 +466,7 @@ export function ResumeProfileManager({
       }
       pendingSaveRef.current = null;
     }
+    clearProfileAutosaveState(autosaveGuardRef.current, profile.id);
 
     setIsMutating(true);
     setErrorBanner(null);
@@ -690,6 +727,7 @@ export function ResumeProfileManager({
   };
 
   const handleTailorProfileUpdated = async (updated: ResumeProfile) => {
+    clearProfileAutosaveState(autosaveGuardRef.current, updated.id);
     try {
       const payload = await fetchResumeProfiles();
       setProfiles(payload.profiles);

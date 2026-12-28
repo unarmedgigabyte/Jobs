@@ -5,6 +5,7 @@ import type {
   SyncedCareerSnapshot,
 } from "@/lib/types";
 import type { PdfStyleProfile } from "@/lib/pdf/style-dna";
+import type { ResumeProfilesChangeMeta } from "@/lib/cv-editor-state";
 
 export const MAX_RESUME_PROFILES = 5;
 export const RESUME_PROFILES_CHANGED_EVENT = "flowfru:resume-profiles-changed";
@@ -13,6 +14,7 @@ export interface ResumeProfilesPayload {
   profiles: CloudResumeProfile[];
   activeProfileId: string | null;
   maxProfiles: number;
+  meta?: ResumeProfilesChangeMeta;
 }
 
 export interface ResumeProfileMutationResponse extends ResumeProfilesPayload {
@@ -194,7 +196,8 @@ export async function updateCloudResumeProfile(
     parsedSkills?: string[];
     isActive?: boolean;
     syncToProfile?: boolean;
-  }
+  },
+  options?: { meta?: ResumeProfilesChangeMeta }
 ): Promise<ResumeProfileMutationResponse> {
   const res = await fetch(`/api/resumes/${encodeURIComponent(id)}`, {
     method: "PATCH",
@@ -203,7 +206,9 @@ export async function updateCloudResumeProfile(
     keepalive: true,
   });
   const payload = await parseResponseJson<ResumeProfileMutationResponse>(res);
-  notifyResumeProfilesChanged(payload);
+  notifyResumeProfilesChanged(
+    options?.meta ? { ...payload, meta: options.meta } : payload
+  );
   return payload;
 }
 

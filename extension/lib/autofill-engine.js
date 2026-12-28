@@ -94,6 +94,7 @@
 
   function safeInteractControl(el) {
     if (!el || isSubmitControl(el)) return false;
+    dispatchInputEvents(el, ["pointerdown", "mousedown", "pointerup", "mouseup"]);
     if (typeof el.click === "function") {
       el.click();
       return true;
@@ -101,7 +102,59 @@
     return false;
   }
 
-  // ─── Deep Shadow DOM + Same-Origin Iframe Traversal ───────────────────────
+  // ─── FlowFRU Host Exclusion & Deep Shadow DOM / Iframe Traversal ─────────
+
+  const FLOWFRU_FIELD_STATE_ATTRS = new Set([
+    "data-flowfru-filled",
+    "data-flowfru-review",
+    "data-flowfru-bridge-target",
+  ]);
+
+  function getElementAttributeNames(el) {
+    if (!el || typeof el !== "object") return [];
+    if (typeof el.getAttributeNames === "function") {
+      try {
+        return el.getAttributeNames();
+      } catch {
+        // Fall through
+      }
+    }
+    if (el.attributes) {
+      if (el.attributes instanceof Map) {
+        return Array.from(el.attributes.keys());
+      }
+      try {
+        return Array.from(el.attributes)
+          .map((attr) => (attr && typeof attr.name === "string" ? attr.name : ""))
+          .filter(Boolean);
+      } catch {
+        return [];
+      }
+    }
+    return [];
+  }
+
+  function isFlowFruHostElement(el) {
+    if (!el || typeof el !== "object") return false;
+    const id = String(el.id || (el.getAttribute && el.getAttribute("id")) || "").toLowerCase();
+    if (id.startsWith("flowfru-")) return true;
+    for (const name of getElementAttributeNames(el)) {
+      const lower = String(name).toLowerCase();
+      if (lower.startsWith("data-flowfru-") && !FLOWFRU_FIELD_STATE_ATTRS.has(lower)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function isInsideFlowFruHost(node) {
+    let cur = node;
+    while (cur) {
+      if (isFlowFruHostElement(cur)) return true;
+      cur = cur.parentElement || cur.host || null;
+    }
+    return false;
+  }
 
   function deepQuerySelectorAll(root, selector) {
     const results = [];
@@ -109,8 +162,10 @@
 
     function addMatches(nodeRoot) {
       if (!nodeRoot || typeof nodeRoot.querySelectorAll !== "function") return;
+      if (isInsideFlowFruHost(nodeRoot)) return;
       try {
         for (const match of nodeRoot.querySelectorAll(selector)) {
+          if (isInsideFlowFruHost(match)) continue;
           if (!seen.has(match)) {
             seen.add(match);
             results.push(match);
@@ -123,6 +178,7 @@
 
     function walkRoot(nodeRoot) {
       if (!nodeRoot || typeof nodeRoot.querySelectorAll !== "function") return;
+      if (isInsideFlowFruHost(nodeRoot)) return;
       addMatches(nodeRoot);
 
       let allNodes = [];
@@ -133,10 +189,11 @@
       }
 
       for (const node of allNodes) {
-        if (node && node.shadowRoot) {
+        if (!node || isInsideFlowFruHost(node)) continue;
+        if (node.shadowRoot) {
           walkRoot(node.shadowRoot);
         }
-        if (node && String(node.tagName || "").toUpperCase() === "IFRAME") {
+        if (String(node.tagName || "").toUpperCase() === "IFRAME") {
           try {
             const iframeDoc = node.contentDocument || (node.contentWindow && node.contentWindow.document);
             if (iframeDoc) {
@@ -361,6 +418,10 @@
   function setNativeValue(el, value) {
     const strVal = String(value ?? "");
     const tag = String(el.tagName || "").toUpperCase();
+    const previousValue =
+      el.isContentEditable && tag !== "INPUT" && tag !== "TEXTAREA"
+        ? String(el.textContent || "")
+        : String(el.value || "");
 
     if (el.isContentEditable && tag !== "INPUT" && tag !== "TEXTAREA") {
       el.textContent = strVal;
@@ -394,6 +455,15 @@
     } else {
       el.value = strVal;
     }
+
+    // Reset React's _valueTracker to previousValue (never strVal) so React detects a diff on input
+    if (el._valueTracker && typeof el._valueTracker.setValue === "function") {
+      try {
+        el._valueTracker.setValue(previousValue);
+      } catch {
+        // Ignore readonly tracker
+      }
+    }
   }
 
   function createDomEvent(name, options = {}) {
@@ -403,11 +473,12 @@
         return new KeyboardEvent(name, {
           bubbles: true,
           cancelable: true,
+          composed: true,
           key: key || "Unidentified",
         });
       }
       if (typeof Event === "function") {
-        const evt = new Event(name, { bubbles: true, cancelable: true });
+        const evt = new Event(name, { bubbles: true, cancelable: true, composed: true });
         try {
           Object.defineProperty(evt, "key", {
             value: key || "Unidentified",
@@ -422,20 +493,32 @@
         type: name,
         bubbles: true,
         cancelable: true,
+        composed: true,
         key: key || "Unidentified",
       };
     }
 
     if (typeof Event === "function") {
       if (name === "input" && typeof InputEvent === "function") {
-        return new InputEvent("input", { bubbles: true, cancelable: true, inputType: "insertText" });
+        return new InputEvent("input", {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          inputType: "insertText",
+        });
+      }
+      if ((name === "pointerdown" || name === "pointerup") && typeof PointerEvent === "function") {
+        return new PointerEvent(name, { bubbles: true, cancelable: true, composed: true });
+      }
+      if ((name === "mousedown" || name === "mouseup" || name === "click") && typeof MouseEvent === "function") {
+        return new MouseEvent(name, { bubbles: true, cancelable: true, composed: true });
       }
       if ((name === "focus" || name === "blur") && typeof FocusEvent === "function") {
-        return new FocusEvent(name, { bubbles: true });
+        return new FocusEvent(name, { bubbles: true, composed: true });
       }
-      return new Event(name, { bubbles: true, cancelable: true });
+      return new Event(name, { bubbles: true, cancelable: true, composed: true });
     }
-    return { type: name, bubbles: true, cancelable: true };
+    return { type: name, bubbles: true, cancelable: true, composed: true };
   }
 
   function dispatchInputEvents(el, eventNames = ["keydown", "input", "keyup", "change", "blur"], options = {}) {
@@ -952,24 +1035,42 @@
     }
   }
 
-  function markOpenEndedReviewHighlight(el) {
-    if (!el || typeof el.setAttribute !== "function") return;
-    el.setAttribute("data-flowfru-filled", "true");
-    el.setAttribute("data-flowfru-review", "true");
-    if (el.style) {
-      el.style.outline = "2px solid #d97706";
-      el.style.backgroundColor = "#fffbeb";
-    }
-  }
-
   function clearFieldHighlight(el) {
     if (!el || typeof el.removeAttribute !== "function") return;
     el.removeAttribute("data-flowfru-filled");
-    el.removeAttribute("data-flowfru-review");
     if (el.style) {
       el.style.outline = "";
       el.style.backgroundColor = "";
     }
+  }
+
+  function isWorkdaySearchBox(el) {
+    if (!el || typeof el.getAttribute !== "function") return false;
+    const autoId = String(el.getAttribute("data-automation-id") || "");
+    if (/^searchBox$/i.test(autoId)) return true;
+    if (typeof el.closest === "function" && el.closest('[data-automation-id="multiSelectContainer"]')) {
+      return true;
+    }
+    return false;
+  }
+
+  function getComboboxSelectionContainer(el) {
+    if (!el || typeof el.closest !== "function") return null;
+    return (
+      el.closest('[data-automation-id="multiSelectContainer"]') ||
+      el.closest(".select__control") ||
+      null
+    );
+  }
+
+  function readContainerSelections(container) {
+    if (!container || typeof container.querySelectorAll !== "function") return [];
+    const pills = container.querySelectorAll(
+      '[data-automation-id="selectedItem"], .select__single-value, .select__multi-value__label'
+    );
+    return Array.from(pills)
+      .map((node) => readElementText(node))
+      .filter(Boolean);
   }
 
   function isCustomCombobox(el, doc) {
@@ -989,9 +1090,10 @@
       return true;
     }
     const autoId = String(el.getAttribute("data-automation-id") || "");
-    if (autoId && /(?:dropdown|select|prompt|listbox)/i.test(autoId) && tag !== "li") {
+    if (autoId && /(?:dropdown|select|prompt|listbox|searchBox)/i.test(autoId) && tag !== "li") {
       return true;
     }
+    if (isWorkdaySearchBox(el)) return true;
     const controls = String(el.getAttribute("aria-controls") || "").trim();
     if (controls && doc && typeof doc.getElementById === "function") {
       for (const id of controls.split(/\s+/)) {
@@ -1022,15 +1124,46 @@
     return { handled: false, bridgeAttempted: Boolean(bridgeRes) };
   }
 
-  const CUSTOM_OPTION_SELECTOR =
-    '[role="option"], [role="menuitem"], .oj-listbox-result, .sapMSelectListItem, [data-automation-id*="promptOption"]';
+  const CUSTOM_OPTION_SELECTOR = [
+    '[role="option"]',
+    '[role="menuitem"]',
+    '[role="menuitemradio"]',
+    '[data-automation-id="promptOption"]',
+    '[data-automation-id="promptLeafNode"]',
+    '[data-automation-id="menuItem"]',
+    '[data-automation-id*="promptOption"]',
+    ".select__option",
+    ".oj-listbox-result",
+    ".oj-select-choice",
+    ".sapMSelectListItem",
+    ".sapMSLI",
+    "spl-select-option",
+    "spl-dropdown-item",
+    "spl-custom-option",
+  ].join(", ");
+
+  const LOADING_INDICATOR_SELECTOR =
+    '[data-automation-id*="loading"], .select__menu-notice--loading, [aria-busy="true"]';
+
+  function hasVisibleLoadingIndicator(doc) {
+    if (!doc) return false;
+    return deepQuerySelectorAll(doc, LOADING_INDICATOR_SELECTOR).some((node) =>
+      isElementVisible(node)
+    );
+  }
 
   function collectComboboxOptions(el, doc) {
     const options = [];
     const seen = new Set();
     const addOption = (opt) => {
       if (!opt || seen.has(opt)) return;
-      if (opt.disabled || opt.getAttribute?.("aria-disabled") === "true") return;
+      if (
+        opt.disabled ||
+        opt.getAttribute?.("aria-disabled") === "true" ||
+        (opt.classList && opt.classList.contains("select__option--is-disabled"))
+      ) {
+        return;
+      }
       if (isSubmitControl(opt)) return;
       if (!isElementVisible(opt)) return;
       seen.add(opt);
@@ -1089,8 +1222,22 @@
 
     const chosenOption = options[matchIdx];
     const chosenText = optTexts[matchIdx] || targetVal;
+    const container = getComboboxSelectionContainer(field.el);
+    const beforeSelections = readContainerSelections(container);
+
     safeInteractControl(chosenOption);
-    if (field.tag === "input" && String(field.el.value || "").trim() !== chosenText) {
+
+    const afterSelections = readContainerSelections(container);
+    const committedViaContainer =
+      afterSelections.length > beforeSelections.length ||
+      afterSelections.some((s) => normalize.cleanKey(s) === normalize.cleanKey(chosenText));
+
+    if (
+      field.tag === "input" &&
+      !committedViaContainer &&
+      !container &&
+      String(field.el.value || "").trim() !== chosenText
+    ) {
       setNativeValue(field.el, chosenText);
     }
     dispatchInputEvents(field.el, ["change", "blur"]);
@@ -1106,25 +1253,33 @@
     safeInteractControl(field.el);
     if (field.tag === "input") {
       setNativeValue(field.el, targetVal);
-      dispatchInputEvents(field.el, ["keydown", "input", "keyup"], { key: targetVal.slice(-1) || "Unidentified" });
+      dispatchInputEvents(field.el, ["keydown", "input", "keyup"], {
+        key: targetVal.slice(-1) || "Unidentified",
+      });
+      // Workday searchBox prompts require Enter to issue their async backend search RPC
+      if (isWorkdaySearchBox(field.el)) {
+        dispatchInputEvents(field.el, ["keydown", "keyup"], { key: "Enter" });
+      }
     }
     return true;
   }
 
-  function finalizeComboboxFallback(field, targetVal) {
-    if (field.tag === "button") return false;
+  function dismissUnmatchedCombobox(field, previousValue = "") {
     if (field.tag === "input" || field.isContentEditable) {
-      setNativeValue(field.el, targetVal);
+      setNativeValue(field.el, previousValue);
+      dispatchInputEvents(field.el, ["input"]);
     }
-    dispatchInputEvents(field.el, ["keydown", "input", "keyup"], { key: "Enter" });
-    dispatchInputEvents(field.el, ["change", "blur"]);
-    markFieldHighlighted(field.el);
-    return true;
+    dispatchInputEvents(field.el, ["keydown", "keyup"], { key: "Escape" });
+    dispatchInputEvents(field.el, ["blur"]);
+    clearFieldHighlight(field.el);
+    return false;
   }
 
-  function waitForComboboxOptions(el, doc, { timeoutMs = 450, pollIntervalMs = 15 } = {}) {
+  function waitForComboboxOptions(el, doc, { timeoutMs = 2000, pollIntervalMs = 20 } = {}) {
     const immediate = collectComboboxOptions(el, doc);
-    if (immediate.length > 0) return Promise.resolve(immediate);
+    if (immediate.length > 0 && !hasVisibleLoadingIndicator(doc)) {
+      return Promise.resolve(immediate);
+    }
 
     return new Promise((resolve) => {
       const startedAt = Date.now();
@@ -1147,23 +1302,26 @@
       };
 
       const check = () => {
+        const loading = hasVisibleLoadingIndicator(doc);
         const found = collectComboboxOptions(el, doc);
-        if (found.length > 0) {
+        if (found.length > 0 && !loading) {
           finish(found);
           return;
         }
         if (Date.now() - startedAt >= timeoutMs) {
-          finish([]);
+          finish(found);
           return;
         }
         timer = setTimeout(check, pollIntervalMs);
       };
 
-      const ObserverCtor = (doc && doc.defaultView && doc.defaultView.MutationObserver) ||
+      const ObserverCtor =
+        (doc && doc.defaultView && doc.defaultView.MutationObserver) ||
         (typeof MutationObserver !== "undefined" ? MutationObserver : null);
       if (ObserverCtor && doc && doc.body) {
         try {
           observer = new ObserverCtor(() => {
+            if (hasVisibleLoadingIndicator(doc)) return;
             const found = collectComboboxOptions(el, doc);
             if (found.length > 0) finish(found);
           });
@@ -1175,6 +1333,11 @@
 
       timer = setTimeout(check, pollIntervalMs);
     });
+  }
+
+  function sleepMs(ms) {
+    if (!ms || ms <= 0) return Promise.resolve();
+    return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
   function applySimpleFieldValue(field, targetVal, hintTables, activeDoc) {
@@ -1243,7 +1406,7 @@
     return true;
   }
 
-  function applyArrayChipValues(field, items, docOverride, asyncMode) {
+  function applyArrayChipValues(field, items, docOverride, asyncMode, options = {}) {
     const cleanItems = items.map((s) => String(s || "").trim()).filter(Boolean);
     if (cleanItems.length === 0) return asyncMode ? Promise.resolve(false) : false;
 
@@ -1257,38 +1420,62 @@
         markFieldHighlighted(field.el);
         return true;
       }
-      return applyValueToField(field, cleanItems.join(", "), docOverride);
+      return applyValueToField(field, cleanItems.join(", "), docOverride, options);
     }
+
+    const chipDelayMs =
+      typeof options.chipDelayMs === "number" && options.chipDelayMs >= 0
+        ? options.chipDelayMs
+        : 60;
+    const comboboxTimeoutMs =
+      typeof options.comboboxTimeoutMs === "number" && options.comboboxTimeoutMs > 0
+        ? options.comboboxTimeoutMs
+        : 1000;
 
     return (async () => {
       if (field.tag === "input") {
-        for (const item of cleanItems) {
-          if (isCustomCombobox(field.el, docOverride)) {
+        let addedCount = 0;
+        const isCombo = isCustomCombobox(field.el, docOverride);
+        for (let i = 0; i < cleanItems.length; i++) {
+          const item = cleanItems[i];
+          if (i > 0 && chipDelayMs > 0) {
+            await sleepMs(chipDelayMs);
+          }
+          if (isCombo) {
             if (!prepareCustomComboboxInteraction(field, item)) continue;
-            const opts = await waitForComboboxOptions(field.el, docOverride, { timeoutMs: 120 });
-            if (!selectMatchedComboboxOption(field, item, opts, [])) {
-              dispatchInputEvents(field.el, ["keydown", "input", "keyup"], { key: "Enter" });
+            const opts = await waitForComboboxOptions(field.el, docOverride, {
+              timeoutMs: comboboxTimeoutMs,
+            });
+            if (selectMatchedComboboxOption(field, item, opts, [])) {
+              addedCount += 1;
+            } else {
+              dismissUnmatchedCombobox(field, "");
             }
           } else {
             setNativeValue(field.el, item);
             dispatchInputEvents(field.el, ["keydown", "input", "keyup"], { key: "Enter" });
+            addedCount += 1;
           }
         }
-        dispatchInputEvents(field.el, ["change", "blur"]);
-        markFieldHighlighted(field.el);
-        return true;
+        if (addedCount > 0) {
+          dispatchInputEvents(field.el, ["change", "blur"]);
+          markFieldHighlighted(field.el);
+          return true;
+        }
+        return false;
       }
-      return applyValueToFieldAsync(field, cleanItems.join(", "), docOverride);
+      return applyValueToFieldAsync(field, cleanItems.join(", "), docOverride, options);
     })();
   }
 
-  function applyValueToField(field, rawValue, docOverride) {
+  function applyValueToField(field, rawValue, docOverride, options = {}) {
     if (Array.isArray(rawValue)) {
       return applyArrayChipValues(
         field,
         rawValue,
         docOverride || field._doc || (typeof document !== "undefined" ? document : null),
-        false
+        false,
+        options
       );
     }
     const targetVal = String(rawValue ?? "").trim();
@@ -1304,28 +1491,33 @@
     ]);
 
     if (isCustomCombobox(field.el, activeDoc)) {
+      const previousValue =
+        field.tag === "input" || field.isContentEditable
+          ? String(field.isContentEditable ? field.el.textContent || "" : field.el.value || "")
+          : "";
       const bridgeAttempt = tryMainWorldDropdownSelect(field, targetVal, activeDoc);
       if (bridgeAttempt.handled) return true;
       if (!bridgeAttempt.bridgeAttempted && !prepareCustomComboboxInteraction(field, targetVal)) {
         return false;
       }
-      const options = collectComboboxOptions(field.el, activeDoc);
-      if (selectMatchedComboboxOption(field, targetVal, options, hintTables)) {
+      const optionsFound = collectComboboxOptions(field.el, activeDoc);
+      if (selectMatchedComboboxOption(field, targetVal, optionsFound, hintTables)) {
         return true;
       }
-      return finalizeComboboxFallback(field, targetVal);
+      return dismissUnmatchedCombobox(field, previousValue);
     }
 
     return applySimpleFieldValue(field, targetVal, hintTables, activeDoc);
   }
 
-  async function applyValueToFieldAsync(field, rawValue, docOverride) {
+  async function applyValueToFieldAsync(field, rawValue, docOverride, options = {}) {
     if (Array.isArray(rawValue)) {
       return applyArrayChipValues(
         field,
         rawValue,
         docOverride || field._doc || (typeof document !== "undefined" ? document : null),
-        true
+        true,
+        options
       );
     }
     const targetVal = String(rawValue ?? "").trim();
@@ -1341,19 +1533,133 @@
     ]);
 
     if (isCustomCombobox(field.el, activeDoc)) {
+      const previousValue =
+        field.tag === "input" || field.isContentEditable
+          ? String(field.isContentEditable ? field.el.textContent || "" : field.el.value || "")
+          : "";
       const bridgeAttempt = tryMainWorldDropdownSelect(field, targetVal, activeDoc);
       if (bridgeAttempt.handled) return true;
-      if (!bridgeAttempt.bridgeAttempted && !prepareCustomComboboxInteraction(field, targetVal)) {
-        return false;
+      if (!bridgeAttempt.bridgeAttempted) {
+        if (!prepareCustomComboboxInteraction(field, targetVal)) {
+          return false;
+        }
+      } else if (field.tag === "input" && isWorkdaySearchBox(field.el)) {
+        dispatchInputEvents(field.el, ["keydown", "keyup"], { key: "Enter" });
       }
-      const options = await waitForComboboxOptions(field.el, activeDoc);
-      if (selectMatchedComboboxOption(field, targetVal, options, hintTables)) {
+      const timeoutMs =
+        typeof options.comboboxTimeoutMs === "number" && options.comboboxTimeoutMs > 0
+          ? options.comboboxTimeoutMs
+          : 2000;
+      const optionsFound = await waitForComboboxOptions(field.el, activeDoc, { timeoutMs });
+      if (selectMatchedComboboxOption(field, targetVal, optionsFound, hintTables)) {
         return true;
       }
-      return finalizeComboboxFallback(field, targetVal);
+      return dismissUnmatchedCombobox(field, previousValue);
     }
 
     return applySimpleFieldValue(field, targetVal, hintTables, activeDoc);
+  }
+
+  const ATS_ERROR_BANNER_SELECTOR = [
+    '[data-automation-id="errorBanner"]',
+    '[data-automation-id="errorMessage"]',
+    '[data-automation-id="pageError"]',
+    '[data-automation-id="validationErrorMessage"]',
+    '[role="alert"]',
+    ".error-banner",
+    ".alert-danger",
+    ".alert-error",
+  ].join(", ");
+
+  const WORKDAY_VPS_CODE_PATTERN = /\bVPS\|[A-Za-z0-9._-]+/i;
+
+  const ATS_ALERT_ERROR_TEXT_PATTERN =
+    /\b(vps\||something\s+went\s+wrong|error\s+code|error\b|failed|unable\s+to|invalid|required|unexpected|please\s+select\s+a\s+valid|cannot\s+be\s+empty|could\s+not)\b/i;
+
+  function detectAtsErrorBanners(doc) {
+    if (!doc) return [];
+    const nodes = deepQuerySelectorAll(doc, ATS_ERROR_BANNER_SELECTOR);
+    const errors = [];
+    const seen = new Set();
+
+    for (const node of nodes) {
+      if (!node || !isElementVisible(node)) continue;
+      const text = readElementText(node);
+      if (!text) continue;
+      const autoId = String(node.getAttribute?.("data-automation-id") || "").toLowerCase();
+      const isExplicitBanner =
+        autoId === "errorbanner" ||
+        autoId === "errormessage" ||
+        autoId === "pageerror" ||
+        autoId === "validationerrormessage";
+      const vpsMatch = text.match(WORKDAY_VPS_CODE_PATTERN);
+      if (!isExplicitBanner && !vpsMatch && !ATS_ALERT_ERROR_TEXT_PATTERN.test(text)) {
+        continue;
+      }
+      const key = normalize.cleanKey(text);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      errors.push({
+        code: vpsMatch ? vpsMatch[0] : null,
+        message: text,
+        isWorkdayVps: Boolean(vpsMatch),
+      });
+    }
+
+    return errors;
+  }
+
+  function verifyFieldPersisted(field, targetVal, snapshot, activeDoc) {
+    if (Array.isArray(targetVal)) {
+      return true;
+    }
+    if (field.kind === "radio_group") {
+      return field.elements.some((r) => Boolean(r.checked));
+    }
+    if (field.kind === "checkbox") {
+      const wantsChecked = normalize.areEquivalent(targetVal, "yes");
+      return Boolean(field.el.checked) === wantsChecked;
+    }
+    if (field.tag === "select") {
+      return String(field.el.value || "").trim().length > 0;
+    }
+    if (field.tag === "button") {
+      const text = readElementText(field.el);
+      return Boolean(text) && !PLACEHOLDER_OPTION_PATTERN.test(text);
+    }
+    if (isCustomCombobox(field.el, activeDoc)) {
+      const container = getComboboxSelectionContainer(field.el);
+      if (readContainerSelections(container).length > 0) return true;
+      return readFieldCurrentValue(field).trim().length > 0;
+    }
+    const actual = readFieldCurrentValue(field).trim();
+    if (!actual) return false;
+    if (
+      snapshot &&
+      snapshot.kind === "value" &&
+      snapshot.value &&
+      normalize.cleanKey(snapshot.value) !== normalize.cleanKey(targetVal) &&
+      actual === String(snapshot.value).trim()
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  function collectActiveAtsErrors(doc, baselineMessages) {
+    const current = detectAtsErrorBanners(doc);
+    return current.filter(
+      (err) => err.isWorkdayVps || !baselineMessages.has(normalize.cleanKey(err.message))
+    );
+  }
+
+  function formatAtsErrorSummary(atsErrors) {
+    if (!Array.isArray(atsErrors) || atsErrors.length === 0) return undefined;
+    const vps = atsErrors.find((e) => e.isWorkdayVps);
+    if (vps) {
+      return `Workday error detected (${vps.code}): ${vps.message}`;
+    }
+    return `ATS error detected: ${atsErrors[0].message}`;
   }
 
   function restoreFieldSnapshot(snapshot) {
@@ -1929,14 +2235,24 @@
     }
 
     function fillStandardFields(profilePayload, options = {}) {
-      const { onlyEmpty = true, respectUserEdits = true, company = "" } = options;
+      const {
+        onlyEmpty = true,
+        respectUserEdits = true,
+        company = "",
+        comboboxTimeoutMs,
+        chipDelayMs,
+      } = options;
       const scan = scanStep();
       const standardFields = scan._fields.filter((f) => f.category === "standard");
       const hasPhoneCountryCodeField = standardFields.some(
         (f) => f.semantic === "phone_country_code"
       );
+      const baselineErrorMessages = new Set(
+        detectAtsErrorBanners(doc).map((e) => normalize.cleanKey(e.message))
+      );
 
       const batch = [];
+      const failedFields = [];
       let filledCount = 0;
       let skippedUserEditedCount = 0;
       let skippedAlreadyFilledCount = 0;
@@ -1962,10 +2278,25 @@
           if (!targetVal || (Array.isArray(targetVal) && targetVal.length === 0)) continue;
 
           const snapshot = captureFieldSnapshot(field);
-          const applied = applyValueToField(field, targetVal, doc);
-          if (applied) {
+          const applied = applyValueToField(field, targetVal, doc, {
+            comboboxTimeoutMs,
+            chipDelayMs,
+          });
+          if (applied && verifyFieldPersisted(field, targetVal, snapshot, doc)) {
             batch.push(snapshot);
             filledCount += 1;
+          } else {
+            clearFieldHighlight(field.el);
+            failedFields.push({
+              fieldId: field.fieldId,
+              semantic: field.semantic,
+              label: field.label || field.name || field.id,
+              reason: applied ? "value_not_persisted" : "unmatched_or_rejected",
+            });
+          }
+
+          if (detectAtsErrorBanners(doc).some((e) => e.isWorkdayVps)) {
+            break;
           }
         }
       } finally {
@@ -1976,12 +2307,22 @@
         lastUndoBatch = batch;
       }
 
+      const atsErrors = collectActiveAtsErrors(doc, baselineErrorMessages);
+      const hasWorkdayVpsError = atsErrors.some((e) => e.isWorkdayVps);
+      const ok = atsErrors.length === 0;
+
       return {
-        ok: true,
+        ok,
         adapterName: scan.adapterName,
         filledCount,
+        verifiedCount: filledCount,
+        failedCount: failedFields.length,
+        failedFields,
         skippedUserEditedCount,
         skippedAlreadyFilledCount,
+        atsErrors,
+        hasWorkdayVpsError,
+        ...(ok ? {} : { error: formatAtsErrorSummary(atsErrors) }),
         canUndo: lastUndoBatch.length > 0,
         openEndedCount: scan.openEndedQuestions.length,
         eeoFieldCount: scan.eeoFieldCount,
@@ -1990,14 +2331,24 @@
     }
 
     async function fillStandardFieldsAsync(profilePayload, options = {}) {
-      const { onlyEmpty = true, respectUserEdits = true, company = "" } = options;
+      const {
+        onlyEmpty = true,
+        respectUserEdits = true,
+        company = "",
+        comboboxTimeoutMs,
+        chipDelayMs,
+      } = options;
       const scan = scanStep();
       const standardFields = scan._fields.filter((f) => f.category === "standard");
       const hasPhoneCountryCodeField = standardFields.some(
         (f) => f.semantic === "phone_country_code"
       );
+      const baselineErrorMessages = new Set(
+        detectAtsErrorBanners(doc).map((e) => normalize.cleanKey(e.message))
+      );
 
       const batch = [];
+      const failedFields = [];
       let filledCount = 0;
       let skippedUserEditedCount = 0;
       let skippedAlreadyFilledCount = 0;
@@ -2023,10 +2374,25 @@
           if (!targetVal || (Array.isArray(targetVal) && targetVal.length === 0)) continue;
 
           const snapshot = captureFieldSnapshot(field);
-          const applied = await applyValueToFieldAsync(field, targetVal, doc);
-          if (applied) {
+          const applied = await applyValueToFieldAsync(field, targetVal, doc, {
+            comboboxTimeoutMs,
+            chipDelayMs,
+          });
+          if (applied && verifyFieldPersisted(field, targetVal, snapshot, doc)) {
             batch.push(snapshot);
             filledCount += 1;
+          } else {
+            clearFieldHighlight(field.el);
+            failedFields.push({
+              fieldId: field.fieldId,
+              semantic: field.semantic,
+              label: field.label || field.name || field.id,
+              reason: applied ? "value_not_persisted" : "unmatched_or_rejected",
+            });
+          }
+
+          if (detectAtsErrorBanners(doc).some((e) => e.isWorkdayVps)) {
+            break;
           }
         }
       } finally {
@@ -2037,12 +2403,22 @@
         lastUndoBatch = batch;
       }
 
+      const atsErrors = collectActiveAtsErrors(doc, baselineErrorMessages);
+      const hasWorkdayVpsError = atsErrors.some((e) => e.isWorkdayVps);
+      const ok = atsErrors.length === 0;
+
       return {
-        ok: true,
+        ok,
         adapterName: scan.adapterName,
         filledCount,
+        verifiedCount: filledCount,
+        failedCount: failedFields.length,
+        failedFields,
         skippedUserEditedCount,
         skippedAlreadyFilledCount,
+        atsErrors,
+        hasWorkdayVpsError,
+        ...(ok ? {} : { error: formatAtsErrorSummary(atsErrors) }),
         canUndo: lastUndoBatch.length > 0,
         openEndedCount: scan.openEndedQuestions.length,
         eeoFieldCount: scan.eeoFieldCount,
@@ -2141,119 +2517,6 @@
       };
     }
 
-    /**
-     * Explicit-click-only insertion for a reviewed open-ended answer.
-     */
-    function insertOpenEndedAnswer(fieldId, answerText, options = {}) {
-      const text = String(answerText ?? "").trim();
-      if (!text) {
-        return { ok: false, error: "Answer text cannot be empty." };
-      }
-
-      let field = lastFieldsById.get(fieldId);
-      if (!field) {
-        scanStep();
-        field = lastFieldsById.get(fieldId);
-      }
-      if (!field || field.category !== "open_ended") {
-        return { ok: false, error: "Target open-ended question field was not found on this step." };
-      }
-
-      const snapshot = captureFieldSnapshot(field);
-      isApplyingProgrammatic = true;
-      let applied = false;
-      try {
-        applied = applyValueToField(field, text, doc);
-      } finally {
-        isApplyingProgrammatic = false;
-      }
-
-      if (!applied) {
-        return { ok: false, error: "Could not insert answer into the target field." };
-      }
-
-      markOpenEndedReviewHighlight(field.el);
-      lastUndoBatch = options.appendToUndoBatch ? [...lastUndoBatch, snapshot] : [snapshot];
-      return {
-        ok: true,
-        fieldId,
-        canUndo: lastUndoBatch.length > 0,
-      };
-    }
-
-    /**
-     * Batch-fills drafted open-ended answers for human review (never clicks Submit).
-     */
-    function fillOpenEndedAnswers(answers = [], options = {}) {
-      const onlyEmpty = options.onlyEmpty !== false;
-      const respectUserEdits = options.respectUserEdits !== false;
-      const appendToUndoBatch = options.appendToUndoBatch === true;
-
-      if (!Array.isArray(answers) || answers.length === 0) {
-        return {
-          ok: true,
-          filledCount: 0,
-          skippedUserEditedCount: 0,
-          filledFieldIds: [],
-          canUndo: lastUndoBatch.length > 0,
-        };
-      }
-
-      if (lastFieldsById.size === 0) {
-        scanStep();
-      }
-
-      const batch = [];
-      const filledFieldIds = [];
-      let filledCount = 0;
-      let skippedUserEditedCount = 0;
-
-      for (const item of answers) {
-        const fieldId = item && typeof item.fieldId === "string" ? item.fieldId : "";
-        const text = item && typeof item.answer === "string" ? item.answer.trim() : "";
-        if (!fieldId || !text) continue;
-
-        let field = lastFieldsById.get(fieldId);
-        if (!field) {
-          scanStep();
-          field = lastFieldsById.get(fieldId);
-        }
-        if (!field || field.category !== "open_ended") continue;
-
-        if (respectUserEdits && isFieldUserEdited(field)) {
-          skippedUserEditedCount++;
-          continue;
-        }
-        if (onlyEmpty && readFieldCurrentValue(field)) {
-          continue;
-        }
-
-        const snapshot = captureFieldSnapshot(field);
-        isApplyingProgrammatic = true;
-        let applied = false;
-        try {
-          applied = applyValueToField(field, text, doc);
-        } finally {
-          isApplyingProgrammatic = false;
-        }
-        if (applied) {
-          markOpenEndedReviewHighlight(field.el);
-          batch.push(snapshot);
-          filledFieldIds.push(fieldId);
-          filledCount++;
-        }
-      }
-
-      lastUndoBatch = appendToUndoBatch ? [...lastUndoBatch, ...batch] : batch;
-      return {
-        ok: true,
-        filledCount,
-        skippedUserEditedCount,
-        filledFieldIds,
-        canUndo: lastUndoBatch.length > 0,
-      };
-    }
-
     function attachResumePdf(pdfBytes, filename, options = {}) {
       if (!lastFileInput) {
         scanStep();
@@ -2303,8 +2566,6 @@
       fillStandardFieldsAsync,
       fillEeoFields,
       fillEeoFieldsAsync,
-      insertOpenEndedAnswer,
-      fillOpenEndedAnswers,
       attachResumePdf,
       undoLastFill,
       getFieldElement,
@@ -2350,10 +2611,37 @@
       }, debounceMs);
     }
 
-    // 1. Observe DOM mutations (newly revealed wizard steps)
+    function isFlowFruOnlyMutation(records) {
+      if (!Array.isArray(records) || records.length === 0) return false;
+      return records.every((record) => {
+        if (!record || typeof record !== "object") return true;
+        if (isInsideFlowFruHost(record.target)) return true;
+        if (
+          record.type === "attributes" &&
+          typeof record.attributeName === "string" &&
+          record.attributeName.toLowerCase().startsWith("data-flowfru-")
+        ) {
+          return true;
+        }
+        if (record.type === "childList") {
+          const added = Array.from(record.addedNodes || []);
+          const removed = Array.from(record.removedNodes || []);
+          const touched = [...added, ...removed];
+          if (touched.length > 0 && touched.every((n) => isInsideFlowFruHost(n))) {
+            return true;
+          }
+        }
+        return false;
+      });
+    }
+
+    // 1. Observe DOM mutations (newly revealed wizard steps; ignore FlowFRU-owned hosts)
     let observer = null;
     if (MutationObserverCtor && doc && doc.body) {
-      observer = new MutationObserverCtor(() => scheduleCheck());
+      observer = new MutationObserverCtor((records) => {
+        if (isFlowFruOnlyMutation(records)) return;
+        scheduleCheck();
+      });
       try {
         observer.observe(doc.body, {
           childList: true,
