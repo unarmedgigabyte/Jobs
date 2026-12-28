@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CloudResumeProfile, CvDiffEntry, StructuredResumeContent } from "@/lib/types";
 import {
   projectLanguagesForResume,
@@ -8,10 +8,17 @@ import {
   type LanguageProficiencyEntry,
 } from "@/lib/structured-resume";
 import { syncStructuredToPaper } from "@/lib/cv-workspace";
+import {
+  popCvUndoEntry,
+  pushCvUndoEntry,
+  type CvItemRemovalEvent,
+  type CvUndoEntry,
+} from "@/lib/cv-editor-state";
 import { buildResumePdfDownloadUrl } from "@/lib/resume-profiles-client";
 import { StructuredResumeForm } from "./StructuredResumeForm";
 import { PaperResumeCanvas } from "./PaperResumeCanvas";
 import { PdfExportBar } from "./PdfExportBar";
+import { CvUndoToast } from "./CvUndoToast";
 import { BilingualCombobox } from "@/components/forms";
 import { TARGET_ROLE_OPTIONS } from "@/lib/structured-inputs";
 
@@ -55,11 +62,14 @@ export function CvSplitEditor({
 }: CvSplitEditorProps) {
   const structuredContent = useMemo(
     () =>
-      resolveStructuredResumeContent({
-        content: profile.content,
-        structuredContent: profile.structuredContent,
-        parsedSkills: profile.parsedSkills,
-      }),
+      resolveStructuredResumeContent(
+        {
+          content: profile.content,
+          structuredContent: profile.structuredContent,
+          parsedSkills: profile.parsedSkills,
+        },
+        { preserveDrafts: true }
+      ),
     [profile.content, profile.structuredContent, profile.parsedSkills]
   );
 
@@ -71,13 +81,60 @@ export function CvSplitEditor({
     [candidateLanguages, structuredContent.languages]
   );
 
-  const handleStructuredChange = (nextStructured: StructuredResumeContent) => {
-    const nextMarkdown = syncStructuredToPaper(nextStructured);
-    onDocumentChange({
-      structuredContent: nextStructured,
-      content: nextMarkdown,
-    });
-  };
+  const [undoStack, setUndoStack] = useState<CvUndoEntry[]>([]);
+  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearUndoTimer = useCallback(() => {
+    if (undoTimerRef.current) {
+      clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    setUndoStack([]);
+    clearUndoTimer();
+  }, [profile.id, clearUndoTimer]);
+
+  useEffect(() => clearUndoTimer, [clearUndoTimer]);
+
+  const handleStructuredChange = useCallback(
+    (nextStructured: StructuredResumeContent) => {
+      const nextMarkdown = syncStructuredToPaper(nextStructured);
+      onDocumentChange({
+        structuredContent: nextStructured,
+        content: nextMarkdown,
+      });
+    },
+    [onDocumentChange]
+  );
+
+  const handleItemRemoved = useCallback(
+    (event: CvItemRemovalEvent) => {
+      setUndoStack((prev) => pushCvUndoEntry(prev, event));
+      clearUndoTimer();
+      undoTimerRef.current = setTimeout(() => {
+        setUndoStack([]);
+        undoTimerRef.current = null;
+      }, 8000);
+    },
+    [clearUndoTimer]
+  );
+
+  const handleUndo = useCallback(() => {
+    clearUndoTimer();
+    const { entry, nextStack } = popCvUndoEntry(undoStack);
+    if (!entry) return;
+    setUndoStack(nextStack);
+    handleStructuredChange(entry.previousStructured);
+  }, [clearUndoTimer, undoStack, handleStructuredChange]);
+
+  const handleDismissUndo = useCallback(() => {
+    clearUndoTimer();
+    setUndoStack([]);
+  }, [clearUndoTimer]);
+
+  const activeUndoEntry = undoStack.length > 0 ? undoStack[undoStack.length - 1] : null;
 
   const handleDownloadPdfFromBar = (options: {
     templateFormat: "name-company-role" | "name-role" | "name-resume" | "custom";
@@ -229,6 +286,7 @@ export function CvSplitEditor({
           <StructuredResumeForm
             value={structuredContent}
             onChange={handleStructuredChange}
+            onItemRemoved={handleItemRemoved}
             candidateLanguages={candidateLanguages}
           />
         </div>
@@ -256,10 +314,17 @@ export function CvSplitEditor({
               projectedLanguages={projectedLanguages}
               styleProfile={profile.styleProfile}
               onStructuredChange={handleStructuredChange}
+              onItemRemoved={handleItemRemoved}
             />
           </div>
         </div>
       </div>
+
+      <CvUndoToast
+        entry={activeUndoEntry}
+        onUndo={handleUndo}
+        onDismiss={handleDismissUndo}
+      />
     </div>
   );
 }

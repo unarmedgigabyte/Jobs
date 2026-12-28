@@ -956,3 +956,62 @@ export const BILINGUAL_SKILL_ALIASES: Record<string, readonly string[]> = {
   "Apache Flink": ["flink"],
   "Apache Iceberg": ["iceberg"],
 };
+
+export interface SkillTaxonomyCategory {
+  category: string;
+  skills: readonly string[];
+}
+
+const CATALOG_CATEGORY_ANCHORS: ReadonlyArray<{
+  category: string;
+  startSkill: string;
+}> = [
+  { category: "Programming Languages & Runtimes", startSkill: "Python" },
+  { category: "Data Engineering & Pipelines", startSkill: "dbt" },
+  { category: "BI, Analytics & Experimentation", startSkill: "Power BI" },
+  { category: "Data Science, ML & GenAI", startSkill: "Machine Learning" },
+  { category: "Frontend, Web & Design", startSkill: "React" },
+  { category: "Backend, APIs & Messaging", startSkill: "Node.js" },
+  { category: "Mobile & Desktop", startSkill: "React Native" },
+  { category: "Databases & Storage", startSkill: "PostgreSQL" },
+  { category: "Cloud, DevOps & Observability", startSkill: "AWS" },
+  { category: "QA, Testing & Code Quality", startSkill: "Playwright" },
+  { category: "Security, Auth & Identity", startSkill: "OAuth 2.0" },
+  { category: "Product & Enterprise Platforms", startSkill: "Jira" },
+  { category: "Engineering, Hardware & Manufacturing", startSkill: "CATIA" },
+];
+
+function buildSkillTaxonomyCategories(): readonly SkillTaxonomyCategory[] {
+  const anchored = CATALOG_CATEGORY_ANCHORS.map((entry) => ({
+    ...entry,
+    index: TECHNICAL_SKILLS_CATALOG.indexOf(entry.startSkill),
+  })).filter((entry) => entry.index >= 0);
+
+  const categories: SkillTaxonomyCategory[] = [];
+  for (let i = 0; i < anchored.length; i += 1) {
+    const start = i === 0 ? 0 : anchored[i].index;
+    const end =
+      i + 1 < anchored.length
+        ? anchored[i + 1].index
+        : TECHNICAL_SKILLS_CATALOG.length;
+    const slice = TECHNICAL_SKILLS_CATALOG.slice(start, end);
+    if (slice.length > 0) {
+      categories.push({
+        category: anchored[i].category,
+        skills: slice,
+      });
+    }
+  }
+
+  if (DOMAIN_STANDARDS.length > 0) {
+    categories.push({
+      category: "Standards & Methodologies",
+      skills: DOMAIN_STANDARDS,
+    });
+  }
+
+  return categories;
+}
+
+export const SKILL_TAXONOMY_CATEGORIES: readonly SkillTaxonomyCategory[] =
+  buildSkillTaxonomyCategories();

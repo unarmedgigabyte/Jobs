@@ -19,6 +19,7 @@ import {
   type LetterPreviewBlock,
   type LetterPreviewEditTarget,
 } from "@/lib/pdf/letter-preview-layout";
+import type { CvItemRemovalEvent } from "@/lib/cv-editor-state";
 
 export interface PaperResumeCanvasProps {
   content: string;
@@ -28,6 +29,8 @@ export interface PaperResumeCanvasProps {
   styleProfile?: Partial<PdfStyleProfile> | null;
   /** When supplied, enables direct inline editing on the CV canvas synced with the structured form. */
   onStructuredChange?: (next: StructuredResumeContent) => void;
+  /** Optional callback fired when an inline bullet is deleted from the canvas. */
+  onItemRemoved?: (event: CvItemRemovalEvent) => void;
 }
 
 const EMPTY_DIFF_ENTRIES: CvDiffEntry[] = [];
@@ -468,6 +471,7 @@ export const PaperResumeCanvas = memo(function PaperResumeCanvas({
   projectedLanguages,
   styleProfile,
   onStructuredChange,
+  onItemRemoved,
 }: PaperResumeCanvasProps) {
   const resolvedStructured = useMemo(
     () =>
@@ -496,6 +500,15 @@ export const PaperResumeCanvas = memo(function PaperResumeCanvas({
         field: "text" | "heading" | "date" | "subMeta" | "deleteBullet" | "addBullet",
         value: string
       ) => {
+        const isBulletDelete =
+          (target.section === "experience-bullet" || target.section === "project-bullet") &&
+          (field === "deleteBullet" || (field === "text" && value.replace(/\s+/g, " ").trim().length === 0));
+        if (isBulletDelete) {
+          onItemRemoved?.({
+            kind: "bullet",
+            previousStructured: resolvedStructured,
+          });
+        }
         const updated = applyInlineEdit(resolvedStructured, target, field, value);
         onStructuredChange!(updated);
       }

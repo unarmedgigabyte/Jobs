@@ -524,8 +524,27 @@ function asOptionalTrimmedString(val: unknown): string | undefined {
   return trimmed ? trimmed : undefined;
 }
 
-function cleanBullets(raw: unknown): string[] {
+export interface NormalizeStructuredResumeOptions {
+  /**
+   * When true, preserves in-progress live editor drafts: trailing/leading spaces,
+   * empty newly added entries, and empty bullets are NOT stripped mid-typing.
+   */
+  preserveDrafts?: boolean;
+}
+
+function asLiveString(val: unknown): string {
+  return typeof val === "string" ? val : "";
+}
+
+function asOptionalLiveString(val: unknown): string | undefined {
+  return typeof val === "string" && val.length > 0 ? val : undefined;
+}
+
+function cleanBullets(raw: unknown, preserveDrafts = false): string[] {
   if (!Array.isArray(raw)) return [];
+  if (preserveDrafts) {
+    return raw.map((item) => (typeof item === "string" ? item : ""));
+  }
   return raw
     .map((item) => (typeof item === "string" ? stripBulletPrefix(item) : ""))
     .filter(Boolean);
@@ -536,11 +555,16 @@ function cleanBullets(raw: unknown): string[] {
  * `StructuredResumeContent` object, returning `null` if the input is not an object.
  */
 export function normalizeStructuredResume(
-  input: unknown
+  input: unknown,
+  options: NormalizeStructuredResumeOptions = {}
 ): StructuredResumeContent | null {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     return null;
   }
+  const preserveDrafts = Boolean(options.preserveDrafts);
+  const str = preserveDrafts ? asLiveString : asTrimmedString;
+  const optStr = preserveDrafts ? asOptionalLiveString : asOptionalTrimmedString;
+
   const obj = input as Record<string, unknown>;
   const hasAnyKnownKey =
     "contact" in obj ||
@@ -559,107 +583,117 @@ export function normalizeStructuredResume(
       : {};
 
   const contact: StructuredResumeContact = {
-    fullName: asTrimmedString(rawContact.fullName),
-    email: asTrimmedString(rawContact.email),
-    phone: asTrimmedString(rawContact.phone),
-    location: asTrimmedString(rawContact.location),
+    fullName: str(rawContact.fullName),
+    email: str(rawContact.email),
+    phone: str(rawContact.phone),
+    location: str(rawContact.location),
   };
-  const linkedin = asOptionalTrimmedString(rawContact.linkedin);
-  if (linkedin) contact.linkedin = linkedin;
-  const website = asOptionalTrimmedString(rawContact.website);
-  if (website) contact.website = website;
+  const linkedin = optStr(rawContact.linkedin);
+  if (linkedin !== undefined) contact.linkedin = linkedin;
+  const website = optStr(rawContact.website);
+  if (website !== undefined) contact.website = website;
 
-  const summary = asTrimmedString(obj.summary);
+  const summary = str(obj.summary);
   const skills = Array.isArray(obj.skills)
-    ? dedupeSkills(obj.skills.filter((s): s is string => typeof s === "string"))
+    ? preserveDrafts
+      ? obj.skills.filter((s): s is string => typeof s === "string")
+      : dedupeSkills(obj.skills.filter((s): s is string => typeof s === "string"))
     : [];
 
-  const experience: StructuredExperienceEntry[] = Array.isArray(obj.experience)
+  const experienceRaw: StructuredExperienceEntry[] = Array.isArray(obj.experience)
     ? obj.experience
         .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object" && !Array.isArray(item)))
         .map((item, idx) => {
-          const startDate = asTrimmedString(item.startDate);
-          const endDate = asTrimmedString(item.endDate);
+          const startDate = str(item.startDate);
+          const endDate = str(item.endDate);
           const explicitCurrent = typeof item.current === "boolean" ? item.current : undefined;
-          const inferredCurrent = PRESENT_TOKENS_RE.test(endDate);
+          const inferredCurrent = PRESENT_TOKENS_RE.test(endDate.trim());
           const current = explicitCurrent ?? inferredCurrent;
-          const normalizedEndDate = current && !endDate ? "Present" : endDate;
+          const normalizedEndDate = current && !endDate.trim() ? "Present" : endDate;
           return {
             id: asTrimmedString(item.id) || `exp-${idx + 1}`,
-            title: asTrimmedString(item.title),
-            company: asTrimmedString(item.company),
-            location: asTrimmedString(item.location),
+            title: str(item.title),
+            company: str(item.company),
+            location: str(item.location),
             startDate,
             endDate: normalizedEndDate,
             current,
-            bullets: cleanBullets(item.bullets),
+            bullets: cleanBullets(item.bullets, preserveDrafts),
           };
         })
-        .filter((entry) => Boolean(entry.title || entry.company || entry.bullets.length > 0))
     : [];
+  const experience = preserveDrafts
+    ? experienceRaw
+    : experienceRaw.filter((entry) => Boolean(entry.title || entry.company || entry.bullets.length > 0));
 
-  const education: StructuredEducationEntry[] = Array.isArray(obj.education)
+  const educationRaw: StructuredEducationEntry[] = Array.isArray(obj.education)
     ? obj.education
         .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object" && !Array.isArray(item)))
         .map((item, idx) => {
           const entry: StructuredEducationEntry = {
             id: asTrimmedString(item.id) || `edu-${idx + 1}`,
-            school: asTrimmedString(item.school),
-            degree: asTrimmedString(item.degree),
-            field: asTrimmedString(item.field),
-            startDate: asTrimmedString(item.startDate),
-            endDate: asTrimmedString(item.endDate),
+            school: str(item.school),
+            degree: str(item.degree),
+            field: str(item.field),
+            startDate: str(item.startDate),
+            endDate: str(item.endDate),
           };
-          const gpa = asOptionalTrimmedString(item.gpa);
-          if (gpa) entry.gpa = gpa;
+          const gpa = optStr(item.gpa);
+          if (gpa !== undefined) entry.gpa = gpa;
           return entry;
         })
-        .filter((entry) => Boolean(entry.school || entry.degree || entry.field))
     : [];
+  const education = preserveDrafts
+    ? educationRaw
+    : educationRaw.filter((entry) => Boolean(entry.school || entry.degree || entry.field));
 
-  const projects: StructuredProjectEntry[] = Array.isArray(obj.projects)
+  const projectsRaw: StructuredProjectEntry[] = Array.isArray(obj.projects)
     ? obj.projects
         .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object" && !Array.isArray(item)))
         .map((item, idx) => {
           const entry: StructuredProjectEntry = {
             id: asTrimmedString(item.id) || `proj-${idx + 1}`,
-            name: asTrimmedString(item.name),
-            bullets: cleanBullets(item.bullets),
+            name: str(item.name),
+            bullets: cleanBullets(item.bullets, preserveDrafts),
           };
-          const role = asOptionalTrimmedString(item.role);
-          if (role) entry.role = role;
-          const startDate = asOptionalTrimmedString(item.startDate);
-          if (startDate) entry.startDate = startDate;
-          const endDate = asOptionalTrimmedString(item.endDate);
-          if (endDate) entry.endDate = endDate;
-          const url = asOptionalTrimmedString(item.url);
-          if (url) entry.url = url;
+          const role = optStr(item.role);
+          if (role !== undefined) entry.role = role;
+          const startDate = optStr(item.startDate);
+          if (startDate !== undefined) entry.startDate = startDate;
+          const endDate = optStr(item.endDate);
+          if (endDate !== undefined) entry.endDate = endDate;
+          const url = optStr(item.url);
+          if (url !== undefined) entry.url = url;
           return entry;
         })
-        .filter((entry) => Boolean(entry.name || entry.bullets.length > 0))
     : [];
+  const projects = preserveDrafts
+    ? projectsRaw
+    : projectsRaw.filter((entry) => Boolean(entry.name || entry.bullets.length > 0));
 
-  const certifications: StructuredCertificationEntry[] = Array.isArray(obj.certifications)
+  const certificationsRaw: StructuredCertificationEntry[] = Array.isArray(obj.certifications)
     ? obj.certifications
         .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object" && !Array.isArray(item)))
         .map((item, idx) => {
           const entry: StructuredCertificationEntry = {
             id: asTrimmedString(item.id) || `cert-${idx + 1}`,
-            name: asTrimmedString(item.name),
-            issuer: asTrimmedString(item.issuer),
+            name: str(item.name),
+            issuer: str(item.issuer),
           };
-          const issueDate = asOptionalTrimmedString(item.issueDate);
-          if (issueDate) entry.issueDate = issueDate;
-          const expirationDate = asOptionalTrimmedString(item.expirationDate);
-          if (expirationDate) entry.expirationDate = expirationDate;
-          const credentialId = asOptionalTrimmedString(item.credentialId);
-          if (credentialId) entry.credentialId = credentialId;
-          const url = asOptionalTrimmedString(item.url);
-          if (url) entry.url = url;
+          const issueDate = optStr(item.issueDate);
+          if (issueDate !== undefined) entry.issueDate = issueDate;
+          const expirationDate = optStr(item.expirationDate);
+          if (expirationDate !== undefined) entry.expirationDate = expirationDate;
+          const credentialId = optStr(item.credentialId);
+          if (credentialId !== undefined) entry.credentialId = credentialId;
+          const url = optStr(item.url);
+          if (url !== undefined) entry.url = url;
           return entry;
         })
-        .filter((entry) => Boolean(entry.name || entry.issuer))
     : [];
+  const certifications = preserveDrafts
+    ? certificationsRaw
+    : certificationsRaw.filter((entry) => Boolean(entry.name || entry.issuer));
 
   const languages = normalizeResumeLanguages(obj.languages);
 
@@ -3272,12 +3306,15 @@ export function parseResumeTextToStructured(text: string): StructuredResumeConte
  * Resolves a canonical `StructuredResumeContent` from a DB row or ResumeProfile,
  * gracefully upgrading legacy flat-text rows where `structuredContent` is null/missing.
  */
-export function resolveStructuredResumeContent(source: {
-  content?: string | null;
-  structuredContent?: unknown;
-  parsedSkills?: string[];
-}): StructuredResumeContent {
-  const normalized = normalizeStructuredResume(source.structuredContent);
+export function resolveStructuredResumeContent(
+  source: {
+    content?: string | null;
+    structuredContent?: unknown;
+    parsedSkills?: string[];
+  },
+  options: NormalizeStructuredResumeOptions = {}
+): StructuredResumeContent {
+  const normalized = normalizeStructuredResume(source.structuredContent, options);
   if (normalized) {
     return normalized;
   }
