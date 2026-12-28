@@ -165,6 +165,7 @@
             company: typeof payload.company === "string" ? payload.company : "",
             comboboxTimeoutMs: payload.comboboxTimeoutMs,
             chipDelayMs: payload.chipDelayMs,
+            sectionExpandTimeoutMs: payload.sectionExpandTimeoutMs,
           });
           const latestScan = session.scanStep();
           return {

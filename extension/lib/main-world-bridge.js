@@ -553,6 +553,20 @@
         break;
       }
     }
+    // Phase 1.5: short boolean/screening leading polarity match ("No" -> "No, I have not...", "Yes" -> "Yes, I have...")
+    if (!matched && (targetClean === "no" || targetClean === "yes")) {
+      const polarityRe =
+        targetClean === "no"
+          ? /^(?:no|false|negative)(?:$|[^a-z0-9])/
+          : /^(?:yes|si|true|affirmative)(?:$|[^a-z0-9])/;
+      for (const opt of candidates) {
+        const optLabel = cleanText(readText(opt) || opt.getAttribute?.("aria-label") || "");
+        if (polarityRe.test(optLabel)) {
+          matched = opt;
+          break;
+        }
+      }
+    }
     // Phase 2: containment match (>= 3 chars)
     if (!matched && targetClean.length >= 3) {
       for (const opt of candidates) {
