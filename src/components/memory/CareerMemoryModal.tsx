@@ -2,25 +2,29 @@
 
 import { useEffect, useState } from "react";
 import { FIELD, LABEL, SELECT_FIELD } from "@/lib/field-styles";
-import type {
-  CareerMemoryKind,
-  CareerMemoryRecord,
-  CareerMemoryStatus,
-  LinkedRoleOption,
-  VerifiedMetric,
+import { TechnicalSkillsInput } from "@/components/cv/TechnicalSkillsInput";
+import {
+  CROSS_CAREER_GROUP_LABEL,
+  extractSkillsFromStoryText,
+  getMemoryExtraNotes,
+  getMemoryMetrics,
+  getMemorySummary,
+  normalizeMemorySkills,
+  type CareerMemoryRecord,
+  type CareerMemoryStatus,
+  type LinkedRoleOption,
 } from "@/lib/career-memory-types";
 
 export interface CareerMemoryFormValues {
-  kind: CareerMemoryKind;
+  kind: "experience_story";
   title: string;
   linkedCompany: string;
   linkedRole: string;
-  context: string;
-  actionsAndDecisions: string;
-  questionPrompt: string;
-  answer: string;
-  verifiedMetrics: VerifiedMetric[];
+  summary: string;
+  metrics: string[];
+  extraNotes: string;
   skills: string[];
+  autoExtractSkills: boolean;
   status: CareerMemoryStatus;
 }
 
@@ -33,12 +37,6 @@ export interface CareerMemoryModalProps {
   error: string | null;
   onClose: () => void;
   onSubmit: (values: CareerMemoryFormValues) => Promise<void>;
-}
-
-interface MetricDraft {
-  value: string;
-  label: string;
-  timeframe: string;
 }
 
 function findMatchingRoleOptionKey(
@@ -65,57 +63,66 @@ export function CareerMemoryModal({
   onClose,
   onSubmit,
 }: CareerMemoryModalProps) {
-  const [kind, setKind] = useState<CareerMemoryKind>("experience_story");
-  const [title, setTitle] = useState("");
-  const [linkedCompany, setLinkedCompany] = useState("");
-  const [linkedRole, setLinkedRole] = useState("");
-  const [selectedRoleKey, setSelectedRoleKey] = useState("");
-  const [context, setContext] = useState("");
-  const [actionsAndDecisions, setActionsAndDecisions] = useState("");
-  const [questionPrompt, setQuestionPrompt] = useState("");
-  const [answer, setAnswer] = useState("");
-  const [metrics, setMetrics] = useState<MetricDraft[]>([]);
-  const [skills, setSkills] = useState<string[]>([]);
-  const [skillInput, setSkillInput] = useState("");
-  const [status, setStatus] = useState<CareerMemoryStatus>("verified");
+  const [title, setTitle] = useState(() => editingMemory?.title ?? "");
+  const [linkedCompany, setLinkedCompany] = useState(
+    () => editingMemory?.linkedCompany ?? ""
+  );
+  const [linkedRole, setLinkedRole] = useState(
+    () => editingMemory?.linkedRole ?? ""
+  );
+  const [selectedRoleKey, setSelectedRoleKey] = useState(() =>
+    editingMemory
+      ? findMatchingRoleOptionKey(
+          roleOptions,
+          editingMemory.linkedCompany ?? "",
+          editingMemory.linkedRole ?? ""
+        )
+      : ""
+  );
+  const [summary, setSummary] = useState(() =>
+    editingMemory ? getMemorySummary(editingMemory) : ""
+  );
+  const [metrics, setMetrics] = useState<string[]>(() =>
+    editingMemory ? getMemoryMetrics(editingMemory) : []
+  );
+  const [extraNotes, setExtraNotes] = useState(() =>
+    editingMemory ? getMemoryExtraNotes(editingMemory) : ""
+  );
+  const [skills, setSkills] = useState<string[]>(() =>
+    editingMemory ? [...editingMemory.skills] : []
+  );
+  const [dismissedSkills, setDismissedSkills] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [status, setStatus] = useState<CareerMemoryStatus>(
+    () => editingMemory?.status ?? "verified"
+  );
   const [localError, setLocalError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setLocalError(null);
-    setSkillInput("");
+    setDismissedSkills(new Set());
     if (editingMemory) {
-      setKind(editingMemory.kind);
       setTitle(editingMemory.title ?? "");
       const comp = editingMemory.linkedCompany ?? "";
       const role = editingMemory.linkedRole ?? "";
       setLinkedCompany(comp);
       setLinkedRole(role);
       setSelectedRoleKey(findMatchingRoleOptionKey(roleOptions, comp, role));
-      setContext(editingMemory.context ?? "");
-      setActionsAndDecisions(editingMemory.actionsAndDecisions ?? "");
-      setQuestionPrompt(editingMemory.questionPrompt ?? "");
-      setAnswer(editingMemory.answer ?? "");
-      setMetrics(
-        editingMemory.verifiedMetrics.map((m) => ({
-          value: m.value,
-          label: m.label,
-          timeframe: m.timeframe ?? "",
-        }))
-      );
+      setSummary(getMemorySummary(editingMemory));
+      setMetrics(getMemoryMetrics(editingMemory));
+      setExtraNotes(getMemoryExtraNotes(editingMemory));
       setSkills(editingMemory.skills);
       setStatus(editingMemory.status);
     } else {
-      setKind("experience_story");
       setTitle("");
       setLinkedCompany("");
       setLinkedRole("");
       setSelectedRoleKey("");
-      setContext("");
-      setActionsAndDecisions("");
-      setQuestionPrompt("");
-      setAnswer("");
+      setSummary("");
       setMetrics([]);
+      setExtraNotes("");
       setSkills([]);
       setStatus("verified");
     }
@@ -152,44 +159,37 @@ export function CareerMemoryModal({
     }
   };
 
-  const addSkillTokens = (raw: string) => {
-    const parts = raw
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (parts.length === 0) return;
-    setSkills((prev) => {
-      const seen = new Set(prev.map((s) => s.toLowerCase()));
-      const next = [...prev];
-      for (const part of parts) {
-        if (!seen.has(part.toLowerCase())) {
-          seen.add(part.toLowerCase());
-          next.push(part);
-        }
-      }
-      return next;
-    });
-    setSkillInput("");
+  const syncAutoExtractedSkills = (
+    nextTitle: string,
+    nextSummary: string,
+    nextMetrics: readonly string[],
+    nextExtraNotes: string
+  ) => {
+    const corpus = [nextTitle, nextSummary, ...nextMetrics, nextExtraNotes]
+      .filter(Boolean)
+      .join("\n");
+    const detected = extractSkillsFromStoryText(corpus).filter(
+      (skill) => !dismissedSkills.has(skill.toLowerCase())
+    );
+    if (detected.length === 0) return;
+    setSkills((prev) => normalizeMemorySkills([...prev, ...detected]));
   };
 
   const removeSkill = (target: string) => {
+    setDismissedSkills((prev) => {
+      const next = new Set(prev);
+      next.add(target.toLowerCase());
+      return next;
+    });
     setSkills((prev) => prev.filter((s) => s !== target));
   };
 
   const addMetricRow = () => {
-    setMetrics((prev) => [...prev, { value: "", label: "", timeframe: "" }]);
+    setMetrics((prev) => [...prev, ""]);
   };
 
-  const updateMetricRow = (
-    index: number,
-    field: keyof MetricDraft,
-    val: string
-  ) => {
-    setMetrics((prev) =>
-      prev.map((item, idx) =>
-        idx === index ? { ...item, [field]: val } : item
-      )
-    );
+  const updateMetricRow = (index: number, val: string) => {
+    setMetrics((prev) => prev.map((item, idx) => (idx === index ? val : item)));
   };
 
   const removeMetricRow = (index: number) => {
@@ -200,67 +200,41 @@ export function CareerMemoryModal({
     e.preventDefault();
     setLocalError(null);
 
-    if (kind === "experience_story") {
-      if (!title.trim()) {
-        setLocalError("Please enter a title for this Experience Story.");
-        return;
-      }
-      if (!context.trim() && !actionsAndDecisions.trim()) {
-        setLocalError(
-          "Please describe the context or your actions and technical decisions."
-        );
-        return;
-      }
-    } else {
-      if (!questionPrompt.trim()) {
-        setLocalError("Please enter the application question prompt.");
-        return;
-      }
-      if (!answer.trim()) {
-        setLocalError("Please enter your reusable answer.");
-        return;
-      }
+    const cleanTitle = title.trim();
+    const cleanSummary = summary.trim();
+    const cleanExtraNotes = extraNotes.trim();
+
+    if (!cleanTitle) {
+      setLocalError("Please enter a title for this Experience Story.");
+      return;
+    }
+    if (!cleanSummary && !cleanExtraNotes) {
+      setLocalError("Please add a Summary for this Experience Story.");
+      return;
     }
 
-    const cleanedMetrics: VerifiedMetric[] = [];
-    for (let i = 0; i < metrics.length; i++) {
-      const row = metrics[i];
-      const val = row.value.trim();
-      const lbl = row.label.trim();
-      const tf = row.timeframe.trim();
-      if (!val && !lbl && !tf) continue;
-      if (!val || !lbl) {
-        setLocalError(
-          `Verified metric #${i + 1} needs both a value (e.g. "42%") and a label.`
-        );
-        return;
-      }
-      cleanedMetrics.push(
-        tf ? { value: val, label: lbl, timeframe: tf } : { value: val, label: lbl }
-      );
-    }
+    const cleanedMetrics = metrics
+      .map((line) => line.trim().replace(/\s+/g, " "))
+      .filter(Boolean);
 
-    const pendingSkills = skillInput.trim()
-      ? [
-          ...skills,
-          ...skillInput
-            .split(",")
-            .map((s) => s.trim())
-            .filter(Boolean),
-        ]
-      : skills;
+    const corpus = [cleanTitle, cleanSummary, ...cleanedMetrics, cleanExtraNotes]
+      .filter(Boolean)
+      .join("\n");
+    const autoExtracted = extractSkillsFromStoryText(corpus).filter(
+      (skill) => !dismissedSkills.has(skill.toLowerCase())
+    );
+    const finalSkills = normalizeMemorySkills([...skills, ...autoExtracted]);
 
     await onSubmit({
-      kind,
-      title: title.trim(),
+      kind: "experience_story",
+      title: cleanTitle,
       linkedCompany: linkedCompany.trim(),
       linkedRole: linkedRole.trim(),
-      context: context.trim(),
-      actionsAndDecisions: actionsAndDecisions.trim(),
-      questionPrompt: questionPrompt.trim(),
-      answer: answer.trim(),
-      verifiedMetrics: cleanedMetrics,
-      skills: pendingSkills,
+      summary: cleanSummary,
+      metrics: cleanedMetrics,
+      extraNotes: cleanExtraNotes,
+      skills: finalSkills,
+      autoExtractSkills: false,
       status,
     });
   };
@@ -284,11 +258,11 @@ export function CareerMemoryModal({
               id="career-memory-modal-title"
               className="font-display text-lg font-bold text-ink"
             >
-              {editingMemory ? "Edit Career Memory" : "Add Career Memory"}
+              {editingMemory ? "Edit Experience Story" : "Add Experience Story"}
             </h2>
             <p className="text-xs text-slate">
-              Store verified stories and reusable answers once for Tailoring
-              Sessions and Application Autofill.
+              Capture structured proof points once to ground every Tailoring
+              Session.
             </p>
           </div>
           <button
@@ -315,195 +289,122 @@ export function CareerMemoryModal({
             </div>
           )}
 
-          {/* 2-Kind Switcher */}
+          {/* Story Title */}
           <div>
-            <span className={LABEL}>Memory Kind</span>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setKind("experience_story")}
-                className={`rounded-2xl border px-4 py-2.5 text-left transition-colors ${
-                  kind === "experience_story"
-                    ? "border-sky-deep bg-sky-soft/70 text-sky-deep"
-                    : "border-line bg-white text-slate hover:border-ink/20 hover:text-ink"
-                }`}
-              >
-                <div className="text-sm font-semibold">Experience Story</div>
-                <div className="text-[11px] opacity-80">
-                  Project scope, decisions &amp; verified metrics
-                </div>
-              </button>
-              <button
-                type="button"
-                onClick={() => setKind("reusable_answer")}
-                className={`rounded-2xl border px-4 py-2.5 text-left transition-colors ${
-                  kind === "reusable_answer"
-                    ? "border-sky-deep bg-sky-soft/70 text-sky-deep"
-                    : "border-line bg-white text-slate hover:border-ink/20 hover:text-ink"
-                }`}
-              >
-                <div className="text-sm font-semibold">Reusable Answer</div>
-                <div className="text-[11px] opacity-80">
-                  Vetted answer for open-ended ATS prompts
-                </div>
-              </button>
-            </div>
+            <label htmlFor="memory-title" className={LABEL}>
+              Story Title *
+            </label>
+            <input
+              id="memory-title"
+              type="text"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              onBlur={() =>
+                syncAutoExtractedSkills(title, summary, metrics, extraNotes)
+              }
+              placeholder="e.g. Migrated analytics warehouse to BigQuery + dbt"
+              className={FIELD}
+            />
           </div>
 
-          {kind === "experience_story" ? (
-            <>
-              <div>
-                <label htmlFor="memory-title" className={LABEL}>
-                  Story Title *
-                </label>
-                <input
-                  id="memory-title"
-                  type="text"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder="e.g. Migrated analytics warehouse to BigQuery + dbt"
-                  className={FIELD}
-                />
-              </div>
-
-              {/* Linked Role & Company from Active Resume */}
-              <div className="space-y-3 rounded-2xl border border-line bg-surface-raised/60 p-4">
-                <div>
-                  <label htmlFor="memory-role-selector" className={LABEL}>
-                    Linked Role &amp; Company
-                    {activeResumeName
-                      ? ` (from Active Resume: ${activeResumeName})`
-                      : " (from Active Resume)"}
-                  </label>
-                  <select
-                    id="memory-role-selector"
-                    value={selectedRoleKey}
-                    onChange={(e) => handleRoleSelectChange(e.target.value)}
-                    className={SELECT_FIELD}
+          {/* Optional Linked Role & Company (Blank = Cross-Career) */}
+          <div className="space-y-3 rounded-2xl border border-line bg-surface-raised/60 p-4">
+            <div>
+              <label htmlFor="memory-role-selector" className={LABEL}>
+                Linked Role &amp; Company (optional — blank ={" "}
+                {CROSS_CAREER_GROUP_LABEL})
+                {activeResumeName ? ` · ${activeResumeName}` : ""}
+              </label>
+              <select
+                id="memory-role-selector"
+                value={selectedRoleKey}
+                onChange={(e) => handleRoleSelectChange(e.target.value)}
+                className={SELECT_FIELD}
+              >
+                <option value="">
+                  {CROSS_CAREER_GROUP_LABEL} (Not linked to a specific role)
+                </option>
+                {roleOptions.map((opt, idx) => (
+                  <option
+                    key={`${opt.company}-${opt.role}`}
+                    value={`opt:${idx}`}
                   >
-                    <option value="">Not linked to a specific role</option>
-                    {roleOptions.map((opt, idx) => (
-                      <option key={`${opt.company}-${opt.role}`} value={`opt:${idx}`}>
-                        {opt.label}
-                      </option>
-                    ))}
-                    <option value="__custom__">
-                      Custom company / role…
-                    </option>
-                  </select>
+                    {opt.label}
+                  </option>
+                ))}
+                <option value="__custom__">Custom company / role…</option>
+              </select>
+            </div>
+
+            {(selectedRoleKey === "__custom__" ||
+              selectedRoleKey.startsWith("opt:") ||
+              linkedCompany ||
+              linkedRole) && (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="memory-role" className={LABEL}>
+                    Role Title
+                  </label>
+                  <input
+                    id="memory-role"
+                    type="text"
+                    value={linkedRole}
+                    onChange={(e) => {
+                      setLinkedRole(e.target.value);
+                      setSelectedRoleKey("__custom__");
+                    }}
+                    placeholder="e.g. Senior Analytics Engineer"
+                    className={FIELD}
+                  />
                 </div>
-
-                {(selectedRoleKey === "__custom__" ||
-                  selectedRoleKey.startsWith("opt:") ||
-                  linkedCompany ||
-                  linkedRole) && (
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <div>
-                      <label htmlFor="memory-company" className={LABEL}>
-                        Company
-                      </label>
-                      <input
-                        id="memory-company"
-                        type="text"
-                        value={linkedCompany}
-                        onChange={(e) => {
-                          setLinkedCompany(e.target.value);
-                          setSelectedRoleKey("__custom__");
-                        }}
-                        placeholder="e.g. Kavak"
-                        className={FIELD}
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="memory-role" className={LABEL}>
-                        Role Title
-                      </label>
-                      <input
-                        id="memory-role"
-                        type="text"
-                        value={linkedRole}
-                        onChange={(e) => {
-                          setLinkedRole(e.target.value);
-                          setSelectedRoleKey("__custom__");
-                        }}
-                        placeholder="e.g. Senior Analytics Engineer"
-                        className={FIELD}
-                      />
-                    </div>
-                  </div>
-                )}
+                <div>
+                  <label htmlFor="memory-company" className={LABEL}>
+                    Company
+                  </label>
+                  <input
+                    id="memory-company"
+                    type="text"
+                    value={linkedCompany}
+                    onChange={(e) => {
+                      setLinkedCompany(e.target.value);
+                      setSelectedRoleKey("__custom__");
+                    }}
+                    placeholder="e.g. Kavak"
+                    className={FIELD}
+                  />
+                </div>
               </div>
+            )}
+          </div>
 
-              <div>
-                <label htmlFor="memory-context" className={LABEL}>
-                  Context &amp; Scope
-                </label>
-                <textarea
-                  id="memory-context"
-                  rows={3}
-                  value={context}
-                  onChange={(e) => setContext(e.target.value)}
-                  placeholder="What problem, scale, or team constraint did you inherit?"
-                  className={FIELD}
-                />
-              </div>
+          {/* 1. Summary */}
+          <div>
+            <label htmlFor="memory-summary" className={LABEL}>
+              Summary *
+            </label>
+            <textarea
+              id="memory-summary"
+              rows={4}
+              value={summary}
+              onChange={(e) => setSummary(e.target.value)}
+              onBlur={() =>
+                syncAutoExtractedSkills(title, summary, metrics, extraNotes)
+              }
+              placeholder="Summarize the situation, what you owned, key trade-offs, and the outcome…"
+              className={FIELD}
+            />
+          </div>
 
-              <div>
-                <label htmlFor="memory-actions" className={LABEL}>
-                  Actions &amp; Technical Decisions
-                </label>
-                <textarea
-                  id="memory-actions"
-                  rows={3}
-                  value={actionsAndDecisions}
-                  onChange={(e) => setActionsAndDecisions(e.target.value)}
-                  placeholder="What trade-offs, architecture choices, and execution steps did you lead?"
-                  className={FIELD}
-                />
-              </div>
-            </>
-          ) : (
-            <>
-              <div>
-                <label htmlFor="memory-question-prompt" className={LABEL}>
-                  Application Question Prompt *
-                </label>
-                <input
-                  id="memory-question-prompt"
-                  type="text"
-                  value={questionPrompt}
-                  onChange={(e) => setQuestionPrompt(e.target.value)}
-                  placeholder="e.g. What is the best system you built and why?"
-                  className={FIELD}
-                />
-              </div>
-
-              <div>
-                <label htmlFor="memory-answer" className={LABEL}>
-                  Reusable Answer *
-                </label>
-                <textarea
-                  id="memory-answer"
-                  rows={5}
-                  value={answer}
-                  onChange={(e) => setAnswer(e.target.value)}
-                  placeholder="Write your vetted, factual answer ready for future ATS forms..."
-                  className={FIELD}
-                />
-              </div>
-            </>
-          )}
-
-          {/* Structured Verified Metrics Editor */}
+          {/* 2. Metrics (1-line bullets, no 3-field split or date) */}
           <div className="space-y-3 rounded-2xl border border-line bg-surface-raised/50 p-4">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <div>
                 <span className="block text-xs font-semibold text-ink">
-                  Verified Metrics
+                  Metrics
                 </span>
                 <span className="text-[11px] text-slate">
-                  Structured numbers the Tailoring Harness can cite without
-                  hallucinating.
+                  Simple 1-line verified outcomes the Tailoring Harness can cite
+                  truthfully.
                 </span>
               </div>
               <button
@@ -517,51 +418,35 @@ export function CareerMemoryModal({
 
             {metrics.length === 0 ? (
               <p className="text-xs text-slate">
-                No metrics added yet. Add concrete outcomes like &quot;42%&quot;
-                + &quot;p95 query latency reduction&quot;.
+                No metrics added yet. Add 1-line outcomes like &quot;Cut
+                BigQuery spend by 42%&quot; or &quot;Reduced p99 latency to
+                &lt;120ms&quot;.
               </p>
             ) : (
-              <div className="space-y-2.5">
-                {metrics.map((metric, idx) => (
-                  <div
-                    key={idx}
-                    className="grid gap-2 rounded-xl border border-line bg-white p-3 sm:grid-cols-[110px_1fr_120px_auto]"
-                  >
+              <div className="space-y-2">
+                {metrics.map((metricLine, idx) => (
+                  <div key={idx} className="flex items-center gap-2">
                     <input
                       type="text"
-                      aria-label={`Metric ${idx + 1} value`}
-                      value={metric.value}
-                      onChange={(e) =>
-                        updateMetricRow(idx, "value", e.target.value)
+                      aria-label={`Metric ${idx + 1}`}
+                      value={metricLine}
+                      onChange={(e) => updateMetricRow(idx, e.target.value)}
+                      onBlur={() =>
+                        syncAutoExtractedSkills(
+                          title,
+                          summary,
+                          metrics,
+                          extraNotes
+                        )
                       }
-                      placeholder="Value (42%)"
-                      className={FIELD}
-                    />
-                    <input
-                      type="text"
-                      aria-label={`Metric ${idx + 1} label`}
-                      value={metric.label}
-                      onChange={(e) =>
-                        updateMetricRow(idx, "label", e.target.value)
-                      }
-                      placeholder="Outcome label (cost reduction)"
-                      className={FIELD}
-                    />
-                    <input
-                      type="text"
-                      aria-label={`Metric ${idx + 1} timeframe`}
-                      value={metric.timeframe}
-                      onChange={(e) =>
-                        updateMetricRow(idx, "timeframe", e.target.value)
-                      }
-                      placeholder="Q2 2025 (opt)"
+                      placeholder="e.g. Cut warehouse compute spend by 42%"
                       className={FIELD}
                     />
                     <button
                       type="button"
                       onClick={() => removeMetricRow(idx)}
                       aria-label={`Remove metric ${idx + 1}`}
-                      className="rounded-xl border border-line px-2.5 py-2 text-xs text-slate transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-700"
+                      className="shrink-0 rounded-xl border border-line bg-white px-2.5 py-2 text-xs text-slate transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-700"
                     >
                       Remove
                     </button>
@@ -571,36 +456,48 @@ export function CareerMemoryModal({
             )}
           </div>
 
-          {/* Skills Chips Editor */}
+          {/* 3. Extra Notes / Fit Angle */}
           <div>
-            <label htmlFor="memory-skills-input" className={LABEL}>
-              Skills &amp; Technologies
+            <label htmlFor="memory-extra-notes" className={LABEL}>
+              Extra Notes / Fit Angle
             </label>
-            <div className="flex gap-2">
-              <input
-                id="memory-skills-input"
-                type="text"
-                value={skillInput}
-                onChange={(e) => setSkillInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === ",") {
-                    e.preventDefault();
-                    addSkillTokens(skillInput);
-                  }
-                }}
-                placeholder="Type a skill (e.g. BigQuery, dbt, Python) and press Enter"
-                className={FIELD}
-              />
-              <button
-                type="button"
-                onClick={() => addSkillTokens(skillInput)}
-                className="shrink-0 rounded-xl border border-line bg-white px-4 py-2 text-xs font-semibold text-ink transition-colors hover:bg-surface-raised"
-              >
-                Add
-              </button>
+            <textarea
+              id="memory-extra-notes"
+              rows={3}
+              value={extraNotes}
+              onChange={(e) => setExtraNotes(e.target.value)}
+              onBlur={() =>
+                syncAutoExtractedSkills(title, summary, metrics, extraNotes)
+              }
+              placeholder="Strengths, positioning angle, target roles this story shines for, or extra context…"
+              className={FIELD}
+            />
+          </div>
+
+          {/* Skills with Taxonomy Autocomplete + Auto-Extraction */}
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className={LABEL}>Skills &amp; Technologies</span>
+              <span className="text-[11px] text-slate">
+                Auto-extracted from story text · edit with autocomplete
+              </span>
             </div>
+
+            <TechnicalSkillsInput
+              existingSkills={skills}
+              onAddSkills={(nextSkills) => {
+                setDismissedSkills((prev) => {
+                  const next = new Set(prev);
+                  for (const s of nextSkills) next.delete(s.toLowerCase());
+                  return next;
+                });
+                setSkills(normalizeMemorySkills(nextSkills));
+              }}
+              placeholder="Add or search skills (e.g. BigQuery, dbt, Python) and press Enter"
+            />
+
             {skills.length > 0 && (
-              <div className="mt-2.5 flex flex-wrap gap-1.5">
+              <div className="flex flex-wrap gap-1.5">
                 {skills.map((skill) => (
                   <span
                     key={skill}
@@ -628,8 +525,8 @@ export function CareerMemoryModal({
                 Verification Status
               </div>
               <div className="text-[11px] text-slate">
-                Only Verified Career Memories are cited during Tailoring
-                Sessions and Application Autofill.
+                Only Verified Experience Stories are cited during Tailoring
+                Sessions.
               </div>
             </div>
             <div className="flex rounded-full border border-line bg-surface-raised p-0.5 text-xs font-semibold">
@@ -683,7 +580,7 @@ export function CareerMemoryModal({
                 ? "Saving…"
                 : editingMemory
                   ? "Save Changes"
-                  : "Save Memory"}
+                  : "Save Story"}
             </button>
           </div>
         </form>

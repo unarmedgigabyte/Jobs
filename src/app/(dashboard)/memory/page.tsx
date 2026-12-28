@@ -9,6 +9,7 @@ import {
   type CareerInterviewSessionRecord,
 } from "@/lib/career-interview";
 import { listResumeProfiles } from "@/lib/resume-profiles";
+import type { CloudResumeProfile } from "@/lib/types";
 import type { WebAiActiveResumeInput } from "@/lib/web-ai-prompt";
 import { CareerMemoryWorkspace } from "@/components/memory/CareerMemoryWorkspace";
 
@@ -42,6 +43,7 @@ export default async function MemoryPage({ searchParams }: MemoryPageProps) {
 
   let memories: CareerMemoryRecord[] = [];
   let interviewSessions: CareerInterviewSessionRecord[] = [];
+  let resumeProfiles: CloudResumeProfile[] = [];
   let roleOptions: LinkedRoleOption[] = [];
   let activeResumeName: string | null = null;
   let activeResume: (WebAiActiveResumeInput & { id?: string }) | null = null;
@@ -58,10 +60,11 @@ export default async function MemoryPage({ searchParams }: MemoryPageProps) {
     ]);
     memories = loadedMemories;
     interviewSessions = loadedSessions;
+    resumeProfiles = resumeResult.profiles;
 
     const activeResumeProfile =
-      resumeResult.profiles.find((p) => p.isActive) ??
-      resumeResult.profiles[0] ??
+      resumeProfiles.find((p) => p.isActive) ??
+      resumeProfiles[0] ??
       null;
     if (activeResumeProfile) {
       activeResumeName = activeResumeProfile.name;
@@ -84,6 +87,7 @@ export default async function MemoryPage({ searchParams }: MemoryPageProps) {
     <CareerMemoryWorkspace
       initialMemories={memories}
       initialInterviewSessions={interviewSessions}
+      resumeProfiles={resumeProfiles}
       roleOptions={roleOptions}
       activeResumeName={activeResumeName}
       activeResume={activeResume}

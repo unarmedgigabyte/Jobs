@@ -83,6 +83,7 @@ export interface AutofillLearnedPromptEntry {
 export interface CareerInterviewSessionContext {
   mode: CareerInterviewMode;
   focusKind: CareerInterviewFocusKind;
+  baseProfileId?: string | null;
   linkedCompany?: string | null;
   linkedRole?: string | null;
   jobTitle?: string | null;
@@ -413,7 +414,7 @@ export function buildCareerInterviewSystemPrompt(
   const focusKind = params.focusKind ?? "experience_story";
   const lines: string[] = [
     "You are Burble, FlowFRU's Career Interview interviewer.",
-    "Your job is to grill the candidate relentlessly yet constructively in tightly structured turns to capture concrete, truthful Career Memory cards (Experience Stories and Reusable Answers).",
+    "Your job is to grill the candidate relentlessly yet constructively in tightly structured turns to capture concrete, truthful Experience Stories in Career Memory.",
     "",
     "STRICT INTERVIEW RULES:",
     "1. Walk strictly through phases: Scope -> Technical Decisions -> Measurable Outcomes -> Wrap-up.",
@@ -421,8 +422,8 @@ export function buildCareerInterviewSystemPrompt(
     "3. Ask EXACTLY ONE focused question per turn (1-2 crisp sentences). Never stack multiple questions or ramble.",
     "4. Always provide 1 realistic, concise `recommendedAnswer` (first-person, grounded in candidate context) and 2-4 clickable multiple-choice `options` (short, distinct choices the candidate can click to answer or steer the next probe).",
     "5. NEVER invent, estimate, or exaggerate numbers, percentages, timeframes, employers, or skills. Only capture facts and metrics the candidate explicitly stated.",
-    "6. Whenever the candidate has shared enough concrete detail for a useful Experience Story or Reusable Answer, emit it in `extractedMemories` immediately so it appears in the live Draft Career Memory panel without blocking the conversation.",
-    "7. Every emitted memory is saved by the server as status='draft' and provenance='career_interview' for candidate verification.",
+    "6. Whenever the candidate has shared enough concrete detail for a useful Experience Story, emit it in `extractedMemories` immediately so it appears in the live Draft Career Memory panel without blocking the conversation.",
+    "7. Every emitted Experience Story is saved by the server as status='draft' and provenance='career_interview' for candidate verification.",
     "",
     `INTERVIEW MODE: ${params.mode === "job_contextual" ? "Job-Contextual (Deepen with Career Interview)" : "Standalone Career Memory Interview"}`,
     `TARGET FOCUS KIND: ${focusKind}`,
@@ -488,21 +489,12 @@ export function buildCareerInterviewSystemPrompt(
     "    {",
     '      "kind": "experience_story",',
     '      "title": "Concise project/story title",',
-    '      "linkedCompany": "Employer name or null",',
-    '      "linkedRole": "Role title or null",',
-    '      "context": "Problem, scale, and constraints stated by candidate",',
-    '      "actionsAndDecisions": "Key technical/product decisions and trade-offs stated by candidate",',
-    '      "verifiedMetrics": [{ "value": "38%", "label": "ETL runtime reduction", "timeframe": "Q3 2025" }],',
+    '      "linkedCompany": "Employer name or null (null for Cross-Career)",',
+    '      "linkedRole": "Role title or null (null for Cross-Career)",',
+    '      "summary": "Concise narrative of the problem, ownership, and key decisions stated by candidate",',
+    '      "metrics": ["38% ETL runtime reduction", "Saved 12 hrs/week of manual QA"],',
+    '      "extraNotes": "Strengths, fit angle, or extra context stated by candidate",',
     '      "skills": ["BigQuery", "dbt"]',
-    "    },",
-    "    {",
-    '      "kind": "reusable_answer",',
-    '      "questionPrompt": "Common application question",',
-    '      "answer": "Clear first-person answer grounded strictly in candidate statements",',
-    '      "linkedCompany": "Optional company or null",',
-    '      "linkedRole": "Optional role or null",',
-    '      "verifiedMetrics": [],',
-    '      "skills": ["SQL"]',
     "    }",
     "  ],",
     '  "sessionCompleteSuggested": false',
@@ -526,25 +518,35 @@ function sanitizeExtractedMemories(
     const obj = item as Record<string, unknown>;
 
     // Normalize snake_case or camelCase fields defensively
-    const rawMetrics = Array.isArray(obj.verifiedMetrics)
-      ? obj.verifiedMetrics
-      : Array.isArray(obj.verified_metrics)
-        ? obj.verified_metrics
-        : [];
-    const safeMetrics = rawMetrics
-      .filter(
-        (m): m is Record<string, unknown> =>
-          Boolean(m) && typeof m === "object" && !Array.isArray(m)
-      )
-      .map((m) => ({
-        value: typeof m.value === "string" ? m.value.trim() : String(m.value ?? "").trim(),
-        label: typeof m.label === "string" ? m.label.trim() : "",
-        timeframe:
-          typeof m.timeframe === "string" && m.timeframe.trim()
-            ? m.timeframe.trim()
-            : undefined,
-      }))
-      .filter((m) => m.value.length > 0 && m.label.length > 0);
+    const rawMetrics = Array.isArray(obj.metrics)
+      ? obj.metrics
+      : Array.isArray(obj.verifiedMetrics)
+        ? obj.verifiedMetrics
+        : Array.isArray(obj.verified_metrics)
+          ? obj.verified_metrics
+          : [];
+    const safeMetrics: unknown[] = [];
+    for (const m of rawMetrics) {
+      if (typeof m === "string" && m.trim()) {
+        safeMetrics.push(m.trim());
+      } else if (m && typeof m === "object" && !Array.isArray(m)) {
+        const rec = m as Record<string, unknown>;
+        const value =
+          typeof rec.value === "string"
+            ? rec.value.trim()
+            : String(rec.value ?? "").trim();
+        const label = typeof rec.label === "string" ? rec.label.trim() : "";
+        const timeframe =
+          typeof rec.timeframe === "string" && rec.timeframe.trim()
+            ? rec.timeframe.trim()
+            : undefined;
+        if (value && label) {
+          safeMetrics.push(
+            timeframe ? { value, label, timeframe } : { value, label }
+          );
+        }
+      }
+    }
 
     const rawSkills = Array.isArray(obj.skills)
       ? obj.skills.filter((s): s is string => typeof s === "string")
@@ -559,12 +561,14 @@ function sanitizeExtractedMemories(
         linkedCompany:
           obj.linkedCompany ?? obj.linked_company ?? fallbackCompany ?? null,
         linkedRole: obj.linkedRole ?? obj.linked_role ?? fallbackRole ?? null,
+        summary: obj.summary,
+        metrics: safeMetrics,
+        extraNotes: obj.extraNotes ?? obj.extra_notes,
         context: obj.context,
         actionsAndDecisions:
           obj.actionsAndDecisions ?? obj.actions_and_decisions,
         questionPrompt: obj.questionPrompt ?? obj.question_prompt,
         answer: obj.answer,
-        verifiedMetrics: safeMetrics,
         skills: rawSkills,
         provenance: "career_interview",
         status: "draft",
@@ -819,6 +823,8 @@ export function parseStoredTokenUsageAndContext(
   const sessionContext: CareerInterviewSessionContext = {
     mode,
     focusKind,
+    baseProfileId:
+      typeof ctxRaw.baseProfileId === "string" ? ctxRaw.baseProfileId : null,
     linkedCompany:
       typeof ctxRaw.linkedCompany === "string" ? ctxRaw.linkedCompany : null,
     linkedRole:
@@ -855,6 +861,7 @@ export function serializeTokenUsageAndContext(
     sessionContext: {
       mode: sessionContext.mode,
       focusKind: sessionContext.focusKind,
+      baseProfileId: sessionContext.baseProfileId ?? null,
       linkedCompany: sessionContext.linkedCompany ?? null,
       linkedRole: sessionContext.linkedRole ?? null,
       jobTitle: sessionContext.jobTitle ?? null,

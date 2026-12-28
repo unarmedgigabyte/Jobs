@@ -862,11 +862,12 @@ test("Slice 5: POST /api/extension/draft-answer grounds in verified Career Memor
   assert.match(draftBody.draft, /42%/);
   assert.equal(draftBody.provider, "anthropic");
   assert.equal(draftBody.groundedMemories.length, 2);
-  // Prioritizes matching reusable_answer first, then experience_story
-  assert.equal(draftBody.groundedMemories[0].kind, "reusable_answer");
-  assert.equal(draftBody.groundedMemories[0].id, memReusable.data?.id);
+  // Both legacy and new memories are unified as Experience Stories
+  assert.equal(draftBody.groundedMemories[0].kind, "experience_story");
   assert.equal(draftBody.groundedMemories[1].kind, "experience_story");
-  assert.equal(draftBody.groundedMemories[1].id, memStory.data?.id);
+  const groundedIds = new Set(draftBody.groundedMemories.map((m) => m.id));
+  assert.ok(groundedIds.has(memReusable.data!.id));
+  assert.ok(groundedIds.has(memStory.data!.id));
 
   // Inspect outbound LLM request: used server-side BYOK key, included refinement + verified memories, excluded draft memory
   assert.equal(capturedCalls.length, 1);
@@ -933,18 +934,19 @@ test("Slice 5: POST /api/extension/learn-answer persists candidate-finalized ans
     memory: {
       id: string;
       kind: string;
+      title: string;
       provenance: string;
       status: string;
-      questionPrompt: string;
-      answer: string;
+      questionPrompt: string | null;
+      answer: string | null;
       skills: string[];
     };
   };
 
-  assert.equal(learned.memory.kind, "reusable_answer");
+  assert.equal(learned.memory.kind, "experience_story");
   assert.equal(learned.memory.provenance, "autofill_learned");
   assert.equal(learned.memory.status, "verified");
-  assert.equal(learned.memory.questionPrompt, "Why do you want to join Nu Mexico?");
+  assert.equal(learned.memory.title, "Why do you want to join Nu Mexico?");
   assert.deepEqual(learned.memory.skills, ["BigQuery", "dbt", "SQL"]);
   assert.equal(store.tables.career_memories.length, 1);
   assert.equal(store.tables.career_memories[0].id, learned.memory.id);

@@ -1,14 +1,14 @@
 import {
   CareerMemoryValidationError,
+  getMemoryExtraNotes,
+  getMemoryMetrics,
+  getMemorySummary,
   rankCareerMemoriesForJob,
   validateCareerMemoryPayload,
-  type CareerMemoryKind,
   type CareerMemoryRecord,
-  type CreateCareerMemoryInput,
   type JobMemoryMatchInput,
   type NormalizedCareerMemoryPayload,
   type RankedCareerMemory,
-  type VerifiedMetric,
 } from "@/lib/career-memory-types";
 import {
   normalizeStructuredResume,
@@ -239,38 +239,25 @@ function formatRankedMemoriesForPrompt(
 ): string {
   const header = `Showing top ${ranked.length} job-ranked verified Career Memory cards (bounded to top ${topKLimit} of ${totalVerified} verified cards):`;
   const lines = ranked.map(({ memory, matchedSkills }, index) => {
-    const label =
-      memory.kind === "experience_story"
-        ? memory.title ?? "Experience Story"
-        : memory.questionPrompt ?? "Reusable Answer";
+    const label = memory.title ?? memory.questionPrompt ?? "Experience Story";
     const roleMeta = [memory.linkedRole, memory.linkedCompany]
       .filter(Boolean)
       .join(" @ ");
-    const body =
-      memory.kind === "experience_story"
-        ? [
-            memory.context ? `Context: ${sanitizePromptInput(memory.context)}` : "",
-            memory.actionsAndDecisions
-              ? `Actions & Decisions: ${sanitizePromptInput(memory.actionsAndDecisions)}`
-              : "",
-          ]
-            .filter(Boolean)
-            .join(" | ")
-        : `Answer: ${sanitizePromptInput(memory.answer ?? "")}`;
-    const metrics =
-      memory.verifiedMetrics.length > 0
-        ? memory.verifiedMetrics
-            .map(
-              (m) =>
-                `${m.value} (${m.label}${m.timeframe ? `, ${m.timeframe}` : ""})`
-            )
-            .join("; ")
-        : "none";
+    const summary = getMemorySummary(memory);
+    const extraNotes = getMemoryExtraNotes(memory);
+    const body = [
+      summary ? `Summary: ${sanitizePromptInput(summary)}` : "",
+      extraNotes ? `Extra Notes: ${sanitizePromptInput(extraNotes)}` : "",
+    ]
+      .filter(Boolean)
+      .join(" | ");
+    const metricLines = getMemoryMetrics(memory);
+    const metrics = metricLines.length > 0 ? metricLines.join("; ") : "none";
     const overlap =
       matchedSkills.length > 0
         ? ` | Job skill overlap: ${matchedSkills.join(", ")}`
         : "";
-    return `${index + 1}. [${memory.id}] ${label}${roleMeta ? ` (${roleMeta})` : ""}\n   ${body}\n   Verified Metrics: ${metrics}\n   Skills: ${memory.skills.join(", ") || "none"}${overlap}`;
+    return `${index + 1}. [${memory.id}] ${label}${roleMeta ? ` (${roleMeta})` : " (Cross-Career)"}\n   ${body}\n   Metrics: ${metrics}\n   Skills: ${memory.skills.join(", ") || "none"}${overlap}`;
   });
 
   return `${header}\n${lines.join("\n")}`;
@@ -361,23 +348,15 @@ function buildOutputSchemaBlock(
     {
       "kind": "experience_story",
       "title": "Short descriptive title of the project or impact story",
-      "linkedCompany": "Employer name or null",
-      "linkedRole": "Role title or null",
-      "context": "Problem, scale, and constraints shared by the candidate",
-      "actionsAndDecisions": "Concrete technical choices, trade-offs, and ownership shared by the candidate",
-      "verifiedMetrics": [
-        { "value": "42%", "label": "exact metric confirmed by the candidate", "timeframe": "Q3 2025" }
+      "linkedCompany": "Employer name or null (null for Cross-Career)",
+      "linkedRole": "Role title or null (null for Cross-Career)",
+      "summary": "Concise narrative of the problem, ownership, and key decisions shared by the candidate",
+      "metrics": [
+        "Cut warehouse compute spend by 42%",
+        "Reduced p99 query latency to <150ms"
       ],
+      "extraNotes": "Strengths, positioning / fit angle, or extra context shared by the candidate",
       "skills": ["SQL", "dbt"]
-    },
-    {
-      "kind": "reusable_answer",
-      "questionPrompt": "Common interview or application question",
-      "answer": "Concise, verified reusable answer in the candidate's voice",
-      "linkedCompany": null,
-      "linkedRole": null,
-      "verifiedMetrics": [],
-      "skills": ["Python"]
     }
   ]`;
 
@@ -660,6 +639,9 @@ function buildProvisionalMemoryRecords(
     title: p.title,
     linkedCompany: p.linkedCompany,
     linkedRole: p.linkedRole,
+    summary: p.summary,
+    metrics: p.metrics,
+    extraNotes: p.extraNotes,
     context: p.context,
     actionsAndDecisions: p.actionsAndDecisions,
     questionPrompt: p.questionPrompt,
@@ -804,13 +786,17 @@ export function parseAndValidateWebAiImport(
         const validated = validateCareerMemoryPayload({
           kind: record.kind,
           title: record.title,
-          linkedCompany: record.linkedCompany,
-          linkedRole: record.linkedRole,
+          linkedCompany: record.linkedCompany ?? record.linked_company,
+          linkedRole: record.linkedRole ?? record.linked_role,
+          summary: record.summary,
+          metrics: record.metrics,
+          extraNotes: record.extraNotes ?? record.extra_notes,
           context: record.context,
-          actionsAndDecisions: record.actionsAndDecisions,
-          questionPrompt: record.questionPrompt,
+          actionsAndDecisions:
+            record.actionsAndDecisions ?? record.actions_and_decisions,
+          questionPrompt: record.questionPrompt ?? record.question_prompt,
           answer: record.answer,
-          verifiedMetrics: record.verifiedMetrics,
+          verifiedMetrics: record.verifiedMetrics ?? record.verified_metrics,
           skills: record.skills,
           provenance:
             record.provenance !== undefined ? record.provenance : "career_interview",
@@ -1020,163 +1006,6 @@ export function parseAndValidateWebAiImport(
     warnings,
     lockedFieldViolations,
   };
-}
-
-export interface GuidedQuestionCard {
-  id: string;
-  kind: CareerMemoryKind;
-  badge: string;
-  label: string;
-  summary: string;
-  prompts: {
-    titlePlaceholder?: string;
-    contextPrompt?: string;
-    actionsPrompt?: string;
-    metricHint: string;
-    answerPrompt?: string;
-  };
-  defaultQuestionPrompt?: string;
-}
-
-export const GUIDED_QUESTION_CARDS: readonly GuidedQuestionCard[] = [
-  {
-    id: "project-impact-story",
-    kind: "experience_story",
-    badge: "Experience Story",
-    label: "High-Impact Project",
-    summary: "Capture scope, key technical trade-offs, and verified business impact.",
-    prompts: {
-      titlePlaceholder: "e.g. Real-Time Credit Risk Scoring Pipeline",
-      contextPrompt: "What business problem, scale, or constraint triggered this project?",
-      actionsPrompt: "What technical architecture, trade-offs, or decisions did you own?",
-      metricHint: "Add concrete numbers you can stand behind (e.g. 42% cost drop, <200ms p99).",
-    },
-  },
-  {
-    id: "reliability-cost-optimization",
-    kind: "experience_story",
-    badge: "Experience Story",
-    label: "Speed, Cost, or Reliability Win",
-    summary: "Document a bottleneck you eliminated or an SLA you dramatically improved.",
-    prompts: {
-      titlePlaceholder: "e.g. Warehouse Query Cost & SLA Recovery",
-      contextPrompt: "What was failing, slow, or expensive before your intervention?",
-      actionsPrompt: "How did you diagnose the root cause and implement a durable fix?",
-      metricHint: "Capture exact before/after metrics (e.g. 99.8% SLA, $18k/yr saved).",
-    },
-  },
-  {
-    id: "cross-functional-delivery",
-    kind: "experience_story",
-    badge: "Experience Story",
-    label: "Cross-Functional Leadership",
-    summary: "Show how you aligned stakeholders and shipped through ambiguity.",
-    prompts: {
-      titlePlaceholder: "e.g. Self-Serve Finance KPI Layer Rollout",
-      contextPrompt: "Which teams or stakeholders were blocked and why was scope ambiguous?",
-      actionsPrompt: "How did you align requirements, prioritize milestones, and drive adoption?",
-      metricHint: "Note adoption or time saved (e.g. 60 weekly active users, 12 hrs/wk saved).",
-    },
-  },
-  {
-    id: "best-thing-built",
-    kind: "reusable_answer",
-    badge: "Reusable Answer",
-    label: "Best Thing You Built",
-    summary: "Prepare a sharp, verified answer for applications and interviews.",
-    defaultQuestionPrompt: "What is the best thing you built and why?",
-    prompts: {
-      answerPrompt:
-        "Explain the problem, why your design worked, and the measurable result in 3-5 sentences.",
-      metricHint: "Optional verified numbers backing this answer.",
-    },
-  },
-  {
-    id: "tough-technical-tradeoff",
-    kind: "reusable_answer",
-    badge: "Reusable Answer",
-    label: "Tough Technical Trade-Off",
-    summary: "Articulate how you weigh alternatives under real-world constraints.",
-    defaultQuestionPrompt:
-      "Tell me about a high-stakes technical trade-off you made and how you evaluated alternatives.",
-    prompts: {
-      answerPrompt:
-        "Compare the options you considered, why you chose your path, and how it turned out.",
-      metricHint: "Optional verified numbers backing the outcome.",
-    },
-  },
-  {
-    id: "role-motivation-pitch",
-    kind: "reusable_answer",
-    badge: "Reusable Answer",
-    label: "Career Pitch & Motivation",
-    summary: "A reusable pitch tailored for open-ended ATS motivation prompts.",
-    defaultQuestionPrompt:
-      "Why are you looking for your next role and what kind of problems excite you most?",
-    prompts: {
-      answerPrompt:
-        "Connect your strongest domain track record to the scale and impact you want next.",
-      metricHint: "Optional career milestones or scope numbers.",
-    },
-  },
-] as const;
-
-export interface GuidedQuestionCardSubmission {
-  cardId: string;
-  title?: string | null;
-  linkedCompany?: string | null;
-  linkedRole?: string | null;
-  context?: string | null;
-  actionsAndDecisions?: string | null;
-  questionPrompt?: string | null;
-  answer?: string | null;
-  verifiedMetrics?: VerifiedMetric[];
-  skills?: string[];
-}
-
-/**
- * Validates a `$0` Built-In Guided Question Card response and converts it into
- * a ready-to-save verified Career Memory payload (zero API key required).
- */
-export function buildCareerMemoryFromGuidedCard(
-  input: GuidedQuestionCardSubmission
-): NormalizedCareerMemoryPayload {
-  const card = GUIDED_QUESTION_CARDS.find((c) => c.id === input.cardId);
-  if (!card) {
-    throw new CareerMemoryValidationError(
-      `Unknown Guided Question Card "${input.cardId}".`
-    );
-  }
-
-  const rawPayload: CreateCareerMemoryInput =
-    card.kind === "experience_story"
-      ? {
-          kind: "experience_story",
-          title: input.title,
-          linkedCompany: input.linkedCompany ?? null,
-          linkedRole: input.linkedRole ?? null,
-          context: input.context ?? null,
-          actionsAndDecisions: input.actionsAndDecisions ?? null,
-          verifiedMetrics: input.verifiedMetrics ?? [],
-          skills: input.skills ?? [],
-          provenance: "manual",
-          status: "verified",
-        }
-      : {
-          kind: "reusable_answer",
-          title: input.title ?? null,
-          linkedCompany: input.linkedCompany ?? null,
-          linkedRole: input.linkedRole ?? null,
-          questionPrompt:
-            input.questionPrompt?.trim() || card.defaultQuestionPrompt || "",
-          answer: input.answer ?? "",
-          verifiedMetrics: input.verifiedMetrics ?? [],
-          skills: input.skills ?? [],
-          provenance: "manual",
-          status: "verified",
-        };
-
-  return validateCareerMemoryPayload(rawPayload);
 }
 
 /**

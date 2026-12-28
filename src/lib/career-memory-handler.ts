@@ -100,12 +100,20 @@ export async function handleCreateCareerMemory(
         title: body.title,
         linkedCompany: body.linkedCompany,
         linkedRole: body.linkedRole,
+        summary: body.summary,
+        metrics: body.metrics,
+        extraNotes: body.extraNotes,
+        extra_notes: body.extra_notes,
         context: body.context,
         actionsAndDecisions: body.actionsAndDecisions,
         questionPrompt: body.questionPrompt,
         answer: body.answer,
         verifiedMetrics: body.verifiedMetrics,
         skills: body.skills,
+        autoExtractSkills:
+          typeof body.autoExtractSkills === "boolean"
+            ? body.autoExtractSkills
+            : undefined,
         provenance: body.provenance,
         status: body.status,
       },
@@ -144,12 +152,20 @@ export async function handleUpdateCareerMemory(
         title: body.title,
         linkedCompany: body.linkedCompany,
         linkedRole: body.linkedRole,
+        summary: body.summary,
+        metrics: body.metrics,
+        extraNotes: body.extraNotes,
+        extra_notes: body.extra_notes,
         context: body.context,
         actionsAndDecisions: body.actionsAndDecisions,
         questionPrompt: body.questionPrompt,
         answer: body.answer,
         verifiedMetrics: body.verifiedMetrics,
         skills: body.skills,
+        autoExtractSkills:
+          typeof body.autoExtractSkills === "boolean"
+            ? body.autoExtractSkills
+            : undefined,
         provenance: body.provenance,
         status: body.status,
       },

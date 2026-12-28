@@ -909,12 +909,53 @@ if (btnCaptureWebAi) {
       return;
     }
 
-    if (!extracted.parsed || !extracted.parsed.tailoredResume) {
+    const hasTailoredResume = Boolean(
+      extracted.parsed && extracted.parsed.tailoredResume
+    );
+    const hasNewMemories = Boolean(
+      extracted.parsed &&
+        Array.isArray(extracted.parsed.newCareerMemories) &&
+        extracted.parsed.newCareerMemories.length > 0
+    );
+
+    if (!hasTailoredResume && !hasNewMemories) {
       btnCaptureWebAi.disabled = false;
       btnCaptureWebAi.textContent = "Finish and upload to your profile";
       webAiError.textContent =
-        "No tailored CV JSON block (tailoredResume) was found in the latest AI response yet. Ask the AI to output the closing tailored resume JSON, then try again.";
+        "No tailored CV or Career Memory JSON block was found in the latest AI response yet. Ask the AI to output the closing JSON block, then try again.";
       show(webAiError);
+      return;
+    }
+
+    if (!hasTailoredResume && hasNewMemories) {
+      const importRes = await sendBackgroundMessage("IMPORT_WEB_AI_CAPTURE", {
+        rawOutput: extracted.rawJson,
+        sourceProvider: provider.id,
+        sourceUrl: tab.url || "",
+        saveMemories: true,
+      });
+
+      btnCaptureWebAi.disabled = false;
+      btnCaptureWebAi.textContent = "Finish and upload to your profile";
+
+      if (!importRes.ok) {
+        webAiError.textContent =
+          importRes.error || "Could not upload Experience Stories to Career Memory.";
+        show(webAiError);
+        return;
+      }
+
+      const flowFruOrigin = normalizeAppBaseUrl(getResolvedBaseUrl());
+      lastWebAiReviewUrl =
+        (typeof importRes.reviewUrl === "string" && importRes.reviewUrl) ||
+        `${flowFruOrigin}/memory`;
+
+      const memoryCount = Number(importRes.memoryCount || 0);
+      webAiResultBadge.textContent = "Career Memory saved";
+      webAiResultText.textContent = `Saved ${memoryCount} Experience ${
+        memoryCount === 1 ? "Story" : "Stories"
+      } directly into Career Memory.`;
+      show(webAiResult);
       return;
     }
 
