@@ -17,6 +17,7 @@ import {
 } from "@/lib/structured-resume";
 import { buildCvPdfExport } from "@/lib/cv-workspace";
 import { mergePdfStyleProfile, type PdfStyleProfile } from "@/lib/pdf/style-profile";
+import { computeTailoredDiffEntries } from "@/lib/tailored-cv-diff";
 import {
   TAILORABLE_SECTION_META,
   type TailorableSectionKey,
@@ -30,98 +31,13 @@ import {
   type PdfExportDownloadOptions,
 } from "./PdfExportBar";
 
+export { computeTailoredDiffEntries };
+
 const QUICK_TWEAK_PROMPTS = [
   "Make experience bullets more concise and impact-driven",
   "Emphasize measurable business outcomes without inventing metrics",
   "Tighten the professional summary to 2 crisp sentences",
 ] as const;
-
-/**
- * Computes human-readable before/after diff entries between the base Resume Profile
- * and the tailored Resume Profile so PDF Review & Apply can highlight and summarize
- * every rewritten summary, bullet, or newly added skill.
- */
-export function computeTailoredDiffEntries(
-  baseStructured: StructuredResumeContent | null | undefined,
-  tailoredStructured: StructuredResumeContent | null | undefined
-): CvDiffEntry[] {
-  if (!baseStructured || !tailoredStructured) return [];
-
-  const diffs: CvDiffEntry[] = [];
-  const norm = (value: string) => value.trim().replace(/\s+/g, " ");
-
-  const baseSummary = norm(baseStructured.summary || "");
-  const nextSummary = norm(tailoredStructured.summary || "");
-  if (nextSummary && nextSummary !== baseSummary) {
-    diffs.push({
-      id: "diff-summary",
-      section: "Summary",
-      original: baseSummary,
-      rewritten: nextSummary,
-      reason: "Tailored professional summary",
-    });
-  }
-
-  const baseSkillKeys = new Set(baseStructured.skills.map((s) => s.trim().toLowerCase()));
-  const addedSkills = tailoredStructured.skills.filter(
-    (s) => s.trim() && !baseSkillKeys.has(s.trim().toLowerCase())
-  );
-  if (addedSkills.length > 0) {
-    diffs.push({
-      id: "diff-skills",
-      section: "Skills",
-      original: baseStructured.skills.join(", "),
-      rewritten: tailoredStructured.skills.join(", "),
-      reason: `Added: ${addedSkills.join(", ")}`,
-    });
-  }
-
-  for (let i = 0; i < tailoredStructured.experience.length; i += 1) {
-    const nextExp = tailoredStructured.experience[i];
-    const baseExp =
-      baseStructured.experience.find((e) => e.id && nextExp.id && e.id === nextExp.id) ??
-      baseStructured.experience[i];
-    const baseBullets = baseExp?.bullets ?? [];
-    for (let b = 0; b < nextExp.bullets.length; b += 1) {
-      const nextBullet = norm(nextExp.bullets[b] || "");
-      const origBullet = norm(baseBullets[b] || "");
-      if (nextBullet && nextBullet !== origBullet) {
-        diffs.push({
-          id: `diff-exp-${i}-${b}`,
-          section: nextExp.company
-            ? `${nextExp.title || "Experience"} · ${nextExp.company}`
-            : nextExp.title || "Work Experience",
-          original: origBullet,
-          rewritten: nextBullet,
-          reason: origBullet ? "Rewritten bullet" : "Added bullet",
-        });
-      }
-    }
-  }
-
-  for (let i = 0; i < tailoredStructured.projects.length; i += 1) {
-    const nextProj = tailoredStructured.projects[i];
-    const baseProj =
-      baseStructured.projects.find((p) => p.id && nextProj.id && p.id === nextProj.id) ??
-      baseStructured.projects[i];
-    const baseBullets = baseProj?.bullets ?? [];
-    for (let b = 0; b < nextProj.bullets.length; b += 1) {
-      const nextBullet = norm(nextProj.bullets[b] || "");
-      const origBullet = norm(baseBullets[b] || "");
-      if (nextBullet && nextBullet !== origBullet) {
-        diffs.push({
-          id: `diff-proj-${i}-${b}`,
-          section: nextProj.name ? `Project · ${nextProj.name}` : "Projects",
-          original: origBullet,
-          rewritten: nextBullet,
-          reason: origBullet ? "Rewritten project bullet" : "Added project bullet",
-        });
-      }
-    }
-  }
-
-  return diffs;
-}
 
 const ReviewCvTitleInput = memo(function ReviewCvTitleInput({
   initialValue,
@@ -288,7 +204,7 @@ export interface PdfReviewAndApplyViewProps {
   onDownloadPdf?: (options: PdfExportDownloadOptions) => void;
   onToggleSection?: (section: TailorableSectionKey) => void;
   onSendTweak?: (instruction: string) => void;
-  /** Optional inline slot-override picker (shown when saving an unsaved BYOK draft at 5/5 slots). */
+  /** Optional inline slot-override picker (shown when saving an unsaved AI Connection draft at 5/5 slots). */
   slotPickerSlot?: React.ReactNode;
 }
 
@@ -877,7 +793,7 @@ export function PdfReviewAndApplyView({
             />
           </div>
 
-          {/* Optional 5-slot override picker slot (e.g. unsaved BYOK draft at 5/5 slots) */}
+          {/* Optional 5-slot override picker slot (e.g. unsaved AI Connection draft at 5/5 slots) */}
           {slotPickerSlot}
 
           {/* Error Banner (when AI Tweak Chat isn't showing it) */}

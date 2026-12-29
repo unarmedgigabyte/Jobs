@@ -12,11 +12,7 @@ import {
   createInMemorySupabaseStore,
   seedAuthUser,
 } from "./helpers/in-memory-supabase";
-import {
-  draftOpenEndedAnswer,
-  fetchActiveResumePdf,
-  learnOpenEndedAnswer,
-} from "../extension/lib/api-client.js";
+import { fetchActiveResumePdf } from "../extension/lib/api-client.js";
 import { createBackgroundController } from "../extension/lib/background-controller.js";
 import {
   saveConnectionConfig,
@@ -194,60 +190,83 @@ test("Slice 6b: extension API client & background controller fetch Active ATS Ve
     const decodedBytes = Buffer.from(pdfRes.base64Bytes, "base64");
     assert.equal(decodedBytes.subarray(0, 5).toString("ascii"), "%PDF-");
 
-    // 2. Draft & refine open-ended answer via interactive prompt box (supports userInstruction alias)
-    const draftRes: Record<string, any> = await controller.handleMessage({
+    // 2. Open-ended drafting handlers are removed from the Browser Extension (Spec #115 / ADR-0009)
+    const draftMsgRes: Record<string, any> = await controller.handleMessage({
       type: "DRAFT_OPEN_ENDED_ANSWER",
       payload: {
         question: "Tell us about the most impactful data project you delivered.",
-        jobTitle: "Senior Analytics Engineer",
-        company: "Nu Mexico",
-        previousDraft: "I built data models at Kavak.",
-        userInstruction: "Make it shorter and focus on Snowflake",
       },
     });
-    assert.equal(draftRes.ok, true);
-    assert.match(draftRes.draft, /Snowflake/);
-    assert.match(draftRes.draft, /38%/);
-    assert.equal(draftRes.groundedMemories.length, 1);
-    assert.ok(llmPrompts[0].includes("Make it shorter and focus on Snowflake"));
+    assert.equal(draftMsgRes.ok, false);
+    assert.equal(draftMsgRes.code, "UNKNOWN_MESSAGE");
 
-    // Direct API helper also works cleanly
+    const learnMsgRes: Record<string, any> = await controller.handleMessage({
+      type: "LEARN_OPEN_ENDED_ANSWER",
+      payload: {
+        questionPrompt: "Tell us about the most impactful data project you delivered.",
+        answer: "At Kavak I refactored 120 Snowflake dbt models.",
+      },
+    });
+    assert.equal(learnMsgRes.ok, false);
+    assert.equal(learnMsgRes.code, "UNKNOWN_MESSAGE");
+
+    // Direct PDF API helper works cleanly
     const directPdf: Record<string, any> = await fetchActiveResumePdf(
       { chromeApi, fetchImpl },
       {}
     );
     assert.equal(directPdf.ok, true);
-    const directDraft: Record<string, any> = await draftOpenEndedAnswer(
-      { chromeApi, fetchImpl },
+
+    // 3. Server API endpoints remain backwards-compatible when called directly
+    const serverDraftRes = await fetchImpl(
+      "http://localhost:3000/api/extension/draft-answer",
       {
-        question: "Why Snowflake?",
-        refinementInstruction: "One sentence only",
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${generated.plaintext}`,
+        },
+        body: JSON.stringify({
+          question: "Tell us about the most impactful data project you delivered.",
+          jobTitle: "Senior Analytics Engineer",
+          company: "Nu Mexico",
+          previousDraft: "I built data models at Kavak.",
+          refinementInstruction: "Make it shorter and focus on Snowflake",
+        }),
       }
     );
-    assert.equal(directDraft.ok, true);
+    assert.equal(serverDraftRes.status, 200);
+    const serverDraftBody = (await serverDraftRes.json()) as {
+      draft: string;
+      groundedMemories: unknown[];
+    };
+    assert.match(serverDraftBody.draft, /Snowflake/);
+    assert.match(serverDraftBody.draft, /38%/);
+    assert.equal(serverDraftBody.groundedMemories.length, 1);
+    assert.ok(llmPrompts[0].includes("Make it shorter and focus on Snowflake"));
 
-    // 3. Save finalized answer to Career Memory ("Save to Career Memory")
-    const learnRes: Record<string, any> = await controller.handleMessage({
-      type: "LEARN_OPEN_ENDED_ANSWER",
-      payload: {
-        questionPrompt: "Tell us about the most impactful data project you delivered.",
-        answer: draftRes.draft,
-        skills: ["Snowflake", "dbt"],
-      },
-    });
-    assert.equal(learnRes.ok, true);
-    assert.equal(learnRes.memory.kind, "experience_story");
-    assert.equal(learnRes.memory.provenance, "autofill_learned");
-    assert.equal(learnRes.memory.status, "verified");
-
-    const directLearn: Record<string, any> = await learnOpenEndedAnswer(
-      { chromeApi, fetchImpl },
+    const serverLearnRes = await fetchImpl(
+      "http://localhost:3000/api/extension/learn-answer",
       {
-        question: "Describe your SQL optimization approach.",
-        answer: "I use incremental dbt models and warehouse partitioning.",
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${generated.plaintext}`,
+        },
+        body: JSON.stringify({
+          questionPrompt: "Tell us about the most impactful data project you delivered.",
+          answer: serverDraftBody.draft,
+          skills: ["Snowflake", "dbt"],
+        }),
       }
     );
-    assert.equal(directLearn.ok, true);
+    assert.equal(serverLearnRes.status, 201);
+    const serverLearnBody = (await serverLearnRes.json()) as {
+      memory: { kind: string; provenance: string; status: string };
+    };
+    assert.equal(serverLearnBody.memory.kind, "experience_story");
+    assert.equal(serverLearnBody.memory.provenance, "autofill_learned");
+    assert.equal(serverLearnBody.memory.status, "verified");
 
     // Confirm zero PDF bytes, zero drafts, zero PII, zero EEO in local or session storage
     const localDump = JSON.stringify(Object.fromEntries(localData.entries()));

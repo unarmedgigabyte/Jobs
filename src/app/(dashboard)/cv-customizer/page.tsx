@@ -3,6 +3,7 @@ import { ResumeProfileManager } from "@/components/cv/ResumeProfileManager";
 import { getPublicJobById } from "@/lib/public-jobs";
 import { loadCandidateLanguages } from "@/lib/profile-service";
 import { listResumeProfiles, ResumeProfileAuthError } from "@/lib/resume-profiles";
+import { resolveTailoredReviewDiffEntries } from "@/lib/tailored-cv-diff";
 import type { CloudResumeProfile, JobPosting } from "@/lib/types";
 
 export default async function CvCustomizerPage({
@@ -11,6 +12,7 @@ export default async function CvCustomizerPage({
   searchParams: Promise<{
     jobId?: string;
     profileId?: string;
+    baseProfileId?: string;
     review?: string;
     jobUrl?: string;
     jobTitle?: string;
@@ -20,6 +22,7 @@ export default async function CvCustomizerPage({
   const params = await searchParams;
   const jobId = params?.jobId;
   const requestedProfileId = params?.profileId;
+  const requestedBaseProfileId = params?.baseProfileId;
   const isTailoredReview = params?.review === "tailored";
   const rawJobUrl =
     typeof params?.jobUrl === "string" && /^https?:\/\//i.test(params.jobUrl.trim())
@@ -68,6 +71,15 @@ export default async function CvCustomizerPage({
       }
     : fallbackReviewJob;
 
+  const reviewDiffEntries = isTailoredReview
+    ? resolveTailoredReviewDiffEntries({
+        profiles: resumeLibrary.profiles,
+        selectedProfileId: requestedProfileId,
+        baseProfileId: requestedBaseProfileId,
+        activeProfileId: resumeLibrary.activeProfileId,
+      })
+    : [];
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -82,8 +94,10 @@ export default async function CvCustomizerPage({
         initialProfiles={resumeLibrary.profiles}
         initialActiveProfileId={resumeLibrary.activeProfileId}
         initialSelectedProfileId={requestedProfileId}
+        initialBaseProfileId={requestedBaseProfileId}
         initialJobId={jobId}
         initialReviewMode={isTailoredReview}
+        diffEntries={reviewDiffEntries}
         targetJob={targetJob}
         jobTitle={targetJob?.title || (jobId ? "Target Role" : undefined)}
         candidateLanguages={candidateLanguages}

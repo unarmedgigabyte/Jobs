@@ -8,6 +8,7 @@ import type {
 import {
   createSkillMatcher,
   hasSkillToken,
+  pruneSubsumedSkills,
   stripDiacritics,
 } from "@/lib/skill-match";
 import {
@@ -270,32 +271,7 @@ export function extractSkillsFromStoryText(text: string): string[] {
 
   // Prune shorter catalog sub-phrases that only appear inside a longer matched skill
   // (e.g. "GitHub" when only "GitHub Actions" appears in the story text)
-  const pruned: string[] = [];
-  for (const candidate of matched) {
-    const lower = candidate.toLowerCase();
-    const longerMatches = matched.filter((other) => {
-      const otherLower = other.toLowerCase();
-      return (
-        otherLower.length > lower.length &&
-        otherLower.includes(lower) &&
-        hasSkillToken(other, candidate)
-      );
-    });
-    if (longerMatches.length === 0) {
-      pruned.push(candidate);
-      continue;
-    }
-    let stripped = trimmed;
-    for (const longer of longerMatches) {
-      const escaped = longer.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      stripped = stripped.replace(new RegExp(escaped, "gi"), " ");
-    }
-    if (hasSkillToken(stripped, candidate, trimmed)) {
-      pruned.push(candidate);
-    }
-  }
-
-  return pruned;
+  return pruneSubsumedSkills(matched, trimmed);
 }
 
 function readOptionalTrimmedString(

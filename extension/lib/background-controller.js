@@ -16,12 +16,10 @@ import {
   attemptSilentAutoConnect,
   clipJobToFlowFru,
   connectWithToken,
-  draftOpenEndedAnswer,
   fetchActiveResumePdf,
   fetchEeoResponseInFlight,
   getCandidateProfileWithSessionCache,
   importWebAiCapture,
-  learnOpenEndedAnswer,
   uploadPendingTailoredCv,
   verifyExtensionHealth,
 } from "./api-client.js";
@@ -1121,12 +1119,6 @@ export function createBackgroundController(options = {}) {
 
       case "FETCH_ACTIVE_RESUME_PDF":
         return fetchActiveResumePdf(deps, payload);
-
-      case "DRAFT_OPEN_ENDED_ANSWER":
-        return draftOpenEndedAnswer(deps, payload);
-
-      case "LEARN_OPEN_ENDED_ANSWER":
-        return learnOpenEndedAnswer(deps, payload);
 
       case "LAUNCH_WEB_AI_PROMPT":
         return handleLaunchWebAiPrompt(payload, sender);

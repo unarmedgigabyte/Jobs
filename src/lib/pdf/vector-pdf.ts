@@ -7,6 +7,7 @@ import {
   type StructuredResumeContent,
 } from "@/lib/structured-resume";
 import {
+  MIN_COMFORTABLE_MARGIN_PT,
   clampComfortableMarginPt,
   hexToRgb,
   mergePdfStyleProfile,
@@ -41,10 +42,11 @@ const DEFAULT_PDF_LAYOUT_PRESET: PdfLayoutPreset = {
 
 const ONE_PAGE_LAYOUT_PRESETS: readonly PdfLayoutPreset[] = [
   DEFAULT_PDF_LAYOUT_PRESET,
-  { margin: 34, fontScale: 0.94, spacingScale: 0.84 },
-  { margin: 28, fontScale: 0.88, spacingScale: 0.7 },
-  { margin: 24, fontScale: 0.82, spacingScale: 0.56 },
-  { margin: 20, fontScale: 0.76, spacingScale: 0.44 },
+  { margin: 36, fontScale: 0.94, spacingScale: 0.84 },
+  { margin: 34, fontScale: 0.88, spacingScale: 0.7 },
+  { margin: MIN_COMFORTABLE_MARGIN_PT, fontScale: 0.82, spacingScale: 0.56 },
+  { margin: MIN_COMFORTABLE_MARGIN_PT, fontScale: 0.76, spacingScale: 0.44 },
+  { margin: MIN_COMFORTABLE_MARGIN_PT, fontScale: 0.72, spacingScale: 0.36 },
 ];
 
 function mapFontFamily(fontClass: PdfFontFamilyClass): "helvetica" | "times" | "courier" {
@@ -208,10 +210,9 @@ function renderStructuredAtsVectorPdf(
     creator: "FlowFRU ATS Vector PDF",
   });
 
-  const baseMargin =
-    preset === DEFAULT_PDF_LAYOUT_PRESET
-      ? clampComfortableMarginPt(style.marginPt)
-      : preset.margin;
+  const baseMargin = clampComfortableMarginPt(
+    preset === DEFAULT_PDF_LAYOUT_PRESET ? style.marginPt : preset.margin
+  );
   const margin = baseMargin;
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();

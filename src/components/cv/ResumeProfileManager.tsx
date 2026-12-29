@@ -52,11 +52,13 @@ import { CvSlotReplacementModal } from "./CvSlotReplacementModal";
 import { CvSplitEditor } from "./CvSplitEditor";
 import { PdfReviewAndApplyView } from "./PdfReviewAndApplyView";
 import { TailoringSessionWorkspace } from "./TailoringSessionWorkspace";
+import { resolveTailoredReviewDiffEntries } from "@/lib/tailored-cv-diff";
 
 export interface ResumeProfileManagerProps {
   initialProfiles?: CloudResumeProfile[];
   initialActiveProfileId?: string | null;
   initialSelectedProfileId?: string;
+  initialBaseProfileId?: string;
   initialJobId?: string;
   initialReviewMode?: boolean;
   diffEntries?: CvDiffEntry[];
@@ -82,6 +84,7 @@ export function ResumeProfileManager({
   initialProfiles,
   initialActiveProfileId = null,
   initialSelectedProfileId,
+  initialBaseProfileId,
   initialJobId,
   initialReviewMode = false,
   diffEntries = [],
@@ -890,7 +893,16 @@ export function ResumeProfileManager({
               { preserveDrafts: true }
             )}
             tailoredMarkdown={selectedProfile.content}
-            diffEntries={diffEntries}
+            diffEntries={
+              diffEntries.length > 0
+                ? diffEntries
+                : resolveTailoredReviewDiffEntries({
+                    profiles,
+                    selectedProfileId: selectedProfile.id,
+                    baseProfileId: initialBaseProfileId,
+                    activeProfileId,
+                  })
+            }
             styleProfile={selectedProfile.styleProfile ?? null}
             candidateLanguages={localCandidateLanguages}
             isPrimary={
@@ -963,6 +975,7 @@ export function ResumeProfileManager({
             initialProfileId={selectedProfile.id}
             initialDiffEntries={diffEntries}
             profiles={profiles}
+            candidateLanguages={localCandidateLanguages}
             onProfileSaved={(updated) => void handleTailorProfileUpdated(updated)}
           />
         </div>

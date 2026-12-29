@@ -462,3 +462,53 @@ export function hasSkillToken(
 
   return false;
 }
+
+export interface PruneSubsumedSkillsOptions {
+  /** Only treat multi-word skills (containing whitespace) as subsuming containers. */
+  multiWordContainersOnly?: boolean;
+  /** Lowercase skill keys that must never be pruned. */
+  protectedLower?: ReadonlySet<string>;
+  /** Optional custom predicate checking if candidate still appears in stripped text. */
+  stillPresent?: (strippedText: string, candidate: string, sourceText: string) => boolean;
+}
+
+/**
+ * Prunes shorter matched skills/keywords that only occur inside a longer matched
+ * skill phrase in `sourceText` (e.g. drops `"GitHub"` when only `"GitHub Actions"`
+ * appears), while preserving shorter skills that also appear standalone elsewhere.
+ */
+export function pruneSubsumedSkills(
+  candidates: readonly string[],
+  sourceText: string,
+  options: PruneSubsumedSkillsOptions = {}
+): string[] {
+  if (candidates.length <= 1 || !sourceText) return [...candidates];
+
+  const { multiWordContainersOnly = false, protectedLower, stillPresent } = options;
+  const containerPool = multiWordContainersOnly
+    ? candidates.filter((kw) => kw.includes(" "))
+    : candidates;
+  if (containerPool.length === 0) return [...candidates];
+
+  return candidates.filter((candidate) => {
+    const lower = candidate.toLowerCase();
+    if (protectedLower?.has(lower)) return true;
+
+    const containers = containerPool.filter(
+      (longer) =>
+        longer.length > candidate.length &&
+        hasSkillToken(longer, candidate, sourceText)
+    );
+    if (containers.length === 0) return true;
+
+    let stripped = sourceText;
+    for (const longer of containers) {
+      const escaped = escapeRegex(longer).replace(/\s+/g, "\\s+");
+      stripped = stripped.replace(new RegExp(escaped, "gi"), " ");
+    }
+
+    return stillPresent
+      ? stillPresent(stripped, candidate, sourceText)
+      : hasSkillToken(stripped, candidate, sourceText);
+  });
+}

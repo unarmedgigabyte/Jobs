@@ -75,10 +75,8 @@ import { launchWebAiPrompt } from "@/lib/extension-connect-handoff";
 import { MatchScoreDial } from "@/components/jobs/MatchScoreDial";
 import { LLMSettingsModal } from "@/components/llm/LLMSettingsModal";
 import { KeywordChecklistGroups } from "./KeywordChecklistGroups";
-import {
-  PdfReviewAndApplyView,
-  computeTailoredDiffEntries,
-} from "./PdfReviewAndApplyView";
+import { computeTailoredDiffEntries } from "@/lib/tailored-cv-diff";
+import { PdfReviewAndApplyView } from "./PdfReviewAndApplyView";
 
 export interface TailoringSessionDrawerProps {
   isOpen: boolean;
@@ -1101,18 +1099,24 @@ export function TailoringSessionDrawer({
     }
   };
 
+  const ensureTailoredProfileCommitted = async (): Promise<boolean> => {
+    if (savedProfileId) return true;
+    if (!job || !baseProfile) return false;
+    const plan = planUseTailoredCv({ profiles, baseProfile, job });
+    if (plan.needsOverridePicker) {
+      setOverrideTargetId(plan.defaultOverrideProfileId ?? baseProfile.id);
+      setShowOverridePicker(true);
+      return false;
+    }
+    await executeCommitUseCv();
+    return false;
+  };
+
   const handleMakePrimaryClick = async () => {
     if (!job || !baseProfile || !tailoredStructured) return;
     setErrorMessage(null);
 
-    if (!savedProfileId) {
-      const plan = planUseTailoredCv({ profiles, baseProfile, job });
-      if (plan.needsOverridePicker) {
-        setOverrideTargetId(plan.defaultOverrideProfileId ?? baseProfile.id);
-        setShowOverridePicker(true);
-        return;
-      }
-      await executeCommitUseCv();
+    if (!(await ensureTailoredProfileCommitted()) || !savedProfileId) {
       return;
     }
 
@@ -1126,11 +1130,11 @@ export function TailoringSessionDrawer({
       });
       setSavedProfileIsPrimary(true);
       setApplySuccessMessage(
-        `"${res.profile.name}" is now your Primary (Active Resume).`
+        `"${res.profile.name}" is now your Active Resume.`
       );
     } catch (err) {
       setErrorMessage(
-        err instanceof Error ? err.message : "Failed to set Primary Resume Profile."
+        err instanceof Error ? err.message : "Failed to set Active Resume."
       );
     } finally {
       setIsMakingPrimary(false);
@@ -1141,14 +1145,7 @@ export function TailoringSessionDrawer({
     if (!job || !baseProfile || !tailoredStructured) return;
     setErrorMessage(null);
 
-    if (!savedProfileId) {
-      const plan = planUseTailoredCv({ profiles, baseProfile, job });
-      if (plan.needsOverridePicker) {
-        setOverrideTargetId(plan.defaultOverrideProfileId ?? baseProfile.id);
-        setShowOverridePicker(true);
-        return;
-      }
-      await executeCommitUseCv();
+    if (!(await ensureTailoredProfileCommitted()) || !savedProfileId) {
       return;
     }
 
