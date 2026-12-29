@@ -99,13 +99,6 @@ export interface CreatePendingTailoredCvInput {
   body: Record<string, unknown>;
 }
 
-export interface CreatePendingTailoredCvResult {
-  pending: PendingTailoredCvRecord;
-  memoryCount: number;
-  warnings: string[];
-  lockedFieldViolations: string[];
-}
-
 export interface PendingTailoredCvSupabaseClient extends SupabaseLikeClient {
   from(table: string): any;
 }
@@ -160,6 +153,7 @@ export interface ExtensionDirectSavedTailoredCvResult {
   jobTitle: string | null;
   jobCompany: string | null;
   jobUrl: string | null;
+  baseProfileId: string | null;
 }
 
 export interface ExtensionSlotSelectionRequiredResult {
@@ -184,6 +178,7 @@ export type UploadExtensionTailoredCvResult =
 export function buildTailoredReviewUrl(params: {
   origin?: string | null;
   profileId: string;
+  baseProfileId?: string | null;
   jobPostingId?: string | null;
   jobTitle?: string | null;
   jobCompany?: string | null;
@@ -192,6 +187,12 @@ export function buildTailoredReviewUrl(params: {
   const qs = new URLSearchParams();
   qs.set("profileId", params.profileId);
   qs.set("review", "tailored");
+  if (
+    params.baseProfileId?.trim() &&
+    params.baseProfileId.trim() !== params.profileId
+  ) {
+    qs.set("baseProfileId", params.baseProfileId.trim());
+  }
   if (params.jobPostingId?.trim()) {
     qs.set("jobId", params.jobPostingId.trim());
   }
@@ -621,16 +622,20 @@ export async function uploadExtensionTailoredCvForUser(
   if (jobPostingId) {
     const { data: jobRow } = (await supabase
       .from("job_postings")
-      .select("id, url")
+      .select("id, source_url")
       .eq("id", jobPostingId)
       .maybeSingle()) as {
-      data: { id: string; url?: string | null } | null;
+      data: { id: string; source_url?: string | null } | null;
       error: { message: string } | null;
     };
     if (jobRow?.id) {
       verifiedJobPostingId = jobRow.id;
-      if (!resolvedJobUrl && typeof jobRow.url === "string" && /^https?:\/\//i.test(jobRow.url)) {
-        resolvedJobUrl = jobRow.url;
+      if (
+        !resolvedJobUrl &&
+        typeof jobRow.source_url === "string" &&
+        /^https?:\/\//i.test(jobRow.source_url)
+      ) {
+        resolvedJobUrl = jobRow.source_url;
       }
     }
   }
@@ -767,181 +772,7 @@ export async function uploadExtensionTailoredCvForUser(
     jobTitle,
     jobCompany,
     jobUrl: resolvedJobUrl,
-  };
-}
-
-export async function createPendingTailoredCvForUser(
-  userId: string,
-  input: CreatePendingTailoredCvInput,
-  deps: { supabase: ExtensionAuthSupabaseClient }
-): Promise<CreatePendingTailoredCvResult> {
-  const { body } = input;
-  const { supabase } = deps;
-
-  const sourceProvider = parseProvider(body.sourceProvider);
-  const requestedBaseProfileId = readOptionalTrimmedString(body.baseProfileId, 128);
-
-  const jobObj =
-    body.job && typeof body.job === "object" && !Array.isArray(body.job)
-      ? (body.job as Record<string, unknown>)
-      : null;
-
-  const jobPostingId =
-    readOptionalTrimmedString(jobObj?.id ?? body.jobPostingId, 200) ?? null;
-  const jobTitle =
-    readOptionalTrimmedString(jobObj?.title ?? body.jobTitle, 200) ?? null;
-  const jobCompany =
-    readOptionalTrimmedString(jobObj?.company ?? body.jobCompany, 150) ?? null;
-  const explicitName = readOptionalTrimmedString(body.name, 120);
-
-  const [baseResumeRow, memoriesRes] = await Promise.all([
-    resolveBaseResumeRowForUser(supabase, userId, requestedBaseProfileId),
-    supabase
-      .from("career_memories")
-      .select("*")
-      .eq("user_id", userId)
-      .eq("status", "verified") as Promise<{
-      data: TableRow<"career_memories">[] | null;
-      error: { message: string } | null;
-    }>,
-  ]);
-
-  const baseStructured = baseResumeRow
-    ? resolveStructuredResumeContent({
-        content: baseResumeRow.content,
-        structuredContent: baseResumeRow.structured_content,
-        parsedSkills: baseResumeRow.parsed_skills,
-      })
-    : null;
-
-  const verifiedMemories: CareerMemoryRecord[] =
-    !memoriesRes.error && Array.isArray(memoriesRes.data)
-      ? memoriesRes.data.map(mapCareerMemoryRow).filter((m) => m.status === "verified")
-      : [];
-
-  const jobContext: Partial<JobPosting> | undefined =
-    jobTitle || jobCompany
-      ? {
-          ...(jobPostingId ? { id: jobPostingId } : {}),
-          ...(jobTitle ? { title: jobTitle } : {}),
-          ...(jobCompany ? { company: jobCompany } : {}),
-        }
-      : undefined;
-
-  const selectedKeywords: string[] = [];
-  if (Array.isArray(body.selectedKeywords)) {
-    const seenKeywords = new Set<string>();
-    for (const raw of body.selectedKeywords) {
-      if (typeof raw !== "string") continue;
-      const trimmed = raw.trim().slice(0, 80);
-      if (!trimmed) continue;
-      const key = trimmed.toLowerCase();
-      if (seenKeywords.has(key)) continue;
-      seenKeywords.add(key);
-      selectedKeywords.push(trimmed);
-      if (selectedKeywords.length >= 60) break;
-    }
-  }
-
-  const rawInput = extractRawWebAiImportInput(body);
-
-  let validated;
-  try {
-    validated = parseAndValidateWebAiImport(rawInput, {
-      baseStructured,
-      selectedKeywords,
-      verifiedMemories,
-      job: jobContext,
-      onePageTarget: true,
-    });
-  } catch (err) {
-    if (
-      err instanceof WebAiImportValidationError ||
-      err instanceof CareerMemoryValidationError
-    ) {
-      throw new PendingTailoredCvValidationError(err.message);
-    }
-    throw new PendingTailoredCvValidationError(
-      "Invalid Web AI tailored CV payload."
-    );
-  }
-
-  if (!validated.tailoredResume) {
-    throw new PendingTailoredCvValidationError(
-      'Web AI output must include a valid "tailoredResume" object to upload a pending tailored CV.'
-    );
-  }
-
-  // parseAndValidateWebAiImport already enforces and restores locked biographical,
-  // contact, education, certifications, languages, and experience/project identity fields
-  // from baseStructured via enforceLockedFieldsAndVerify (no redundant double re-attachment).
-  const finalStructured = validated.tailoredResume;
-  const finalMarkdown =
-    validated.tailoredMarkdown || serializeStructuredResumeToMarkdown(finalStructured);
-
-  const suggestedName = buildSuggestedPendingName({
-    explicitName,
-    jobTitle,
-    jobCompany,
-    sourceProvider,
-  });
-  const targetRole =
-    jobTitle || baseResumeRow?.target_role || "";
-
-  let verifiedJobPostingId: string | null = null;
-  if (jobPostingId) {
-    const { data: jobRow } = (await supabase
-      .from("job_postings")
-      .select("id")
-      .eq("id", jobPostingId)
-      .maybeSingle()) as {
-      data: { id: string } | null;
-      error: { message: string } | null;
-    };
-    if (jobRow?.id) {
-      verifiedJobPostingId = jobRow.id;
-    }
-  }
-
-  const insertPayload: TableInsert<"pending_tailored_cvs"> = {
-    user_id: userId,
-    base_resume_profile_id: baseResumeRow?.id ?? null,
-    source_provider: sourceProvider,
-    job_posting_id: verifiedJobPostingId,
-    job_title: jobTitle,
-    job_company: jobCompany,
-    suggested_name: suggestedName,
-    target_role: targetRole,
-    tailored_resume_json: finalStructured as unknown as Json,
-    tailored_markdown: finalMarkdown,
-    new_career_memories_json: validated.newCareerMemories as unknown as Json,
-    assistant_reply: validated.assistantReply,
-    resume_changes_json: validated.resumeChanges as unknown as Json,
-    warnings_json: validated.warnings as unknown as Json,
-  };
-
-  const { data: savedRow, error: insertError } = (await supabase
-    .from("pending_tailored_cvs")
-    .insert(insertPayload)
-    .select("*")
-    .single()) as {
-    data: TableRow<"pending_tailored_cvs"> | null;
-    error: { message: string } | null;
-  };
-
-  if (insertError || !savedRow) {
-    throw new PendingTailoredCvPersistenceError(
-      `Failed to save pending tailored CV: ${insertError?.message ?? "Unknown error"}`
-    );
-  }
-
-  const pending = mapPendingTailoredCvRow(savedRow);
-
-  return {
-    pending,
-    memoryCount: pending.newCareerMemories.length,
-    warnings: validated.warnings,
-    lockedFieldViolations: validated.lockedFieldViolations,
+    baseProfileId: baseResumeRow?.id ?? null,
   };
 }
 
@@ -1142,19 +973,20 @@ export async function acceptPendingTailoredCv(
   if (pending.jobPostingId) {
     const { data: jobRow } = (await supabase
       .from("job_postings")
-      .select("url")
+      .select("source_url")
       .eq("id", pending.jobPostingId)
       .maybeSingle()) as {
-      data: { url?: string | null } | null;
+      data: { source_url?: string | null } | null;
       error: { message: string } | null;
     };
-    if (jobRow?.url && /^https?:\/\//i.test(jobRow.url)) {
-      resolvedJobUrl = jobRow.url;
+    if (jobRow?.source_url && /^https?:\/\//i.test(jobRow.source_url)) {
+      resolvedJobUrl = jobRow.source_url;
     }
   }
 
   const reviewUrl = buildTailoredReviewUrl({
     profileId: savedProfile.id,
+    baseProfileId: baseProfile?.id ?? pending.baseResumeProfileId,
     jobPostingId: pending.jobPostingId,
     jobTitle: pending.jobTitle,
     jobCompany: pending.jobCompany,

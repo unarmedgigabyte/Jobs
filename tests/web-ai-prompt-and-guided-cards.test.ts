@@ -725,7 +725,7 @@ test("Slice 5: React SSR renders two-button entrypoints (Use Web AI Prompt ($0) 
     "TailoringSessionDrawer must render Connect API Key alongside Prompt Your AI"
   );
 
-  // 1b. TailoringSessionWorkspace also surfaces both primary choices side by side
+  // 1b. TailoringSessionWorkspace also surfaces streamlined Prompt Your AI (no $0) & Connect API Key side by side
   const tailorWorkspaceHtml = renderToStaticMarkup(
     React.createElement(TailoringSessionWorkspace, {
       job,
@@ -734,7 +734,8 @@ test("Slice 5: React SSR renders two-button entrypoints (Use Web AI Prompt ($0) 
       careerMemories: bank,
     })
   );
-  assert.ok(tailorWorkspaceHtml.includes("Use Web AI Prompt ($0)"));
+  assert.ok(tailorWorkspaceHtml.includes("Prompt Your AI"));
+  assert.equal(tailorWorkspaceHtml.includes("$0"), false);
   assert.ok(tailorWorkspaceHtml.includes("Connect API Key"));
 
   // 2. CareerInterviewModal launcher surfaces 3 Tailor CV controls (no Guided Question Cards)

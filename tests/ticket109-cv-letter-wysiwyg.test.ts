@@ -762,7 +762,7 @@ test("Slice 5 Regression (Spec a.1): Stage 2 TailoringSessionDrawer & TailoringS
     "PdfReviewAndApplyView PaperResumeCanvas must receive structuredContent and styleProfile"
   );
 
-  // TailoringSessionWorkspace removes stale inline-edit copy & no-op onChange
+  // TailoringSessionWorkspace removes stale inline-edit copy & mounts PdfReviewAndApplyView
   assert.equal(
     workspaceSrc.includes("click any bullet to inline-edit"),
     false,
@@ -771,12 +771,12 @@ test("Slice 5 Regression (Spec a.1): Stage 2 TailoringSessionDrawer & TailoringS
   assert.equal(
     workspaceSrc.includes("Edit on Paper Canvas"),
     false,
-    "TailoringSessionWorkspace must not advertise inline editing on PaperResumeCanvas"
+    "TailoringSessionWorkspace must not advertise legacy paper-canvas toggle copy"
   );
   assert.match(
     workspaceSrc,
-    /<PaperResumeCanvas[\s\S]*?structuredContent=\{[\s\S]*?styleProfile=\{/,
-    "TailoringSessionWorkspace PaperResumeCanvas must pass structuredContent and styleProfile"
+    /<PdfReviewAndApplyView[\s\S]*?tailoredStructured=\{[\s\S]*?styleProfile=\{/,
+    "TailoringSessionWorkspace Stage 2 must mount PdfReviewAndApplyView with tailoredStructured and styleProfile"
   );
 });
 

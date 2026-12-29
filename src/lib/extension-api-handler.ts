@@ -787,7 +787,6 @@ const MAX_JOB_DESCRIPTION_DRAFT_LENGTH = 25_000;
 const MAX_PREVIOUS_DRAFT_LENGTH = 10_000;
 const MAX_REFINEMENT_LENGTH = 1000;
 const MAX_GROUNDED_MEMORIES = 6;
-const MAX_REUSABLE_ANSWERS = 3;
 
 const QUESTION_STOP_WORDS = new Set([
   "a",
@@ -851,19 +850,20 @@ function selectTopGroundedMemories(
     .filter(Boolean)
     .join("\n");
 
-  const reusableRanked = rankCareerMemoriesForJob(
+  const storyRanked = rankCareerMemoriesForJob(
     onlyVerified,
     {
       title: params.jobTitle || params.question,
       company: params.company,
       description: combinedDescription,
     },
-    { kind: "reusable_answer", verifiedOnly: true }
+    { kind: "experience_story", verifiedOnly: true }
   )
     .map((entry) => {
       const promptCorpus = [
-        entry.memory.questionPrompt,
-        entry.memory.answer,
+        entry.memory.title,
+        getMemorySummary(entry.memory),
+        getMemoryExtraNotes(entry.memory),
         ...entry.memory.skills,
       ]
         .filter(Boolean)
@@ -882,41 +882,9 @@ function selectTopGroundedMemories(
       return b.memory.updatedAt.localeCompare(a.memory.updatedAt);
     });
 
-  const storyRanked = rankCareerMemoriesForJob(
-    onlyVerified,
-    {
-      title: params.jobTitle || params.question,
-      company: params.company,
-      description: combinedDescription,
-    },
-    { kind: "experience_story", verifiedOnly: true }
-  );
-
-  // Prioritize matching reusable_answer cards first, then experience_story cards
-  const selectedReusable = reusableRanked
-    .filter((entry) => entry.score > 0)
-    .slice(0, MAX_REUSABLE_ANSWERS)
+  return storyRanked
+    .slice(0, MAX_GROUNDED_MEMORIES)
     .map((entry) => entry.memory);
-
-  const remainingSlots = Math.max(
-    0,
-    MAX_GROUNDED_MEMORIES - selectedReusable.length
-  );
-  const selectedStories = storyRanked
-    .slice(0, remainingSlots)
-    .map((entry) => entry.memory);
-
-  const combined = [...selectedReusable, ...selectedStories];
-  if (combined.length < MAX_GROUNDED_MEMORIES && selectedReusable.length === 0) {
-    const remaining = MAX_GROUNDED_MEMORIES - combined.length;
-    for (const entry of reusableRanked.slice(0, remaining)) {
-      if (!combined.some((m) => m.id === entry.memory.id)) {
-        combined.unshift(entry.memory);
-      }
-    }
-  }
-
-  return combined.slice(0, MAX_GROUNDED_MEMORIES);
 }
 
 function formatMemoryForPrompt(memory: CareerMemoryRecord, index: number): string {
@@ -1232,7 +1200,7 @@ export async function handlePostExtensionDraftAnswer(
 
 /**
  * Saves a candidate-finalized open-ended ATS answer into `career_memories`
- * with kind="reusable_answer", provenance="autofill_learned", status="verified".
+ * with kind="experience_story", provenance="autofill_learned", status="verified".
  */
 export async function handlePostExtensionLearnAnswer(
   request: NextRequest,
@@ -1269,7 +1237,7 @@ export async function handlePostExtensionLearnAnswer(
   let validated;
   try {
     validated = validateCareerMemoryPayload({
-      kind: "reusable_answer",
+      kind: "experience_story",
       questionPrompt,
       answer,
       skills: body.skills,

@@ -3,6 +3,7 @@ import { serializeStructuredResumeToMarkdown } from "@/lib/structured-resume";
 import {
   createSkillMatcher,
   hasSkillToken,
+  pruneSubsumedSkills,
   stripDiacritics,
   type SkillTextMatcher,
 } from "@/lib/skill-match";
@@ -1005,27 +1006,13 @@ function pruneSubsumedKeywords(
   sourceText: string,
   protectedLower: Set<string>
 ): string[] {
-  if (candidates.length <= 1 || !sourceText) return candidates;
-
-  const multiWordLonger = candidates.filter((kw) => kw.includes(" "));
-  if (multiWordLonger.length === 0) return candidates;
-
-  return candidates.filter((kw) => {
-    if (protectedLower.has(kw.toLowerCase())) return true;
-
-    const containers = multiWordLonger.filter(
-      (longer) => longer.length > kw.length && hasSkillToken(longer, kw, sourceText)
-    );
-    if (containers.length === 0) return true;
-
-    // Keep shorter keyword only if it still appears outside the longer phrase(s)
-    let stripped = sourceText;
-    for (const longer of containers) {
-      const escaped = longer.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
-      stripped = stripped.replace(new RegExp(escaped, "gi"), " ");
-    }
-    const strippedMatcher = createSkillMatcher(stripped, { contextText: sourceText });
-    return matcherHasSkillOrAlias(strippedMatcher, kw);
+  return pruneSubsumedSkills(candidates, sourceText, {
+    multiWordContainersOnly: true,
+    protectedLower,
+    stillPresent: (stripped, kw, src) => {
+      const strippedMatcher = createSkillMatcher(stripped, { contextText: src });
+      return matcherHasSkillOrAlias(strippedMatcher, kw);
+    },
   });
 }
 

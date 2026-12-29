@@ -119,6 +119,7 @@ export async function handlePostExtensionPendingTailoredCv(
     const reviewUrl = buildTailoredReviewUrl({
       origin,
       profileId: result.savedProfile.id,
+      baseProfileId: result.baseProfileId,
       jobPostingId: result.jobPostingId,
       jobTitle: result.jobTitle,
       jobCompany: result.jobCompany,

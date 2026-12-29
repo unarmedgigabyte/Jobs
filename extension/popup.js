@@ -955,6 +955,9 @@ if (btnCaptureWebAi) {
       webAiResultText.textContent = `Saved ${memoryCount} Experience ${
         memoryCount === 1 ? "Story" : "Stories"
       } directly into Career Memory.`;
+      if (btnReviewWebAi) {
+        btnReviewWebAi.textContent = "Open Career Memory →";
+      }
       show(webAiResult);
       return;
     }
