@@ -8,7 +8,6 @@ import type {
   ResumeProfile,
   StructuredResumeContent,
 } from "@/lib/types";
-import type { LanguageProficiencyEntry } from "@/lib/structured-resume";
 import {
   mergeParsedLanguageProficiencies,
   TARGET_ROLE_OPTIONS,
@@ -32,24 +31,43 @@ import {
   buildParsedCvCreatePayload,
   type ParsedCvCreatePayload,
 } from "@/lib/cv-workspace";
+import {
+  clearProfileAutosaveState,
+  createCvAutosaveGuardState,
+  hasPendingOrInFlightSave,
+  markLocalProfileEdit,
+  markSaveFlushFinished,
+  markSaveFlushStarted,
+  reconcileServerProfilesPayload,
+} from "@/lib/cv-editor-state";
 import type { PdfStyleProfile } from "@/lib/pdf/style-dna";
+import {
+  resolveStructuredResumeContent,
+  type LanguageProficiencyEntry,
+} from "@/lib/structured-resume";
+import { syncStructuredToPaper } from "@/lib/cv-workspace";
+import { useByokStatus } from "@/lib/llm/byok-client";
 import { CvManagementTable } from "./CvManagementTable";
 import { CvSlotReplacementModal } from "./CvSlotReplacementModal";
 import { CvSplitEditor } from "./CvSplitEditor";
+import { PdfReviewAndApplyView } from "./PdfReviewAndApplyView";
 import { TailoringSessionWorkspace } from "./TailoringSessionWorkspace";
+import { resolveTailoredReviewDiffEntries } from "@/lib/tailored-cv-diff";
 
 export interface ResumeProfileManagerProps {
   initialProfiles?: CloudResumeProfile[];
   initialActiveProfileId?: string | null;
   initialSelectedProfileId?: string;
+  initialBaseProfileId?: string;
   initialJobId?: string;
+  initialReviewMode?: boolean;
   diffEntries?: CvDiffEntry[];
   jobTitle?: string;
   targetJob?: JobPosting;
   candidateLanguages?: readonly LanguageProficiencyEntry[];
 }
 
-type WorkspaceView = "table" | "editor" | "tailor";
+type WorkspaceView = "table" | "editor" | "tailor" | "review";
 
 interface PendingSavePayload {
   id: string;
@@ -57,6 +75,7 @@ interface PendingSavePayload {
   targetRole?: string;
   content?: string;
   structuredContent?: StructuredResumeContent;
+  styleProfile?: PdfStyleProfile | null;
 }
 
 const AUTOSAVE_DELAY_MS = 500;
@@ -65,12 +84,17 @@ export function ResumeProfileManager({
   initialProfiles,
   initialActiveProfileId = null,
   initialSelectedProfileId,
+  initialBaseProfileId,
   initialJobId,
+  initialReviewMode = false,
   diffEntries = [],
   jobTitle,
   targetJob,
   candidateLanguages,
 }: ResumeProfileManagerProps) {
+  const { isConfigured: isByokConfigured } = useByokStatus({
+    enabled: initialReviewMode,
+  });
   const [profiles, setProfiles] = useState<CloudResumeProfile[]>(initialProfiles ?? []);
   const [localCandidateLanguages, setLocalCandidateLanguages] = useState<
     LanguageProficiencyEntry[]
@@ -101,6 +125,14 @@ export function ResumeProfileManager({
   });
 
   const [viewMode, setViewMode] = useState<WorkspaceView>(() => {
+    if (
+      initialReviewMode &&
+      ((initialSelectedProfileId &&
+        (initialProfiles ?? []).some((p) => p.id === initialSelectedProfileId)) ||
+        (initialProfiles ?? []).length > 0)
+    ) {
+      return "review";
+    }
     if (initialJobId || targetJob) return "tailor";
     if (
       initialSelectedProfileId &&
@@ -122,6 +154,7 @@ export function ResumeProfileManager({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingSaveRef = useRef<PendingSavePayload | null>(null);
+  const autosaveGuardRef = useRef(createCvAutosaveGuardState());
 
   // Create New Blank CV Modal
   const [isCreateOpen, setIsCreateOpen] = useState(false);
@@ -148,7 +181,15 @@ export function ResumeProfileManager({
     const handleExternalProfilesChange = (event: Event) => {
       const detail = (event as CustomEvent<ResumeProfilesPayload>).detail;
       if (!detail || !Array.isArray(detail.profiles)) return;
-      setProfiles(detail.profiles);
+      setProfiles((prev) => {
+        const reconciled = reconcileServerProfilesPayload({
+          localProfiles: prev,
+          serverProfiles: detail.profiles,
+          guard: autosaveGuardRef.current,
+          meta: detail.meta,
+        });
+        return reconciled.profiles;
+      });
       setActiveProfileId(detail.activeProfileId);
       setSelectedProfileId((prev) => {
         if (prev && detail.profiles.some((p) => p.id === prev)) return prev;
@@ -211,6 +252,7 @@ export function ResumeProfileManager({
       targetRole?: string;
       content?: string;
       structuredContent?: StructuredResumeContent;
+      styleProfile?: PdfStyleProfile | null;
     } = {};
 
     if (pending.name !== undefined && pending.name.trim()) {
@@ -225,16 +267,35 @@ export function ResumeProfileManager({
     if (pending.content !== undefined) {
       patch.content = pending.content;
     }
+    if (pending.styleProfile !== undefined) {
+      patch.styleProfile = pending.styleProfile;
+    }
 
     if (Object.keys(patch).length === 0) {
-      setIsSaving(false);
+      autosaveGuardRef.current.pendingIds.delete(pending.id);
+      setIsSaving(hasPendingOrInFlightSave(autosaveGuardRef.current));
       return;
     }
 
+    const sentRevision = markSaveFlushStarted(autosaveGuardRef.current, pending.id);
     setIsSaving(true);
     try {
-      const payload = await updateCloudResumeProfile(pending.id, patch);
-      setProfiles(payload.profiles);
+      const payload = await updateCloudResumeProfile(pending.id, patch, {
+        meta: {
+          source: "autosave",
+          profileId: pending.id,
+          revision: sentRevision,
+        },
+      });
+      setProfiles((prev) => {
+        const reconciled = reconcileServerProfilesPayload({
+          localProfiles: prev,
+          serverProfiles: payload.profiles,
+          guard: autosaveGuardRef.current,
+          responseFor: { profileId: pending.id, revision: sentRevision },
+        });
+        return reconciled.profiles;
+      });
       setActiveProfileId(payload.activeProfileId);
       setErrorBanner(null);
     } catch (err) {
@@ -244,7 +305,8 @@ export function ResumeProfileManager({
           : "Failed to save Resume Profile changes to the cloud."
       );
     } finally {
-      setIsSaving(false);
+      markSaveFlushFinished(autosaveGuardRef.current, pending.id, sentRevision);
+      setIsSaving(hasPendingOrInFlightSave(autosaveGuardRef.current));
     }
   }, []);
 
@@ -262,6 +324,7 @@ export function ResumeProfileManager({
           targetRole?: string;
           content?: string;
           structuredContent?: StructuredResumeContent;
+          styleProfile?: PdfStyleProfile | null;
         } = {};
         if (pending.name?.trim()) patch.name = pending.name.trim();
         if (pending.targetRole !== undefined) patch.targetRole = pending.targetRole.trim();
@@ -269,6 +332,9 @@ export function ResumeProfileManager({
           patch.structuredContent = pending.structuredContent;
         }
         if (pending.content !== undefined) patch.content = pending.content;
+        if (pending.styleProfile !== undefined) {
+          patch.styleProfile = pending.styleProfile;
+        }
         if (Object.keys(patch).length > 0) {
           void updateCloudResumeProfile(pending.id, patch).catch(() => {});
         }
@@ -278,6 +344,7 @@ export function ResumeProfileManager({
 
   const queueAutosave = useCallback(
     (id: string, patch: Omit<PendingSavePayload, "id">) => {
+      markLocalProfileEdit(autosaveGuardRef.current, id);
       const existing = pendingSaveRef.current;
       if (existing && existing.id === id) {
         pendingSaveRef.current = { ...existing, ...patch };
@@ -367,6 +434,23 @@ export function ResumeProfileManager({
     });
   };
 
+  const handleStyleProfileChange = (nextStyle: PdfStyleProfile) => {
+    if (!selectedProfile) return;
+    const id = selectedProfile.id;
+    setProfiles((prev) =>
+      prev.map((p) =>
+        p.id === id
+          ? {
+              ...p,
+              styleProfile: nextStyle,
+              updatedAt: new Date().toISOString(),
+            }
+          : p
+      )
+    );
+    queueAutosave(id, { styleProfile: nextStyle });
+  };
+
   const handleUseAsPrimary = async (id: string) => {
     await flushPendingSave();
     setIsMutating(true);
@@ -430,6 +514,7 @@ export function ResumeProfileManager({
       }
       pendingSaveRef.current = null;
     }
+    clearProfileAutosaveState(autosaveGuardRef.current, profile.id);
 
     setIsMutating(true);
     setErrorBanner(null);
@@ -690,6 +775,7 @@ export function ResumeProfileManager({
   };
 
   const handleTailorProfileUpdated = async (updated: ResumeProfile) => {
+    clearProfileAutosaveState(autosaveGuardRef.current, updated.id);
     try {
       const payload = await fetchResumeProfiles();
       setProfiles(payload.profiles);
@@ -788,6 +874,76 @@ export function ResumeProfileManager({
         <div className="rounded-3xl border border-line bg-white p-12 text-center text-sm text-slate shadow-md shadow-ink/5">
           Loading your cloud Resume Profiles…
         </div>
+      ) : viewMode === "review" && selectedProfile ? (
+        <div className="overflow-hidden rounded-3xl border border-line bg-white shadow-sm">
+          <PdfReviewAndApplyView
+            profile={selectedProfile}
+            job={
+              targetJob ??
+              (jobTitle
+                ? { title: jobTitle }
+                : null)
+            }
+            tailoredStructured={resolveStructuredResumeContent(
+              {
+                content: selectedProfile.content,
+                structuredContent: selectedProfile.structuredContent,
+                parsedSkills: selectedProfile.parsedSkills,
+              },
+              { preserveDrafts: true }
+            )}
+            tailoredMarkdown={selectedProfile.content}
+            diffEntries={
+              diffEntries.length > 0
+                ? diffEntries
+                : resolveTailoredReviewDiffEntries({
+                    profiles,
+                    selectedProfileId: selectedProfile.id,
+                    baseProfileId: initialBaseProfileId,
+                    activeProfileId,
+                  })
+            }
+            styleProfile={selectedProfile.styleProfile ?? null}
+            candidateLanguages={localCandidateLanguages}
+            isPrimary={
+              activeProfileId !== null
+                ? selectedProfile.id === activeProfileId
+                : Boolean(selectedProfile.isActive)
+            }
+            isSaving={isSaving}
+            isMakingPrimary={isMutating}
+            isUpdatingProfile={syncingProfileId === selectedProfile.id}
+            isAiConnected={isByokConfigured}
+            showBackButton={true}
+            onBack={() => void handleBackToTable()}
+            onCvTitleChange={handleTitleChange}
+            onStructuredChange={(nextStructured) =>
+              handleDocumentChange({
+                structuredContent: nextStructured,
+                content: syncStructuredToPaper(nextStructured),
+              })
+            }
+            onMakePrimary={() => void handleUseAsPrimary(selectedProfile.id)}
+            onUpdateToProfile={() => void handleUpdateToProfile(selectedProfile.id)}
+            onDownloadPdf={(options) => {
+              const url = buildResumePdfDownloadUrl(selectedProfile.id, {
+                templateFormat: options.templateFormat,
+                candidateName: options.candidateName,
+                company: targetJob?.company,
+                jobTitle: targetJob?.title || selectedProfile.targetRole,
+                fileName: options.fileName,
+                headingStyle: selectedProfile.styleProfile?.headingStyle,
+                spacingDensity: selectedProfile.styleProfile?.spacingDensity,
+              });
+              const link = document.createElement("a");
+              link.href = url;
+              link.download = options.resolvedFileName;
+              document.body.appendChild(link);
+              link.click();
+              link.remove();
+            }}
+          />
+        </div>
       ) : viewMode === "tailor" && selectedProfile ? (
         <div className="no-print space-y-4">
           <div className="flex items-center justify-between">
@@ -819,6 +975,7 @@ export function ResumeProfileManager({
             initialProfileId={selectedProfile.id}
             initialDiffEntries={diffEntries}
             profiles={profiles}
+            candidateLanguages={localCandidateLanguages}
             onProfileSaved={(updated) => void handleTailorProfileUpdated(updated)}
           />
         </div>
@@ -839,6 +996,7 @@ export function ResumeProfileManager({
           onTitleChange={handleTitleChange}
           onTargetRoleChange={handleTargetRoleChange}
           onDocumentChange={handleDocumentChange}
+          onStyleProfileChange={handleStyleProfileChange}
           onSetPrimary={(id) => void handleUseAsPrimary(id)}
           onSyncToProfile={(id) => void handleUpdateToProfile(id)}
           onOpenTailor={targetJob ? () => setViewMode("tailor") : undefined}

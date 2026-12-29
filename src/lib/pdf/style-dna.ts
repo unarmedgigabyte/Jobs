@@ -1,7 +1,10 @@
 import { inflateSync } from "node:zlib";
 import {
   DEFAULT_PDF_STYLE_PROFILE,
+  MIN_COMFORTABLE_MARGIN_PT,
+  MAX_COMFORTABLE_MARGIN_PT,
   PDF_PAGE_DIMENSIONS,
+  clampComfortableMarginPt,
   hexToRgb,
   mergePdfStyleProfile,
   normalizeHexColor,
@@ -10,6 +13,7 @@ import {
   type PdfLayoutMode,
   type PdfPageDimensions,
   type PdfPageSize,
+  type PdfSpacingDensity,
   type PdfStyleProfile,
 } from "./style-profile";
 
@@ -24,6 +28,7 @@ export {
   type PdfLayoutMode,
   type PdfPageDimensions,
   type PdfPageSize,
+  type PdfSpacingDensity,
   type PdfStyleProfile,
 };
 
@@ -80,7 +85,9 @@ function parsePdfObjects(rawPdf: string): Map<string, ParsedPdfObject> {
   while ((match = objRe.exec(rawPdf)) !== null) {
     const id = match[1];
     const body = match[2];
-    const streamMatch = body.match(/([\s\S]*?)\bstream\r?\n([\s\S]*?)\r?\n?endstream/);
+    const streamMatch = body.match(
+      /([\s\S]*?)\bstream(?:\r\n|\n|\r)([\s\S]*?)(?:\r\n|\n|\r)?endstream/
+    );
     if (streamMatch) {
       const dict = streamMatch[1];
       const rawStreamBody = streamMatch[2];
@@ -100,6 +107,47 @@ function parsePdfObjects(rawPdf: string): Map<string, ParsedPdfObject> {
         decodedStream: null,
         hasStream: false,
       });
+    }
+  }
+
+  // Unpack PDF 1.5+ compressed /ObjStm object streams so compressed /Page, /Font, and /Resources dicts are visible
+  for (const obj of Array.from(objects.values())) {
+    if (!/\/Type\s*\/ObjStm\b/.test(obj.dict) || !obj.decodedStream) continue;
+    const firstMatch = obj.dict.match(/\/First\s+(\d+)/);
+    const nMatch = obj.dict.match(/\/N\s+(\d+)/);
+    if (!firstMatch || !nMatch) continue;
+    const firstOffset = Number(firstMatch[1]);
+    const count = Number(nMatch[1]);
+    if (!Number.isFinite(firstOffset) || !Number.isFinite(count) || count <= 0) continue;
+
+    const headerText = obj.decodedStream.slice(0, firstOffset).trim();
+    const nums = headerText.split(/\s+/).map(Number);
+    const entries: Array<{ id: string; offset: number }> = [];
+    for (let i = 0; i < count * 2 && i + 1 < nums.length; i += 2) {
+      const embId = nums[i];
+      const embOffset = nums[i + 1];
+      if (Number.isFinite(embId) && Number.isFinite(embOffset)) {
+        entries.push({ id: String(embId), offset: embOffset });
+      }
+    }
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      if (objects.has(entry.id)) continue;
+      const start = firstOffset + entry.offset;
+      const end =
+        i + 1 < entries.length
+          ? firstOffset + entries[i + 1].offset
+          : obj.decodedStream.length;
+      const embeddedBody = obj.decodedStream.slice(start, end).trim();
+      if (embeddedBody) {
+        objects.set(entry.id, {
+          id: entry.id,
+          body: embeddedBody,
+          dict: embeddedBody,
+          decodedStream: null,
+          hasStream: false,
+        });
+      }
     }
   }
 
@@ -209,6 +257,82 @@ function extractMediaBox(
   };
 }
 
+function extractNestedDictSection(source: string, key: string): string | null {
+  const keyRe = new RegExp(`\\/${key}\\s*<<`);
+  const match = keyRe.exec(source);
+  if (!match) return null;
+  let idx = match.index + match[0].length;
+  let depth = 1;
+  const start = idx;
+  while (idx < source.length && depth > 0) {
+    if (source[idx] === "<" && source[idx + 1] === "<") {
+      depth++;
+      idx += 2;
+    } else if (source[idx] === ">" && source[idx + 1] === ">") {
+      depth--;
+      if (depth === 0) {
+        return source.slice(start, idx);
+      }
+      idx += 2;
+    } else {
+      idx++;
+    }
+  }
+  return null;
+}
+
+function collectFormXObjectStreams(
+  ownerDict: string,
+  objects: Map<string, ParsedPdfObject>,
+  visited: Set<string>,
+  depth = 0
+): string[] {
+  if (depth > 3) return [];
+  let resourcesDict = extractNestedDictSection(ownerDict, "Resources");
+  if (!resourcesDict) {
+    const resRef = ownerDict.match(/\/Resources\s+(\d+)\s+\d+\s+R/);
+    if (resRef) {
+      resourcesDict = objects.get(resRef[1])?.dict ?? null;
+    }
+  }
+  if (!resourcesDict) return [];
+
+  let xObjDict = extractNestedDictSection(resourcesDict, "XObject");
+  if (!xObjDict) {
+    const xObjRef = resourcesDict.match(/\/XObject\s+(\d+)\s+\d+\s+R/);
+    if (xObjRef) {
+      xObjDict = objects.get(xObjRef[1])?.dict ?? null;
+    }
+  }
+  if (!xObjDict) return [];
+
+  const streams: string[] = [];
+  const refRe = /\/[A-Za-z0-9_+-]+\s+(\d+)\s+\d+\s+R/g;
+  let refMatch: RegExpExecArray | null;
+  while ((refMatch = refRe.exec(xObjDict)) !== null) {
+    const xObjId = refMatch[1];
+    if (visited.has(xObjId)) continue;
+    const xObj = objects.get(xObjId);
+    if (!xObj || !xObj.hasStream || !xObj.decodedStream) continue;
+    if (!/\/Subtype\s*\/Form\b/.test(xObj.dict)) continue;
+    if (isNonPageContentObject(xObj)) continue;
+
+    visited.add(xObjId);
+    const matrixMatch = xObj.dict.match(
+      /\/Matrix\s*\[\s*(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s*\]/
+    );
+    const wrapped = matrixMatch
+      ? `q\n${matrixMatch[1]} ${matrixMatch[2]} ${matrixMatch[3]} ${matrixMatch[4]} ${matrixMatch[5]} ${matrixMatch[6]} cm\n${xObj.decodedStream}\nQ`
+      : `q\n${xObj.decodedStream}\nQ`;
+    streams.push(wrapped);
+
+    const nested = collectFormXObjectStreams(xObj.dict, objects, visited, depth + 1);
+    streams.push(...nested);
+  }
+
+  return streams;
+}
+
 function extractPageContentStreams(
   pdfBuffer: Buffer,
   objects: Map<string, ParsedPdfObject>
@@ -262,14 +386,17 @@ function extractPageContentStreams(
       }
     }
 
-    // Also inspect any Form XObjects referenced by this page if primary content stream is tiny
+    // Also include Form XObjects referenced by this page (used heavily by Figma/Canva/Word/Chromium PDFs)
+    const formStreams = collectFormXObjectStreams(pageObj.dict, objects, new Set<string>());
+    parts.push(...formStreams);
+
     const joined = parts.join("\n");
     if (joined.trim()) {
       pageStreams.push(joined);
     }
   }
 
-  // Fallback for PDFs with compressed /ObjStm page dicts: classify and score actual content streams
+  // Fallback for PDFs with unrecognized page dicts: classify and score actual content/Form streams
   if (pageStreams.length === 0) {
     const scored: Array<{ stream: string; score: number }> = [];
     for (const obj of objects.values()) {
@@ -280,7 +407,6 @@ function extractPageContentStreams(
       }
     }
     if (scored.length > 0) {
-      // Preserve document order among genuine page content streams
       for (const item of scored) {
         pageStreams.push(item.stream);
       }
@@ -494,13 +620,109 @@ function detectColors(combinedPageStreams: string): {
   return { accentColor, textColor, hasColoredRectOrLine };
 }
 
+type Matrix2D = [number, number, number, number, number, number];
+
+function multiplyMatrix(m1: Matrix2D, m2: Matrix2D): Matrix2D {
+  return [
+    m1[0] * m2[0] + m1[2] * m2[1],
+    m1[1] * m2[0] + m1[3] * m2[1],
+    m1[0] * m2[2] + m1[2] * m2[3],
+    m1[1] * m2[2] + m1[3] * m2[3],
+    m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+    m1[1] * m2[4] + m1[3] * m2[5] + m1[5],
+  ];
+}
+
+function transformPoint(m: Matrix2D, x: number, y: number): [number, number] {
+  return [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+}
+
+function tokenizePdfContentStream(stream: string): string[] {
+  const tokens: string[] = [];
+  let i = 0;
+  const len = stream.length;
+
+  while (i < len) {
+    const ch = stream[i];
+    if (ch <= " ") {
+      i++;
+      continue;
+    }
+    // Comment to end of line
+    if (ch === "%") {
+      while (i < len && stream[i] !== "\n" && stream[i] !== "\r") i++;
+      continue;
+    }
+    // Literal string (...) — skip body so parentheses text doesn't pollute operator parsing
+    if (ch === "(") {
+      let depth = 1;
+      i++;
+      while (i < len && depth > 0) {
+        if (stream[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (stream[i] === "(") depth++;
+        else if (stream[i] === ")") depth--;
+        i++;
+      }
+      tokens.push("()");
+      continue;
+    }
+    // Hex string <...> or dict <<...>>
+    if (ch === "<") {
+      if (stream[i + 1] === "<") {
+        i += 2;
+        tokens.push("<<");
+      } else {
+        i++;
+        while (i < len && stream[i] !== ">") i++;
+        if (i < len) i++;
+        tokens.push("<>");
+      }
+      continue;
+    }
+    if (ch === ">" && stream[i + 1] === ">") {
+      i += 2;
+      tokens.push(">>");
+      continue;
+    }
+    // Array brackets
+    if (ch === "[" || ch === "]") {
+      tokens.push(ch);
+      i++;
+      continue;
+    }
+    // Name /Foo
+    if (ch === "/") {
+      const start = i;
+      i++;
+      while (i < len && stream[i] > " " && !"[]()<>{}/%".includes(stream[i])) {
+        i++;
+      }
+      tokens.push(stream.slice(start, i));
+      continue;
+    }
+    // Number or operator word
+    const start = i;
+    while (i < len && stream[i] > " " && !"[]()<>{}/%".includes(stream[i])) {
+      i++;
+    }
+    tokens.push(stream.slice(start, i));
+  }
+
+  return tokens;
+}
+
 function detectLayoutAndHeading(
   firstPageStream: string,
   pageWidthPt: number,
+  pageHeightPt: number,
   hasColoredRectOrLine: boolean
 ): {
   layout: PdfLayoutMode;
   headingStyle: PdfHeadingStyle;
+  spacingDensity: PdfSpacingDensity;
   headerAlignment?: "left" | "center";
   baseFontSizePt?: number;
   marginPt?: number;
@@ -508,32 +730,258 @@ function detectLayoutAndHeading(
   const leftPoints: number[] = [];
   const rightPoints: number[] = [];
   const centeredXs: number[] = [];
-  const allLeftXs: number[] = [];
+  const leftEdgeXs: number[] = [];
+  const fontSizeCounts = new Map<number, number>();
+  const lineDeltas: number[] = [];
 
   const leftMax = pageWidthPt * 0.39;
-  const rightMin = pageWidthPt * 0.4;
-  const rightMax = pageWidthPt * 0.94;
+  const rightMin = pageWidthPt * 0.36;
+  // Cap rightMin..rightMax at 68% of page width so right-aligned dates on
+  // single-column resumes (typically x > 70% of width) never false-positive as two-column.
+  const rightMax = pageWidthPt * 0.68;
   const centerMin = pageWidthPt * 0.34;
   const centerMax = pageWidthPt * 0.58;
 
-  const tdRe = /(-?\d+(?:\.\d*)?)\s+(-?\d+(?:\.\d*)?)\s+T[dD]\b/g;
-  const tmRe = /(?:-?\d+(?:\.\d*)?\s+){4}(-?\d+(?:\.\d*)?)\s+(-?\d+(?:\.\d*)?)\s+Tm\b/g;
+  const tokens = tokenizePdfContentStream(firstPageStream);
+  const ctmStack: Matrix2D[] = [];
+  let ctm: Matrix2D = [1, 0, 0, 1, 0, 0];
 
-  const collect = (re: RegExp) => {
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(firstPageStream)) !== null) {
-      const x = Number(m[1]);
-      const y = Number(m[2]);
-      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-      if (x >= 16 && x <= pageWidthPt * 0.25) allLeftXs.push(x);
-      if (x >= 16 && x < leftMax) leftPoints.push(y);
-      if (x >= rightMin && x <= rightMax) rightPoints.push(y);
-      if (x >= centerMin && x <= centerMax) centeredXs.push(x);
+  let inText = false;
+  let textMatrix: Matrix2D = [1, 0, 0, 1, 0, 0];
+  let textLineMatrix: Matrix2D = [1, 0, 0, 1, 0, 0];
+  let textLeading = 0;
+  let lastTextPageY: number | null = null;
+  let isFirstLineInBlock = true;
+
+  let pathStart: [number, number] | null = null;
+  let pathCurrent: [number, number] | null = null;
+  let pendingSegments: Array<[[number, number], [number, number]]> = [];
+  let pendingRects: Array<{ x: number; y: number; w: number; h: number }> = [];
+
+  let hasHorizontalRule = false;
+  let hasVerticalAccentBar = false;
+
+  const operandStack: number[] = [];
+
+  const popNumbers = (count: number): number[] | null => {
+    if (operandStack.length < count) {
+      operandStack.length = 0;
+      return null;
     }
+    const vals = operandStack.slice(operandStack.length - count);
+    operandStack.length = 0;
+    return vals;
   };
 
-  collect(tdRe);
-  collect(tmRe);
+  const recordTextPosition = (isRelativeAdvance: boolean) => {
+    const [px, py] = transformPoint(ctm, textMatrix[4], textMatrix[5]);
+    if (!Number.isFinite(px) || !Number.isFinite(py)) return;
+
+    if (px >= 16 && px < leftMax) leftPoints.push(py);
+    if (px >= rightMin && px <= rightMax) rightPoints.push(py);
+    if (px >= centerMin && px <= centerMax) centeredXs.push(px);
+
+    // Record left-edge candidates ONLY for non-indented / absolute positions or first lines in text blocks
+    if (px >= 24 && px <= pageWidthPt * 0.25 && (!isRelativeAdvance || isFirstLineInBlock)) {
+      leftEdgeXs.push(px);
+    }
+
+    if (lastTextPageY !== null) {
+      const dy = Math.abs(py - lastTextPageY);
+      if (dy >= 7 && dy <= 30) {
+        lineDeltas.push(dy);
+      }
+    }
+    lastTextPageY = py;
+    isFirstLineInBlock = false;
+  };
+
+  const inspectPendingPaths = (kind: "stroke" | "fill" | "fillStroke") => {
+    if (kind === "stroke" || kind === "fillStroke") {
+      for (const [p1, p2] of pendingSegments) {
+        const [x1, y1] = transformPoint(ctm, p1[0], p1[1]);
+        const [x2, y2] = transformPoint(ctm, p2[0], p2[1]);
+        const dx = Math.abs(x2 - x1);
+        const dy = Math.abs(y2 - y1);
+        const midY = (y1 + y2) / 2;
+        if (dy <= 2.5 && dx >= 60 && midY > 6 && midY < pageHeightPt - 6) {
+          hasHorizontalRule = true;
+        }
+      }
+    }
+
+    for (const rect of pendingRects) {
+      const effW = Math.hypot(ctm[0] * rect.w, ctm[1] * rect.w);
+      const effH = Math.hypot(ctm[2] * rect.h, ctm[3] * rect.h);
+      const [, y1] = transformPoint(ctm, rect.x, rect.y);
+      const [, y2] = transformPoint(ctm, rect.x, rect.y + rect.h);
+      const midY = (y1 + y2) / 2;
+
+      if (effW >= 60 && effH > 0 && effH <= 4.5 && midY > 6 && midY < pageHeightPt - 6) {
+        hasHorizontalRule = true;
+      } else if (
+        (kind === "fill" || kind === "fillStroke") &&
+        effW >= 1.5 &&
+        effW <= 12 &&
+        effH >= 8 &&
+        effH <= 36
+      ) {
+        hasVerticalAccentBar = true;
+      }
+    }
+
+    pendingSegments = [];
+    pendingRects = [];
+    pathStart = null;
+    pathCurrent = null;
+  };
+
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (/^-?(?:\d+\.?\d*|\.\d+)$/.test(tok)) {
+      operandStack.push(Number(tok));
+      continue;
+    }
+
+    switch (tok) {
+      case "q":
+        ctmStack.push([...ctm]);
+        operandStack.length = 0;
+        break;
+      case "Q":
+        ctm = ctmStack.pop() ?? [1, 0, 0, 1, 0, 0];
+        operandStack.length = 0;
+        break;
+      case "cm": {
+        const vals = popNumbers(6);
+        if (vals) {
+          ctm = multiplyMatrix(ctm, vals as Matrix2D);
+        }
+        break;
+      }
+      case "BT":
+        inText = true;
+        textMatrix = [1, 0, 0, 1, 0, 0];
+        textLineMatrix = [1, 0, 0, 1, 0, 0];
+        lastTextPageY = null;
+        isFirstLineInBlock = true;
+        operandStack.length = 0;
+        break;
+      case "ET":
+        inText = false;
+        lastTextPageY = null;
+        operandStack.length = 0;
+        break;
+      case "Tf": {
+        const vals = popNumbers(1);
+        if (vals) {
+          const scaleY = Math.hypot(ctm[2], ctm[3]) || 1;
+          const pt = Math.round(Math.abs(vals[0] * scaleY) * 2) / 2;
+          if (pt >= 8 && pt <= 13) {
+            fontSizeCounts.set(pt, (fontSizeCounts.get(pt) ?? 0) + 1);
+          }
+        }
+        break;
+      }
+      case "TL": {
+        const vals = popNumbers(1);
+        if (vals) textLeading = vals[0];
+        break;
+      }
+      case "Tm": {
+        const vals = popNumbers(6);
+        if (vals && inText) {
+          textMatrix = vals as Matrix2D;
+          textLineMatrix = [...textMatrix];
+          recordTextPosition(false);
+        }
+        break;
+      }
+      case "Td":
+      case "TD": {
+        const vals = popNumbers(2);
+        if (vals && inText) {
+          const [tx, ty] = vals;
+          if (tok === "TD") textLeading = -ty;
+          const isFirst = isFirstLineInBlock;
+          textLineMatrix = multiplyMatrix(textLineMatrix, [1, 0, 0, 1, tx, ty]);
+          textMatrix = [...textLineMatrix];
+          recordTextPosition(!isFirst && tx > 0);
+        }
+        break;
+      }
+      case "T*":
+        if (inText && textLeading !== 0) {
+          textLineMatrix = multiplyMatrix(textLineMatrix, [1, 0, 0, 1, 0, -textLeading]);
+          textMatrix = [...textLineMatrix];
+          recordTextPosition(false);
+        }
+        operandStack.length = 0;
+        break;
+      case "m": {
+        const vals = popNumbers(2);
+        if (vals) {
+          pathStart = [vals[0], vals[1]];
+          pathCurrent = [vals[0], vals[1]];
+        }
+        break;
+      }
+      case "l": {
+        const vals = popNumbers(2);
+        if (vals && pathCurrent) {
+          const nextPt: [number, number] = [vals[0], vals[1]];
+          pendingSegments.push([pathCurrent, nextPt]);
+          pathCurrent = nextPt;
+        }
+        break;
+      }
+      case "h":
+        if (pathCurrent && pathStart) {
+          pendingSegments.push([pathCurrent, pathStart]);
+          pathCurrent = pathStart;
+        }
+        operandStack.length = 0;
+        break;
+      case "re": {
+        const vals = popNumbers(4);
+        if (vals) {
+          pendingRects.push({ x: vals[0], y: vals[1], w: vals[2], h: vals[3] });
+        }
+        break;
+      }
+      case "S":
+      case "s":
+        inspectPendingPaths("stroke");
+        operandStack.length = 0;
+        break;
+      case "f":
+      case "F":
+      case "f*":
+        inspectPendingPaths("fill");
+        operandStack.length = 0;
+        break;
+      case "B":
+      case "B*":
+      case "b":
+      case "b*":
+        inspectPendingPaths("fillStroke");
+        operandStack.length = 0;
+        break;
+      case "W":
+      case "W*":
+      case "n":
+        // Clipping / end-path without painting: discard pending geometry
+        pendingSegments = [];
+        pendingRects = [];
+        pathStart = null;
+        pathCurrent = null;
+        operandStack.length = 0;
+        break;
+      default:
+        operandStack.length = 0;
+        break;
+    }
+  }
 
   let overlappingRows = 0;
   for (const ly of leftPoints) {
@@ -547,31 +995,16 @@ function detectLayoutAndHeading(
       ? "two-column"
       : "single-column";
 
-  const hasHorizontalRule = /\bm\s+[\d.]+\s+[\d.]+\s+l\s+S\b/.test(firstPageStream);
-  const hasThinHorizontalRect = /\b[\d.]+\s+[\d.]+\s+(?:[89]\d|[1-9]\d{2,})(?:\.\d+)?\s+(?:0?\.\d+|[12](?:\.\d+)?)\s+re\s+f\*?\b/.test(
-    firstPageStream
-  );
-  const hasFilledBar = /\bre\s+f\*?\b/.test(firstPageStream);
-
-  let headingStyle: PdfHeadingStyle = "clean-bold";
-  if (hasFilledBar && hasColoredRectOrLine && !hasThinHorizontalRect) {
-    headingStyle = "accent-bar";
-  } else if (hasHorizontalRule || hasThinHorizontalRect) {
+  // Default uncertain detections to uppercase-rule (matching newly created CVs)
+  let headingStyle: PdfHeadingStyle = "uppercase-rule";
+  if (hasHorizontalRule) {
     headingStyle = "uppercase-rule";
+  } else if (hasVerticalAccentBar && hasColoredRectOrLine) {
+    headingStyle = "accent-bar";
   } else if (centeredXs.length >= 2 && layout === "single-column") {
     headingStyle = "centered";
   }
 
-  // Detect modal body font size (between 8pt and 13pt)
-  const fontSizeCounts = new Map<number, number>();
-  const sizeRe = /\/[A-Za-z0-9_+-]+\s+([\d.]+)\s+Tf\b/g;
-  let sizeMatch: RegExpExecArray | null;
-  while ((sizeMatch = sizeRe.exec(firstPageStream)) !== null) {
-    const pt = Math.round(Number(sizeMatch[1]) * 2) / 2;
-    if (pt >= 8 && pt <= 13) {
-      fontSizeCounts.set(pt, (fontSizeCounts.get(pt) ?? 0) + 1);
-    }
-  }
   let baseFontSizePt: number | undefined;
   let bestSizeCount = 0;
   for (const [pt, count] of fontSizeCounts.entries()) {
@@ -581,14 +1014,38 @@ function detectLayoutAndHeading(
     }
   }
 
-  const marginPt =
-    allLeftXs.length > 0
-      ? Math.max(20, Math.min(72, Math.round(Math.min(...allLeftXs))))
-      : undefined;
+  // Compute margin from modal/15th-percentile left-edge X, floored at comfortable minimum
+  let marginPt: number | undefined;
+  if (leftEdgeXs.length > 0) {
+    const sorted = [...leftEdgeXs].sort((a, b) => a - b);
+    const pctIdx = Math.min(sorted.length - 1, Math.floor(sorted.length * 0.15));
+    const candidate = Math.round(sorted[pctIdx]);
+    marginPt = Math.max(
+      MIN_COMFORTABLE_MARGIN_PT,
+      Math.min(MAX_COMFORTABLE_MARGIN_PT, candidate)
+    );
+  }
+
+  // Infer original spacing density without aggressively crushing layout
+  let spacingDensity: PdfSpacingDensity = "normal";
+  const effectiveBodyPt = baseFontSizePt ?? 9.5;
+  const bodyDeltas = lineDeltas.filter(
+    (d) => d >= effectiveBodyPt * 0.85 && d <= effectiveBodyPt * 2.4
+  );
+  if (bodyDeltas.length >= 3) {
+    const sortedDeltas = [...bodyDeltas].sort((a, b) => a - b);
+    const medianDy = sortedDeltas[Math.floor(sortedDeltas.length / 2)];
+    if (medianDy >= effectiveBodyPt * 1.45) {
+      spacingDensity = "relaxed";
+    } else if (medianDy <= effectiveBodyPt * 1.1 && bodyDeltas.length >= 10) {
+      spacingDensity = "compact";
+    }
+  }
 
   return {
     layout,
     headingStyle,
+    spacingDensity,
     headerAlignment: headingStyle === "centered" ? "center" : "left",
     ...(baseFontSizePt !== undefined ? { baseFontSizePt } : {}),
     ...(marginPt !== undefined ? { marginPt } : {}),
@@ -612,7 +1069,7 @@ export function extractPdfStyleProfile(pdfBuffer: Buffer): PdfStyleProfile {
   try {
     const rawPdf = pdfBuffer.toString("latin1");
     const objects = parsePdfObjects(rawPdf);
-    const { pageStreams, firstPageStream, pageWidthPt, pageSize, hasExplicitMediaBox } =
+    const { pageStreams, firstPageStream, pageWidthPt, pageHeightPt, pageSize, hasExplicitMediaBox } =
       extractPageContentStreams(pdfBuffer, objects);
     const combinedPageStreams = pageStreams.join("\n");
 
@@ -622,8 +1079,13 @@ export function extractPdfStyleProfile(pdfBuffer: Buffer): PdfStyleProfile {
       combinedPageStreams
     );
     const { accentColor, textColor, hasColoredRectOrLine } = detectColors(combinedPageStreams);
-    const { layout, headingStyle, headerAlignment, baseFontSizePt, marginPt } =
-      detectLayoutAndHeading(firstPageStream || combinedPageStreams, pageWidthPt, hasColoredRectOrLine);
+    const { layout, headingStyle, spacingDensity, headerAlignment, baseFontSizePt, marginPt } =
+      detectLayoutAndHeading(
+        firstPageStream || combinedPageStreams,
+        pageWidthPt,
+        pageHeightPt,
+        hasColoredRectOrLine
+      );
 
     return {
       accentColor,
@@ -632,11 +1094,12 @@ export function extractPdfStyleProfile(pdfBuffer: Buffer): PdfStyleProfile {
       fontFamily,
       layout,
       headingStyle,
+      spacingDensity,
       ...(hasExplicitMediaBox ? { pageSize } : {}),
       ...(primaryFontName ? { primaryFontName } : {}),
       ...(headerAlignment ? { headerAlignment } : {}),
       ...(baseFontSizePt !== undefined ? { baseFontSizePt } : {}),
-      ...(marginPt !== undefined ? { marginPt } : {}),
+      ...(marginPt !== undefined ? { marginPt: clampComfortableMarginPt(marginPt) } : {}),
     };
   } catch {
     return { ...DEFAULT_PDF_STYLE_PROFILE };

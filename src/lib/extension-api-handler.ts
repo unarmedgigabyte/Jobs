@@ -2,6 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import type { Json, TableInsert, TableRow } from "@/lib/db-types";
 import {
   CareerMemoryValidationError,
+  getMemoryExtraNotes,
+  getMemoryMetrics,
+  getMemorySummary,
   mapCareerMemoryRow,
   rankCareerMemoriesForJob,
   validateCareerMemoryPayload,
@@ -515,12 +518,25 @@ export async function handleGetExtensionProfile(
       })
     : null;
 
+  const rawStoredSynced =
+    profileRow?.synced_career_json &&
+    typeof profileRow.synced_career_json === "object" &&
+    !Array.isArray(profileRow.synced_career_json)
+      ? (profileRow.synced_career_json as Record<string, unknown>)
+      : null;
   const storedSyncedCareer = normalizeSyncedCareerSnapshot(
     profileRow?.synced_career_json
   );
-  const syncedCareer =
-    storedSyncedCareer ??
-    (activeStructured
+  const syncedCareer = storedSyncedCareer
+    ? {
+        ...storedSyncedCareer,
+        ...(rawStoredSynced?.certifications === undefined &&
+        activeStructured?.certifications &&
+        activeStructured.certifications.length > 0
+          ? { certifications: activeStructured.certifications }
+          : {}),
+      }
+    : activeStructured
       ? {
           ...extractSyncedCareerSnapshot(
             activeStructured,
@@ -530,7 +546,7 @@ export async function handleGetExtensionProfile(
             ? { syncedAt: activeResume.updated_at }
             : {}),
         }
-      : null);
+      : null;
 
   const fullName =
     profileRow?.full_name?.trim() ||
@@ -771,7 +787,6 @@ const MAX_JOB_DESCRIPTION_DRAFT_LENGTH = 25_000;
 const MAX_PREVIOUS_DRAFT_LENGTH = 10_000;
 const MAX_REFINEMENT_LENGTH = 1000;
 const MAX_GROUNDED_MEMORIES = 6;
-const MAX_REUSABLE_ANSWERS = 3;
 
 const QUESTION_STOP_WORDS = new Set([
   "a",
@@ -835,19 +850,20 @@ function selectTopGroundedMemories(
     .filter(Boolean)
     .join("\n");
 
-  const reusableRanked = rankCareerMemoriesForJob(
+  const storyRanked = rankCareerMemoriesForJob(
     onlyVerified,
     {
       title: params.jobTitle || params.question,
       company: params.company,
       description: combinedDescription,
     },
-    { kind: "reusable_answer", verifiedOnly: true }
+    { kind: "experience_story", verifiedOnly: true }
   )
     .map((entry) => {
       const promptCorpus = [
-        entry.memory.questionPrompt,
-        entry.memory.answer,
+        entry.memory.title,
+        getMemorySummary(entry.memory),
+        getMemoryExtraNotes(entry.memory),
         ...entry.memory.skills,
       ]
         .filter(Boolean)
@@ -866,75 +882,26 @@ function selectTopGroundedMemories(
       return b.memory.updatedAt.localeCompare(a.memory.updatedAt);
     });
 
-  const storyRanked = rankCareerMemoriesForJob(
-    onlyVerified,
-    {
-      title: params.jobTitle || params.question,
-      company: params.company,
-      description: combinedDescription,
-    },
-    { kind: "experience_story", verifiedOnly: true }
-  );
-
-  // Prioritize matching reusable_answer cards first, then experience_story cards
-  const selectedReusable = reusableRanked
-    .filter((entry) => entry.score > 0)
-    .slice(0, MAX_REUSABLE_ANSWERS)
+  return storyRanked
+    .slice(0, MAX_GROUNDED_MEMORIES)
     .map((entry) => entry.memory);
-
-  const remainingSlots = Math.max(
-    0,
-    MAX_GROUNDED_MEMORIES - selectedReusable.length
-  );
-  const selectedStories = storyRanked
-    .slice(0, remainingSlots)
-    .map((entry) => entry.memory);
-
-  const combined = [...selectedReusable, ...selectedStories];
-  if (combined.length < MAX_GROUNDED_MEMORIES && selectedReusable.length === 0) {
-    const remaining = MAX_GROUNDED_MEMORIES - combined.length;
-    for (const entry of reusableRanked.slice(0, remaining)) {
-      if (!combined.some((m) => m.id === entry.memory.id)) {
-        combined.unshift(entry.memory);
-      }
-    }
-  }
-
-  return combined.slice(0, MAX_GROUNDED_MEMORIES);
 }
 
 function formatMemoryForPrompt(memory: CareerMemoryRecord, index: number): string {
-  if (memory.kind === "reusable_answer") {
-    return [
-      `[Memory ${index + 1} — Verified Reusable Answer]`,
-      `Prompt: ${memory.questionPrompt ?? ""}`,
-      `Verified Answer: ${memory.answer ?? ""}`,
-      memory.skills.length > 0 ? `Skills: ${memory.skills.join(", ")}` : null,
-    ]
-      .filter(Boolean)
-      .join("\n");
-  }
-
-  const metricsText =
-    memory.verifiedMetrics.length > 0
-      ? memory.verifiedMetrics
-          .map((m) =>
-            `${m.label}: ${m.value}${m.timeframe ? ` (${m.timeframe})` : ""}`
-          )
-          .join("; ")
-      : "";
+  const metricLines = getMemoryMetrics(memory);
+  const metricsText = metricLines.length > 0 ? metricLines.join("; ") : "";
+  const summary = getMemorySummary(memory);
+  const extraNotes = getMemoryExtraNotes(memory);
 
   return [
     `[Memory ${index + 1} — Verified Experience Story]`,
-    `Title: ${memory.title ?? ""}`,
+    `Title: ${memory.title ?? memory.questionPrompt ?? ""}`,
     memory.linkedRole || memory.linkedCompany
       ? `Role/Company: ${[memory.linkedRole, memory.linkedCompany].filter(Boolean).join(" @ ")}`
       : null,
-    memory.context ? `Context: ${memory.context}` : null,
-    memory.actionsAndDecisions
-      ? `Actions & Decisions: ${memory.actionsAndDecisions}`
-      : null,
-    metricsText ? `Verified Metrics: ${metricsText}` : null,
+    summary ? `Summary: ${summary}` : null,
+    extraNotes ? `Extra Notes: ${extraNotes}` : null,
+    metricsText ? `Metrics: ${metricsText}` : null,
     memory.skills.length > 0 ? `Skills: ${memory.skills.join(", ")}` : null,
   ]
     .filter(Boolean)
@@ -942,10 +909,7 @@ function formatMemoryForPrompt(memory: CareerMemoryRecord, index: number): strin
 }
 
 function describeGroundedMemoryLabel(memory: CareerMemoryRecord): string {
-  if (memory.kind === "reusable_answer") {
-    return memory.questionPrompt?.trim() || "Reusable Answer";
-  }
-  return memory.title?.trim() || "Experience Story";
+  return memory.title?.trim() || memory.questionPrompt?.trim() || "Experience Story";
 }
 
 /**
@@ -1236,7 +1200,7 @@ export async function handlePostExtensionDraftAnswer(
 
 /**
  * Saves a candidate-finalized open-ended ATS answer into `career_memories`
- * with kind="reusable_answer", provenance="autofill_learned", status="verified".
+ * with kind="experience_story", provenance="autofill_learned", status="verified".
  */
 export async function handlePostExtensionLearnAnswer(
   request: NextRequest,
@@ -1273,7 +1237,7 @@ export async function handlePostExtensionLearnAnswer(
   let validated;
   try {
     validated = validateCareerMemoryPayload({
-      kind: "reusable_answer",
+      kind: "experience_story",
       questionPrompt,
       answer,
       skills: body.skills,
@@ -1289,15 +1253,15 @@ export async function handlePostExtensionLearnAnswer(
 
   const insertPayload: TableInsert<"career_memories"> = {
     user_id: auth.userId,
-    kind: "reusable_answer",
-    title: null,
-    linked_company: null,
-    linked_role: null,
-    context: null,
-    actions_and_decisions: null,
+    kind: validated.kind,
+    title: validated.title,
+    linked_company: validated.linkedCompany,
+    linked_role: validated.linkedRole,
+    context: validated.context,
+    actions_and_decisions: validated.actionsAndDecisions,
     question_prompt: validated.questionPrompt,
     answer: validated.answer,
-    verified_metrics: [] as unknown as Json,
+    verified_metrics: validated.verifiedMetrics as unknown as Json,
     skills: validated.skills,
     provenance: "autofill_learned",
     status: "verified",

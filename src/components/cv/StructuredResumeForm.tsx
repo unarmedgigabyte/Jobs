@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useState, type KeyboardEvent } from "react";
+import { memo, useState } from "react";
 import Link from "next/link";
 import {
   createEmptyCertificationEntry,
@@ -8,7 +8,12 @@ import {
   createEmptyExperienceEntry,
   createEmptyProjectEntry,
 } from "@/lib/cv-workspace";
-import { parseSkillsInput } from "@/lib/onboarding";
+import {
+  appendEmptyBullet,
+  expandSectionOnAdd,
+  updateBulletAt,
+  type CvItemRemovalEvent,
+} from "@/lib/cv-editor-state";
 import {
   formatResumeLanguageLine,
   projectLanguagesForResume,
@@ -27,6 +32,7 @@ import {
 } from "@/lib/structured-inputs";
 import { LocationSearchInput } from "@/components/geo";
 import { BilingualCombobox, MonthYearPicker } from "@/components/forms";
+import { TechnicalSkillsInput } from "./TechnicalSkillsInput";
 
 export type StructuredResumeSectionKey =
   | "contact"
@@ -40,9 +46,11 @@ export type StructuredResumeSectionKey =
 export interface StructuredResumeFormProps {
   value: StructuredResumeContent;
   onChange: (next: StructuredResumeContent) => void;
+  onItemRemoved?: (event: CvItemRemovalEvent) => void;
   visibleSections?: StructuredResumeSectionKey[];
   compact?: boolean;
   candidateLanguages?: readonly LanguageProficiencyEntry[];
+  initialCollapsedSections?: Partial<Record<StructuredResumeSectionKey, boolean>>;
 }
 
 const ALL_SECTIONS: StructuredResumeSectionKey[] = [
@@ -62,14 +70,15 @@ const LABEL_CLASS = "mb-1 block text-[11px] font-semibold uppercase tracking-wid
 export const StructuredResumeForm = memo(function StructuredResumeForm({
   value,
   onChange,
+  onItemRemoved,
   visibleSections = ALL_SECTIONS,
   compact = false,
   candidateLanguages,
+  initialCollapsedSections,
 }: StructuredResumeFormProps) {
-  const [skillDraft, setSkillDraft] = useState("");
   const [collapsedSections, setCollapsedSections] = useState<
     Partial<Record<StructuredResumeSectionKey, boolean>>
-  >({});
+  >(() => ({ ...(initialCollapsedSections ?? {}) }));
   const [previousEndDates, setPreviousEndDates] = useState<Record<string, string>>({});
 
   const show = (key: StructuredResumeSectionKey) => visibleSections.includes(key);
@@ -87,29 +96,17 @@ export const StructuredResumeForm = memo(function StructuredResumeForm({
     });
   };
 
-  const handleAddSkills = () => {
-    const incoming = parseSkillsInput(skillDraft);
-    if (incoming.length === 0) return;
-    const existingLower = new Set(value.skills.map((s) => s.toLowerCase()));
-    const merged = [...value.skills];
-    for (const skill of incoming) {
-      if (!existingLower.has(skill.toLowerCase())) {
-        existingLower.add(skill.toLowerCase());
-        merged.push(skill);
-      }
-    }
-    onChange({ ...value, skills: merged });
-    setSkillDraft("");
-  };
-
-  const handleSkillKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter" || e.key === ",") {
-      e.preventDefault();
-      handleAddSkills();
-    }
+  const handleAddSkills = (nextSkills: string[]) => {
+    setCollapsedSections((prev) => expandSectionOnAdd(prev, "skills"));
+    onChange({ ...value, skills: nextSkills });
   };
 
   const removeSkill = (skillToRemove: string) => {
+    onItemRemoved?.({
+      kind: "skill",
+      itemName: skillToRemove,
+      previousStructured: value,
+    });
     onChange({
       ...value,
       skills: value.skills.filter((s) => s !== skillToRemove),
@@ -128,6 +125,7 @@ export const StructuredResumeForm = memo(function StructuredResumeForm({
   };
 
   const addExperience = () => {
+    setCollapsedSections((prev) => expandSectionOnAdd(prev, "experience"));
     onChange({
       ...value,
       experience: [
@@ -139,6 +137,11 @@ export const StructuredResumeForm = memo(function StructuredResumeForm({
 
   const removeExperience = (index: number) => {
     const removed = value.experience[index];
+    onItemRemoved?.({
+      kind: "experience",
+      itemName: removed?.title || removed?.company,
+      previousStructured: value,
+    });
     const removedKey = removed?.id || `exp-${index}`;
     setPreviousEndDates((prev) => {
       if (!(removedKey in prev)) return prev;
@@ -155,19 +158,25 @@ export const StructuredResumeForm = memo(function StructuredResumeForm({
   const updateExperienceBullet = (expIdx: number, bulletIdx: number, text: string) => {
     const entry = value.experience[expIdx];
     if (!entry) return;
-    const bullets = entry.bullets.map((b, i) => (i === bulletIdx ? text : b));
-    updateExperience(expIdx, { bullets });
+    updateExperience(expIdx, {
+      bullets: updateBulletAt(entry.bullets, bulletIdx, text),
+    });
   };
 
   const addExperienceBullet = (expIdx: number) => {
     const entry = value.experience[expIdx];
     if (!entry) return;
-    updateExperience(expIdx, { bullets: [...entry.bullets, ""] });
+    setCollapsedSections((prev) => expandSectionOnAdd(prev, "experience"));
+    updateExperience(expIdx, { bullets: appendEmptyBullet(entry.bullets) });
   };
 
   const removeExperienceBullet = (expIdx: number, bulletIdx: number) => {
     const entry = value.experience[expIdx];
     if (!entry) return;
+    onItemRemoved?.({
+      kind: "bullet",
+      previousStructured: value,
+    });
     const nextBullets = entry.bullets.filter((_, i) => i !== bulletIdx);
     updateExperience(expIdx, { bullets: nextBullets.length > 0 ? nextBullets : [""] });
   };
@@ -184,6 +193,7 @@ export const StructuredResumeForm = memo(function StructuredResumeForm({
   };
 
   const addEducation = () => {
+    setCollapsedSections((prev) => expandSectionOnAdd(prev, "education"));
     onChange({
       ...value,
       education: [
@@ -194,6 +204,12 @@ export const StructuredResumeForm = memo(function StructuredResumeForm({
   };
 
   const removeEducation = (index: number) => {
+    const removed = value.education[index];
+    onItemRemoved?.({
+      kind: "education",
+      itemName: removed?.school || removed?.degree,
+      previousStructured: value,
+    });
     onChange({
       ...value,
       education: value.education.filter((_, idx) => idx !== index),
@@ -212,6 +228,7 @@ export const StructuredResumeForm = memo(function StructuredResumeForm({
   };
 
   const addProject = () => {
+    setCollapsedSections((prev) => expandSectionOnAdd(prev, "projects"));
     onChange({
       ...value,
       projects: [
@@ -222,6 +239,12 @@ export const StructuredResumeForm = memo(function StructuredResumeForm({
   };
 
   const removeProject = (index: number) => {
+    const removed = value.projects[index];
+    onItemRemoved?.({
+      kind: "project",
+      itemName: removed?.name,
+      previousStructured: value,
+    });
     onChange({
       ...value,
       projects: value.projects.filter((_, idx) => idx !== index),
@@ -231,19 +254,25 @@ export const StructuredResumeForm = memo(function StructuredResumeForm({
   const updateProjectBullet = (projIdx: number, bulletIdx: number, text: string) => {
     const entry = value.projects[projIdx];
     if (!entry) return;
-    const bullets = entry.bullets.map((b, i) => (i === bulletIdx ? text : b));
-    updateProject(projIdx, { bullets });
+    updateProject(projIdx, {
+      bullets: updateBulletAt(entry.bullets, bulletIdx, text),
+    });
   };
 
   const addProjectBullet = (projIdx: number) => {
     const entry = value.projects[projIdx];
     if (!entry) return;
-    updateProject(projIdx, { bullets: [...entry.bullets, ""] });
+    setCollapsedSections((prev) => expandSectionOnAdd(prev, "projects"));
+    updateProject(projIdx, { bullets: appendEmptyBullet(entry.bullets) });
   };
 
   const removeProjectBullet = (projIdx: number, bulletIdx: number) => {
     const entry = value.projects[projIdx];
     if (!entry) return;
+    onItemRemoved?.({
+      kind: "bullet",
+      previousStructured: value,
+    });
     const nextBullets = entry.bullets.filter((_, i) => i !== bulletIdx);
     updateProject(projIdx, { bullets: nextBullets.length > 0 ? nextBullets : [""] });
   };
@@ -262,6 +291,7 @@ export const StructuredResumeForm = memo(function StructuredResumeForm({
   };
 
   const addCertification = () => {
+    setCollapsedSections((prev) => expandSectionOnAdd(prev, "certifications"));
     onChange({
       ...value,
       certifications: [
@@ -272,6 +302,12 @@ export const StructuredResumeForm = memo(function StructuredResumeForm({
   };
 
   const removeCertification = (index: number) => {
+    const removed = certifications[index];
+    onItemRemoved?.({
+      kind: "certification",
+      itemName: removed?.name || removed?.issuer,
+      previousStructured: value,
+    });
     onChange({
       ...value,
       certifications: certifications.filter((_, idx) => idx !== index),
@@ -419,23 +455,10 @@ export const StructuredResumeForm = memo(function StructuredResumeForm({
 
           {!collapsedSections.skills && (
             <div className="mt-3 space-y-3">
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={skillDraft}
-                  onChange={(e) => setSkillDraft(e.target.value)}
-                  onKeyDown={handleSkillKeyDown}
-                  placeholder="Add skill (e.g. SQL, dbt, C++, Power BI) and press Enter"
-                  className={INPUT_CLASS}
-                />
-                <button
-                  type="button"
-                  onClick={handleAddSkills}
-                  className="shrink-0 rounded-xl bg-sky-soft px-3.5 py-2 text-xs font-semibold text-sky-deep transition-colors hover:bg-sky-deep hover:text-white"
-                >
-                  + Add
-                </button>
-              </div>
+              <TechnicalSkillsInput
+                existingSkills={value.skills}
+                onAddSkills={handleAddSkills}
+              />
 
               {value.skills.length > 0 ? (
                 <div className="flex flex-wrap gap-1.5">

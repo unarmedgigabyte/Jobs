@@ -107,26 +107,27 @@ test("Slice 1: PdfExportBar renders strictly two thin lines (Line 1 editable .pd
     /<input[^>]*data-testid="pdf-filename-input"[^>]*value="Sofía Garza - Nubank - Staff Data Analyst\.pdf"/
   );
 
-  // Line 2: select dropdown with exact 4 options + Download PDF button only
+  // Line 2: 3 inline filename preset buttons + Download PDF button on the same line (no Custom button)
   assert.match(html, /data-testid="pdf-export-line-2"/);
-  assert.match(html, /<select[^>]*id="pdf-template"/);
-  assert.match(html, /<option[^>]*value="name-role"[^>]*>Name - Role<\/option>/);
-  assert.match(html, /<option[^>]*value="name-company-role"[^>]*>Name - Company - Role<\/option>/);
-  assert.match(html, /<option[^>]*value="name-resume"[^>]*>Name - Resume<\/option>/);
-  assert.match(html, /<option[^>]*value="custom"[^>]*>Custom<\/option>/);
+  assert.match(html, /data-testid="pdf-filename-presets"/);
+  assert.equal(html.includes('<select'), false, "Filename format dropdown must be replaced with inline buttons");
+  assert.match(html, /data-testid="pdf-filename-preset-name-role"[^>]*>Name - Role<\/button>/);
+  assert.match(html, /data-testid="pdf-filename-preset-name-company-role"[^>]*>Name - Company - Role<\/button>/);
+  assert.match(html, /data-testid="pdf-filename-preset-name-resume"[^>]*>Name - Resume<\/button>/);
+  assert.equal(html.includes('data-testid="pdf-filename-preset-custom"'), false, "Custom preset button must be removed");
   assert.match(html, /Download PDF/);
 
   // Removed clutter must NOT exist (even when profile has originalDocxPath)
-  assert.equal(html.includes('role="radiogroup"'), false, "Must remove 4-button filename radio grid");
+  assert.equal(html.includes('role="radiogroup"'), false, "Must not render old 4-button radio grid");
   assert.equal(html.includes("Preview / Edit Styled Layout"), false, "Must remove Preview / Edit Styled Layout button");
   assert.equal(html.includes("Download Patched .docx"), false, "Must remove Download Patched .docx button");
   assert.equal(html.includes("Letter (8.5×11)"), false, "Must not render Letter/A4 toggle");
   assert.equal(html.includes("A4"), false, "Must not render A4 toggle");
   assert.equal(html.includes("sofia_garza_cv_final_v3"), false, "Must prefer contact.fullName over profile.name");
 
-  // Exactly 1 button inside the 2-line bar: Download PDF
+  // Exactly 4 buttons inside the 2-line bar: 3 filename presets + Download PDF
   const buttons = html.match(/<button\b/g) ?? [];
-  assert.equal(buttons.length, 1, `Expected strictly 1 button (Download PDF), got ${buttons.length}`);
+  assert.equal(buttons.length, 4, `Expected 3 filename preset buttons + Download PDF (4 total), got ${buttons.length}`);
 
   // 2. Switching initialTemplate updates Line 1 editable filename input value
   const htmlNameResume = renderToStaticMarkup(
@@ -240,11 +241,11 @@ test("Slice 2: CvSplitEditor keeps top workspace bar intact, compresses right ex
   assert.ok(html.includes("Tailor for Job"), "Top workspace bar must keep Tailor for Job");
   assert.ok(html.includes("Update to profile"), "Top workspace bar must keep Update to profile");
 
-  // Split grid allocates ~40% left / ~60% right (2fr / 3fr)
+  // Split grid allocates ~35% left / ~65% right preview width
   assert.match(
     html,
-    /data-testid="cv-split-grid"[^>]*class="[^"]*minmax\(0,2fr\)_minmax\(0,3fr\)/,
-    "Split editor grid must allocate ~40% left / ~60% right preview width"
+    /data-testid="cv-split-grid"[^>]*class="[^"]*minmax\(0,35fr\)_minmax\(0,65fr\)/,
+    "Split editor grid must allocate ~35% left / ~65% right preview width"
   );
 
   // Right export header is strictly the thin 2-line card (no Letter/A4, no helper text, no HTML/DOCX buttons)
@@ -257,8 +258,14 @@ test("Slice 2: CvSplitEditor keeps top workspace bar intact, compresses right ex
   assert.match(headerHtml, /data-testid="pdf-export-line-1"/);
   assert.match(headerHtml, /data-testid="pdf-export-line-2"/);
   assert.match(headerHtml, /data-testid="pdf-filename-input"/);
-  assert.match(headerHtml, /<select[^>]*id="pdf-template"/);
+  assert.match(headerHtml, /data-testid="pdf-filename-presets"/);
   assert.match(headerHtml, /Download PDF/);
+
+  // US Letter badge must NOT appear at the top of the CV canvas, and inline editing IS active in CvSplitEditor
+  assert.equal(html.includes("US Letter (8.5"), false, "Must remove US Letter badge at the top of the CV");
+  assert.equal(html.includes('data-testid="cv-single-page-guide"'), false, "Must remove US Letter page badge");
+  assert.match(html, /data-inline-editable="true"/);
+  assert.match(html, /contenteditable="true"/i);
 
   assert.equal(headerHtml.includes('aria-label="Paper size"'), false, "Must remove Letter/A4 toggle");
   assert.equal(headerHtml.includes("A4"), false, "Must remove A4 label from export header");
@@ -670,6 +677,28 @@ test("Slice 4: handleDownloadResumePdf exports 100% WYSIWYG style-matched US Let
   } finally {
     await editedParser.destroy();
   }
+
+  // 3. Single-column PDF with right-aligned dates must stay single-column (not false-positive two-column)
+  const { extractPdfStyleProfile } = await import("../src/lib/pdf/style-dna");
+  const singleColDoc = new jsPDF({ unit: "pt", format: "letter" });
+  singleColDoc.setFont("helvetica", "bold");
+  singleColDoc.setFontSize(16);
+  singleColDoc.text("CARLOS MENDOZA", 40, 50);
+  singleColDoc.setFont("helvetica", "normal");
+  singleColDoc.setFontSize(9.5);
+  singleColDoc.text("Senior Data Analyst - Nubank", 40, 110);
+  singleColDoc.text("Jan 2022 - Present", 495, 110);
+  singleColDoc.text("Data Analyst - Konfio", 40, 180);
+  singleColDoc.text("May 2019 - Dec 2021", 495, 180);
+  singleColDoc.text("B.S. Mathematics - UNAM", 40, 260);
+  singleColDoc.text("2015 - 2019", 515, 260);
+  const singleColStyle = extractPdfStyleProfile(Buffer.from(singleColDoc.output("arraybuffer")));
+  assert.equal(
+    singleColStyle.layout,
+    "single-column",
+    "Right-aligned dates on a single-column resume must never trigger two-column layout"
+  );
+  assert.equal(singleColStyle.baseFontSizePt, 9.5);
 });
 
 test("Slice 5 Regression (Spec a.1): Stage 2 TailoringSessionDrawer & TailoringSessionWorkspace render read-only style-matched US Letter PaperResumeCanvas with no dead inline-edit copy or deprecated props", async () => {
@@ -718,13 +747,22 @@ test("Slice 5 Regression (Spec a.1): Stage 2 TailoringSessionDrawer & TailoringS
     false,
     "TailoringSessionDrawer must remove dead onPaperEdit prop"
   );
+  const reviewViewSrc = readFileSync(
+    path.join(process.cwd(), "src", "components", "cv", "PdfReviewAndApplyView.tsx"),
+    "utf8"
+  );
   assert.match(
     drawerSrc,
-    /<PaperResumeCanvas[\s\S]*?structuredContent=\{tailoredStructured\}[\s\S]*?styleProfile=\{styleProfile\}/,
-    "Stage 2 PaperResumeCanvas must receive structuredContent and styleProfile"
+    /<PdfReviewAndApplyView[\s\S]*?tailoredStructured=\{tailoredStructured\}[\s\S]*?styleProfile=\{/,
+    "Stage 2 TailoringSessionDrawer must mount PdfReviewAndApplyView with tailoredStructured and styleProfile"
+  );
+  assert.match(
+    reviewViewSrc,
+    /<PaperResumeCanvas[\s\S]*?structuredContent=\{tailoredStructured\}[\s\S]*?styleProfile=\{effectiveStyle\}/,
+    "PdfReviewAndApplyView PaperResumeCanvas must receive structuredContent and styleProfile"
   );
 
-  // TailoringSessionWorkspace removes stale inline-edit copy & no-op onChange
+  // TailoringSessionWorkspace removes stale inline-edit copy & mounts PdfReviewAndApplyView
   assert.equal(
     workspaceSrc.includes("click any bullet to inline-edit"),
     false,
@@ -733,12 +771,12 @@ test("Slice 5 Regression (Spec a.1): Stage 2 TailoringSessionDrawer & TailoringS
   assert.equal(
     workspaceSrc.includes("Edit on Paper Canvas"),
     false,
-    "TailoringSessionWorkspace must not advertise inline editing on PaperResumeCanvas"
+    "TailoringSessionWorkspace must not advertise legacy paper-canvas toggle copy"
   );
   assert.match(
     workspaceSrc,
-    /<PaperResumeCanvas[\s\S]*?structuredContent=\{[\s\S]*?styleProfile=\{/,
-    "TailoringSessionWorkspace PaperResumeCanvas must pass structuredContent and styleProfile"
+    /<PdfReviewAndApplyView[\s\S]*?tailoredStructured=\{[\s\S]*?styleProfile=\{/,
+    "TailoringSessionWorkspace Stage 2 must mount PdfReviewAndApplyView with tailoredStructured and styleProfile"
   );
 });
 

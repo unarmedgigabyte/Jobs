@@ -7,11 +7,13 @@ import {
 } from "./zip-codec";
 import {
   DEFAULT_PDF_STYLE_PROFILE,
+  clampComfortableMarginPt,
   hexToRgb,
   type PdfFontFamilyClass,
   type PdfHeadingStyle,
   type PdfLayoutMode,
   type PdfPageSize,
+  type PdfSpacingDensity,
   type PdfStyleProfile,
 } from "./style-profile";
 import {
@@ -187,11 +189,11 @@ export function extractDocxStyleProfile(docxBuffer: Buffer): PdfStyleProfile {
       }
     }
 
-    // 4. Margins (<w:pgMar w:left="..." .../> in twips)
+    // 4. Margins (<w:pgMar w:left="..." .../> in twips), floored to comfortable minimum
     let marginPt: number | undefined;
     const pgMarMatch = docXml.match(/<w:pgMar\b[^>]*w:left="(\d+)"/);
     if (pgMarMatch) {
-      marginPt = Math.max(18, Math.min(90, Math.round(Number(pgMarMatch[1]) / 20)));
+      marginPt = clampComfortableMarginPt(Math.round(Number(pgMarMatch[1]) / 20));
     }
 
     // 5. Base font size (<w:sz w:val="..."/> in half-points)
@@ -218,14 +220,85 @@ export function extractDocxStyleProfile(docxBuffer: Buffer): PdfStyleProfile {
     const layout: PdfLayoutMode =
       hasTwoColSection || gridCols.length === 2 ? "two-column" : "single-column";
 
-    // 7. Heading style
-    let headingStyle: PdfHeadingStyle = "clean-bold";
-    if (/<w:pBdr>[\s\S]*?<w:left\b/.test(docXml) || /<w:shd\b[^>]*w:fill="[0-9a-fA-F]{6}"/.test(docXml)) {
-      headingStyle = "accent-bar";
-    } else if (/<w:pBdr>[\s\S]*?<w:bottom\b/.test(docXml)) {
+    // 7. Heading style — inspect BOTH document.xml and styles.xml for paragraph/table borders and chromatic shading
+    const hasVisibleBorderSide = (xml: string, containerTag: string, sidePattern: string): boolean => {
+      const containerRe = new RegExp(`<${containerTag}\\b[^>]*>([\\s\\S]*?)<\\/${containerTag}>`, "g");
+      let cm: RegExpExecArray | null;
+      while ((cm = containerRe.exec(xml)) !== null) {
+        const sideRe = new RegExp(`<w:(?:${sidePattern})\\b([^>]*)>`, "g");
+        let sm: RegExpExecArray | null;
+        while ((sm = sideRe.exec(cm[1])) !== null) {
+          const attrs = sm[1];
+          const valMatch = attrs.match(/w:val="([^"]+)"/i);
+          const val = valMatch?.[1]?.toLowerCase() ?? "single";
+          if (val !== "none" && val !== "nil") {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+
+    const hasChromaticShading = (xml: string): boolean => {
+      const shdRe = /<w:shd\b[^>]*w:fill="([0-9a-fA-F]{6})"/g;
+      let sm: RegExpExecArray | null;
+      while ((sm = shdRe.exec(xml)) !== null) {
+        const hex = normalizeDocxHexColor(sm[1]);
+        if (hex && isChromaticAccent(hex)) return true;
+      }
+      return false;
+    };
+
+    const hasParagraphBottomRule = hasVisibleBorderSide(combinedXml, "w:pBdr", "bottom");
+    const hasTableBottomRule =
+      hasVisibleBorderSide(combinedXml, "w:tcBorders", "bottom") ||
+      hasVisibleBorderSide(combinedXml, "w:tblBorders", "bottom|insideH");
+    const hasDrawingRule = /<(?:a:ln|v:line)\b/.test(docXml);
+    const hasHorizontalDivider =
+      hasParagraphBottomRule || hasTableBottomRule || hasDrawingRule;
+
+    const hasLeftAccentBar =
+      hasVisibleBorderSide(combinedXml, "w:pBdr", "left") ||
+      hasChromaticShading(docXml);
+
+    // Default uncertain uploads to uppercase-rule (matching newly created CVs)
+    let headingStyle: PdfHeadingStyle = "uppercase-rule";
+    if (hasHorizontalDivider) {
       headingStyle = "uppercase-rule";
+    } else if (hasLeftAccentBar) {
+      headingStyle = "accent-bar";
     } else if (/<w:jc\b[^>]*w:val="center"/.test(docXml)) {
       headingStyle = "centered";
+    }
+
+    // 8. Spacing density from <w:spacing w:line="..." w:after="..."/>
+    let spacingDensity: PdfSpacingDensity = "normal";
+    const lineValues: number[] = [];
+    const afterValues: number[] = [];
+    const spacingRe = /<w:spacing\b([^>]*)\/?>/g;
+    while ((m = spacingRe.exec(combinedXml)) !== null) {
+      const attrs = m[1];
+      const lineMatch = attrs.match(/w:line="(\d+)"/);
+      if (lineMatch) lineValues.push(Number(lineMatch[1]));
+      const afterMatch = attrs.match(/w:after="(\d+)"/);
+      if (afterMatch) afterValues.push(Number(afterMatch[1]));
+    }
+    const median = (arr: number[]) => {
+      if (arr.length === 0) return null;
+      const sorted = [...arr].sort((a, b) => a - b);
+      return sorted[Math.floor(sorted.length / 2)];
+    };
+    const medLine = median(lineValues);
+    const medAfter = median(afterValues);
+    if ((medLine !== null && medLine >= 312) || (medAfter !== null && medAfter >= 180)) {
+      spacingDensity = "relaxed";
+    } else if (
+      medLine !== null &&
+      medLine > 0 &&
+      medLine <= 220 &&
+      (medAfter === null || medAfter <= 40)
+    ) {
+      spacingDensity = "compact";
     }
 
     return {
@@ -235,6 +308,7 @@ export function extractDocxStyleProfile(docxBuffer: Buffer): PdfStyleProfile {
       fontFamily,
       layout,
       headingStyle,
+      spacingDensity,
       pageSize,
       ...(primaryFontName ? { primaryFontName } : {}),
       ...(marginPt !== undefined ? { marginPt } : {}),

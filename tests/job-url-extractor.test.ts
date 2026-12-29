@@ -264,7 +264,19 @@ test("Slice 2: extracts Greenhouse, Lever, Ashby, Workable, SmartRecruiters, and
       });
     }
 
-    // Workable public widget API
+    // Workable lightweight single-job v2 API
+    if (url === "https://apply.workable.com/api/v2/accounts/bitso/jobs/AB12CD34") {
+      return Response.json({
+        title: "Data Scientist",
+        published: "2026-04-08",
+        company: { name: "Bitso" },
+        location: { city: "Mexico City", country: "Mexico" },
+        url: "https://apply.workable.com/bitso/j/AB12CD34/",
+        description: "<p>Build risk models in Python and SQL.</p>",
+      });
+    }
+
+    // Workable public widget API (fallback)
     if (url === "https://apply.workable.com/api/v1/widget/accounts/bitso?details=true") {
       return Response.json({
         name: "Bitso",
@@ -677,4 +689,68 @@ test("Slice 4: POST /api/jobs/manual preserves extracted employer postedAt and u
   const afterUpdate = upsertJobPostingInFeed(withNew, updatedJob);
   assert.equal(afterUpdate.length, 2);
   assert.equal(afterUpdate[0].title, "Senior Data Analyst");
+});
+
+test("Slice 5: HTTP 429 retries with backoff, falls back from ATS API 429 to HTML/JSON-LD, and maps persistent 429 to blocked Extension capture", async () => {
+  // 1. Transient 429 on first ATS API attempt succeeds on retry
+  let retryAttempts = 0;
+  const retryFetch = (async () => {
+    retryAttempts += 1;
+    if (retryAttempts === 1) {
+      return new Response("Too Many Requests", { status: 429, headers: { "retry-after": "0" } });
+    }
+    return Response.json({
+      title: "Staff Data Engineer",
+      company_name: "Stripe",
+      location: { name: "Mexico City" },
+      content: "<p>Build streaming data pipelines with SQL, Python, and Spark.</p>",
+    });
+  }) as typeof fetch;
+
+  const retried = await extractJobFromUrl("https://boards.greenhouse.io/stripe/jobs/999", {
+    dnsLookup: publicDns,
+    fetchImpl: retryFetch,
+    retryDelayMs: 0,
+  });
+  assert.equal(retried.status, "extracted");
+  assert.equal(retried.job.title, "Staff Data Engineer");
+  assert.equal(retryAttempts, 2);
+
+  // 2. Persistent ATS API 429 falls back cleanly to HTML page JSON-LD extraction
+  const fallbackFetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("api.ashbyhq.com")) {
+      return new Response("Rate limited", { status: 429 });
+    }
+    return new Response(
+      `<!doctype html><html><head><script type="application/ld+json">${JSON.stringify({
+        "@context": "https://schema.org",
+        "@type": "JobPosting",
+        title: "Analytics Engineer",
+        hiringOrganization: { "@type": "Organization", name: "Kavak" },
+        jobLocation: { address: { addressLocality: "Mexico City", addressCountry: "MX" } },
+        description: "<p>Own dbt transformation layers and Snowflake models.</p>",
+      })}</script></head><body><h1>Analytics Engineer</h1></body></html>`,
+      { status: 200, headers: { "content-type": "text/html" } }
+    );
+  }) as typeof fetch;
+
+  const fellBack = await extractJobFromUrl("https://jobs.ashbyhq.com/kavak/role-429", {
+    dnsLookup: publicDns,
+    fetchImpl: fallbackFetch,
+    retryDelayMs: 0,
+  });
+  assert.equal(fellBack.status, "extracted");
+  assert.equal(fellBack.job.title, "Analytics Engineer");
+  assert.equal(fellBack.job.company, "Kavak");
+
+  // 3. Persistent 429 on BOTH ATS API and HTML maps to blocked (never raw 'ATS API returned HTTP 429.')
+  const all429Fetch = (async () => new Response("Rate limited", { status: 429 })) as typeof fetch;
+  const blockedRes = await extractJobFromUrl("https://apply.workable.com/nubank/j/ABC123/", {
+    dnsLookup: publicDns,
+    fetchImpl: all429Fetch,
+    retryDelayMs: 0,
+  });
+  assert.equal(blockedRes.status, "blocked");
+  assert.ok(!blockedRes.reason.includes("ATS API returned HTTP 429"));
 });

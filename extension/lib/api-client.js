@@ -505,119 +505,6 @@ export async function fetchActiveResumePdf(
 }
 
 /**
- * Drafts or iteratively refines an open-ended ATS application answer on the
- * FlowFRU server using verified Career Memory + server-encrypted BYOK Key.
- */
-export async function draftOpenEndedAnswer(deps, params = {}) {
-  const conn = await requireConnection(deps.chromeApi);
-  if (!conn.ok) return conn;
-
-  const question = typeof params.question === "string" ? params.question.trim() : "";
-  if (!question) {
-    return {
-      ok: false,
-      code: "INVALID_INPUT",
-      error: "Question text is required to draft an answer.",
-    };
-  }
-
-  const instruction =
-    typeof params.refinementInstruction === "string" && params.refinementInstruction.trim()
-      ? params.refinementInstruction.trim()
-      : typeof params.userInstruction === "string" && params.userInstruction.trim()
-        ? params.userInstruction.trim()
-        : "";
-
-  const body = {
-    question,
-    ...(typeof params.jobTitle === "string" && params.jobTitle.trim()
-      ? { jobTitle: params.jobTitle.trim() }
-      : {}),
-    ...(typeof params.company === "string" && params.company.trim()
-      ? { company: params.company.trim() }
-      : {}),
-    ...(typeof params.jobDescription === "string" && params.jobDescription.trim()
-      ? { jobDescription: params.jobDescription.trim() }
-      : {}),
-    ...(typeof params.previousDraft === "string" && params.previousDraft.trim()
-      ? { previousDraft: params.previousDraft.trim() }
-      : {}),
-    ...(instruction ? { refinementInstruction: instruction } : {}),
-    ...(typeof params.maxLength === "number" && params.maxLength > 0
-      ? { maxLength: params.maxLength }
-      : {}),
-    ...(typeof params.wordLimit === "number" && params.wordLimit > 0
-      ? { wordLimit: params.wordLimit }
-      : {}),
-  };
-
-  const res = await requestExtensionApi(deps, {
-    appBaseUrl: conn.config.appBaseUrl,
-    token: conn.config.extensionToken,
-    path: "/api/extension/draft-answer",
-    method: "POST",
-    body,
-  });
-
-  if (!res.ok) return res;
-
-  return {
-    ok: true,
-    draft: typeof res.data?.draft === "string" ? res.data.draft : "",
-    provider: typeof res.data?.provider === "string" ? res.data.provider : null,
-    model: typeof res.data?.model === "string" ? res.data.model : null,
-    usage: res.data?.usage ?? null,
-    groundedMemories: Array.isArray(res.data?.groundedMemories)
-      ? res.data.groundedMemories
-      : [],
-  };
-}
-
-/**
- * Persists a candidate-finalized open-ended ATS answer into FlowFRU Career Memory
- * (`kind: "reusable_answer"`, `provenance: "autofill_learned"`, `status: "verified"`).
- */
-export async function learnOpenEndedAnswer(deps, params = {}) {
-  const conn = await requireConnection(deps.chromeApi);
-  if (!conn.ok) return conn;
-
-  const questionPrompt =
-    typeof params.questionPrompt === "string" && params.questionPrompt.trim()
-      ? params.questionPrompt.trim()
-      : typeof params.question === "string" && params.question.trim()
-        ? params.question.trim()
-        : "";
-  const answer = typeof params.answer === "string" ? params.answer.trim() : "";
-
-  if (!questionPrompt || !answer) {
-    return {
-      ok: false,
-      code: "INVALID_INPUT",
-      error: "Both question prompt and finalized answer are required to save to Career Memory.",
-    };
-  }
-
-  const res = await requestExtensionApi(deps, {
-    appBaseUrl: conn.config.appBaseUrl,
-    token: conn.config.extensionToken,
-    path: "/api/extension/learn-answer",
-    method: "POST",
-    body: {
-      questionPrompt,
-      answer,
-      ...(Array.isArray(params.skills) ? { skills: params.skills } : {}),
-    },
-  });
-
-  if (!res.ok) return res;
-
-  return {
-    ok: true,
-    memory: res.data?.memory ?? null,
-  };
-}
-
-/**
  * Sends an explicit user-captured Web AI payload (`newCareerMemories[]` and/or
  * `tailoredResume`) from gemini.google.com, chatgpt.com, or claude.ai to
  * FlowFRU's authenticated import endpoint for review. Never writes to local
@@ -770,25 +657,78 @@ export async function uploadPendingTailoredCv(deps, params = {}) {
     body,
   });
 
-  if (!res.ok) return res;
+  if (!res.ok) {
+    if (
+      res.status === 409 &&
+      res.data?.code === "RESUME_PROFILE_LIMIT_REACHED"
+    ) {
+      return {
+        ok: true,
+        saved: false,
+        needsSlotSelection: true,
+        code: "RESUME_PROFILE_LIMIT_REACHED",
+        message:
+          typeof res.data?.message === "string" && res.data.message.trim()
+            ? res.data.message.trim()
+            : "All 5 Resume Profile slots are full. Choose which CV slot to replace in FlowFRU.",
+        maxProfiles:
+          typeof res.data?.maxProfiles === "number" ? res.data.maxProfiles : 5,
+        profiles: Array.isArray(res.data?.profiles) ? res.data.profiles : [],
+        activeProfileId: res.data?.activeProfileId ?? null,
+        pending: res.data?.pending ?? null,
+        memoryCount:
+          typeof res.data?.memoryCount === "number"
+            ? res.data.memoryCount
+            : Array.isArray(res.data?.pending?.newCareerMemories)
+              ? res.data.pending.newCareerMemories.length
+              : 0,
+        warnings: Array.isArray(res.data?.warnings) ? res.data.warnings : [],
+        lockedFieldViolations: Array.isArray(res.data?.lockedFieldViolations)
+          ? res.data.lockedFieldViolations
+          : [],
+        reviewUrl:
+          typeof res.data?.reviewUrl === "string" && res.data.reviewUrl
+            ? res.data.reviewUrl
+            : `${conn.config.appBaseUrl}/dashboard`,
+        appBaseUrl: conn.config.appBaseUrl,
+      };
+    }
+    return res;
+  }
 
   return {
     ok: true,
+    saved: res.data?.saved !== false,
+    needsSlotSelection: Boolean(res.data?.needsSlotSelection),
     message:
       typeof res.data?.message === "string" && res.data.message.trim()
         ? res.data.message.trim()
-        : "CV info saved",
+        : "Tailored CV saved",
+    savedProfile: res.data?.savedProfile ?? null,
+    profiles: Array.isArray(res.data?.profiles) ? res.data.profiles : [],
+    activeProfileId: res.data?.activeProfileId ?? null,
+    profileSynced: Boolean(res.data?.profileSynced),
+    savedMemories: Array.isArray(res.data?.savedMemories)
+      ? res.data.savedMemories
+      : [],
     pending: res.data?.pending ?? null,
     memoryCount:
       typeof res.data?.memoryCount === "number"
         ? res.data.memoryCount
-        : Array.isArray(res.data?.pending?.newCareerMemories)
-          ? res.data.pending.newCareerMemories.length
+        : Array.isArray(res.data?.savedMemories)
+          ? res.data.savedMemories.length
           : 0,
+    resumeChanges: Array.isArray(res.data?.resumeChanges)
+      ? res.data.resumeChanges
+      : [],
     warnings: Array.isArray(res.data?.warnings) ? res.data.warnings : [],
     lockedFieldViolations: Array.isArray(res.data?.lockedFieldViolations)
       ? res.data.lockedFieldViolations
       : [],
+    reviewUrl:
+      typeof res.data?.reviewUrl === "string" && res.data.reviewUrl
+        ? res.data.reviewUrl
+        : `${conn.config.appBaseUrl}/cv-customizer?review=tailored`,
     appBaseUrl: conn.config.appBaseUrl,
   };
 }

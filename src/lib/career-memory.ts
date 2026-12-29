@@ -94,6 +94,7 @@ export interface CareerMemorySupabaseClient {
 
 export interface CareerMemoryDeps {
   supabase?: CareerMemorySupabaseClient;
+  user?: { id: string; email?: string | null };
 }
 
 export async function resolveCareerMemorySupabase(
@@ -104,8 +105,12 @@ export async function resolveCareerMemorySupabase(
 }
 
 export async function requireCareerMemoryUser(
-  supabase: CareerMemorySupabaseClient
+  supabase: CareerMemorySupabaseClient,
+  preResolvedUser?: { id: string; email?: string | null }
 ): Promise<{ id: string; email: string | null }> {
+  if (preResolvedUser) {
+    return { id: preResolvedUser.id, email: preResolvedUser.email ?? null };
+  }
   const {
     data: { user },
     error,
@@ -186,7 +191,7 @@ export async function createCareerMemory(
   deps: CareerMemoryDeps = {}
 ): Promise<CareerMemoryRecord> {
   const supabase = await resolveCareerMemorySupabase(deps);
-  const user = await requireCareerMemoryUser(supabase);
+  const user = await requireCareerMemoryUser(supabase, deps.user);
   const validated = validateCareerMemoryPayload(input);
 
   const insertPayload: TableInsert<"career_memories"> = {
@@ -264,6 +269,35 @@ export async function updateCareerMemory(
 
   const existing = mapCareerMemoryRow(existingRow);
 
+  const nextSummary =
+    patch.summary !== undefined
+      ? patch.summary
+      : patch.context !== undefined
+        ? patch.context
+        : existing.summary ?? existing.context;
+
+  const nextExtraNotes =
+    patch.extraNotes !== undefined
+      ? patch.extraNotes
+      : patch.extra_notes !== undefined
+        ? patch.extra_notes
+        : patch.actionsAndDecisions !== undefined
+          ? patch.actionsAndDecisions
+          : existing.extraNotes ?? existing.actionsAndDecisions;
+
+  const nextMetrics =
+    patch.metrics !== undefined
+      ? patch.metrics
+      : patch.verifiedMetrics !== undefined
+        ? patch.verifiedMetrics
+        : existing.metrics ?? existing.verifiedMetrics;
+
+  const hasExplicitSkillsPatch = patch.skills !== undefined;
+  const shouldAutoExtract =
+    patch.autoExtractSkills !== undefined
+      ? patch.autoExtractSkills
+      : !hasExplicitSkillsPatch;
+
   const mergedInput: CreateCareerMemoryInput = {
     kind: patch.kind !== undefined ? patch.kind : existing.kind,
     title: patch.title !== undefined ? patch.title : existing.title,
@@ -273,21 +307,16 @@ export async function updateCareerMemory(
         : existing.linkedCompany,
     linkedRole:
       patch.linkedRole !== undefined ? patch.linkedRole : existing.linkedRole,
-    context: patch.context !== undefined ? patch.context : existing.context,
-    actionsAndDecisions:
-      patch.actionsAndDecisions !== undefined
-        ? patch.actionsAndDecisions
-        : existing.actionsAndDecisions,
+    summary: nextSummary,
+    metrics: nextMetrics,
+    extraNotes: nextExtraNotes,
     questionPrompt:
       patch.questionPrompt !== undefined
         ? patch.questionPrompt
         : existing.questionPrompt,
     answer: patch.answer !== undefined ? patch.answer : existing.answer,
-    verifiedMetrics:
-      patch.verifiedMetrics !== undefined
-        ? patch.verifiedMetrics
-        : existing.verifiedMetrics,
-    skills: patch.skills !== undefined ? patch.skills : existing.skills,
+    skills: hasExplicitSkillsPatch ? patch.skills : existing.skills,
+    autoExtractSkills: shouldAutoExtract,
     provenance:
       patch.provenance !== undefined ? patch.provenance : existing.provenance,
     status: patch.status !== undefined ? patch.status : existing.status,

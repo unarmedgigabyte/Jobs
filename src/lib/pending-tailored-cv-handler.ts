@@ -6,7 +6,7 @@ import {
 } from "@/lib/extension-auth";
 import {
   acceptPendingTailoredCv,
-  createPendingTailoredCvForUser,
+  buildTailoredReviewUrl,
   dismissPendingTailoredCv,
   getLatestPendingTailoredCv,
   PendingTailoredCvAuthError,
@@ -14,6 +14,7 @@ import {
   PendingTailoredCvPersistenceError,
   PendingTailoredCvSlotLimitError,
   PendingTailoredCvValidationError,
+  uploadExtensionTailoredCvForUser,
   type PendingTailoredCvDeps,
 } from "@/lib/pending-tailored-cv";
 import {
@@ -28,11 +29,27 @@ import {
 
 const MAX_PENDING_UPLOAD_BYTES = 1024 * 1024;
 
+function resolveRequestOrigin(request: NextRequest): string {
+  const forwardedHost = request.headers.get("x-forwarded-host");
+  const forwardedProto = request.headers.get("x-forwarded-proto") || "https";
+  if (forwardedHost) {
+    return `${forwardedProto}://${forwardedHost}`.replace(/\/+$/, "");
+  }
+  try {
+    return new URL(request.url).origin;
+  } catch {
+    return "";
+  }
+}
+
 /**
  * Authenticated Browser Extension endpoint (`POST /api/extension/pending-tailored-cv`).
- * Validates Web AI JSON output, preserves locked biographical/contact fields, and
- * persists a user-scoped pending tailored CV without mutating Resume Profiles,
- * Candidate Profile, or Career Memory.
+ * Validates Web AI JSON output, preserves locked biographical/contact fields, and:
+ * - When fewer than 5 Resume Profile slots are used (or `overrideProfileId` is given),
+ *   saves directly into `resume_profiles`, syncs career fields to `profiles`, and persists
+ *   verified Experience Stories into `career_memories`, returning `201` + `reviewUrl`.
+ * - When all 5 Resume Profile slots are full, stores the validated payload for the 5-slot
+ *   overwrite picker without mutating existing profiles and returns `409` with `needsSlotSelection: true`.
  */
 export async function handlePostExtensionPendingTailoredCv(
   request: NextRequest,
@@ -66,22 +83,72 @@ export async function handlePostExtensionPendingTailoredCv(
     );
   }
 
+  const origin = resolveRequestOrigin(request);
+
   try {
-    const result = await createPendingTailoredCvForUser(
+    const result = await uploadExtensionTailoredCvForUser(
       auth.userId,
       { body },
       { supabase }
     );
 
+    if (result.status === "slot_selection_required") {
+      const slotPickerUrl = `${origin}/dashboard?slotPicker=${encodeURIComponent(result.pending.id)}`;
+      return extensionJson(
+        request,
+        {
+          ok: false,
+          saved: false,
+          needsSlotSelection: true,
+          code: "RESUME_PROFILE_LIMIT_REACHED",
+          message:
+            "All 5 Resume Profile slots are full. Choose which CV slot to replace in FlowFRU.",
+          maxProfiles: result.maxProfiles,
+          profiles: result.profiles,
+          activeProfileId: result.activeProfileId,
+          pending: result.pending,
+          memoryCount: result.memoryCount,
+          warnings: result.warnings,
+          lockedFieldViolations: result.lockedFieldViolations,
+          reviewUrl: slotPickerUrl,
+        },
+        409
+      );
+    }
+
+    const reviewUrl = buildTailoredReviewUrl({
+      origin,
+      profileId: result.savedProfile.id,
+      baseProfileId: result.baseProfileId,
+      jobPostingId: result.jobPostingId,
+      jobTitle: result.jobTitle,
+      jobCompany: result.jobCompany,
+      jobUrl: result.jobUrl,
+    });
+
     return extensionJson(
       request,
       {
         ok: true,
-        message: "CV info saved",
-        pending: result.pending,
+        saved: true,
+        needsSlotSelection: false,
+        message: "Tailored CV saved",
+        savedProfile: result.savedProfile,
+        ...(result.overriddenProfileId
+          ? { overriddenProfileId: result.overriddenProfileId }
+          : {}),
+        profiles: result.profiles,
+        activeProfileId: result.activeProfileId,
+        maxProfiles: result.maxProfiles,
+        profileSynced: result.profileSynced,
+        syncedCareer: result.syncedCareer,
+        savedMemories: result.savedMemories,
         memoryCount: result.memoryCount,
+        resumeChanges: result.resumeChanges,
+        assistantReply: result.assistantReply,
         warnings: result.warnings,
         lockedFieldViolations: result.lockedFieldViolations,
+        reviewUrl,
       },
       201
     );
@@ -92,10 +159,10 @@ export async function handlePostExtensionPendingTailoredCv(
     if (err instanceof PendingTailoredCvPersistenceError) {
       return extensionJson(request, { error: err.message }, 500);
     }
-    console.error("Extension pending tailored CV upload error:", err);
+    console.error("Extension tailored CV upload error:", err);
     return extensionJson(
       request,
-      { error: "Unexpected error saving pending tailored CV." },
+      { error: "Unexpected error saving tailored CV." },
       500
     );
   }
@@ -160,6 +227,10 @@ export async function handleGetPendingTailoredCv(
       {
         pending: result.pending,
         pendingCount: result.pendingCount,
+        ...(result.profiles ? { profiles: result.profiles } : {}),
+        ...(result.activeProfileId !== undefined
+          ? { activeProfileId: result.activeProfileId }
+          : {}),
       },
       {
         status: 200,

@@ -634,9 +634,14 @@ test("Ticket #85: merges multi-frame extraction results (allFrames: true) and po
   assert.equal(merged?.url, "https://careers.acme.com/jobs/42");
 
   const popupSrc = readFileSync(path.join(process.cwd(), "extension", "popup.js"), "utf8");
+  const bgSrc = readFileSync(
+    path.join(process.cwd(), "extension", "lib", "background-controller.js"),
+    "utf8"
+  );
   const scanSection = popupSrc.slice(
     popupSrc.indexOf("async function scanActiveTabJobPosting"),
     popupSrc.indexOf("async function renderByStatus")
   );
-  assert.ok(scanSection.includes("allFrames: true"));
+  assert.ok(scanSection.includes('sendBackgroundMessage("SCAN_JOB_POSTING"'));
+  assert.ok(bgSrc.includes("allFrames: true"));
 });

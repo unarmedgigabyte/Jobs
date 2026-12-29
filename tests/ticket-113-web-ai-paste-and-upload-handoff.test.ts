@@ -929,29 +929,35 @@ test("Ticket #113 Slice 3: E2E Finish and upload to your profile across Gemini/C
     );
 
     assert.equal(uploadRes.ok, true, `Upload failed on ${prov.id}: ${uploadRes.error}`);
-    assert.equal(uploadRes.message, "CV info saved");
+    assert.equal(uploadRes.saved, true);
+    assert.equal(uploadRes.needsSlotSelection, false);
+    assert.equal(uploadRes.message, "Tailored CV saved");
     assert.equal(uploadRes.memoryCount, 1);
-    assert.equal(uploadRes.pending.sourceProvider, prov.id);
-    assert.equal(uploadRes.pending.baseResumeProfileId, baseProfileId);
-    assert.equal(uploadRes.pending.jobTitle, prov.title);
-    assert.equal(uploadRes.pending.jobCompany, prov.company);
-    assert.equal(uploadRes.pending.suggestedName, `${prov.title} — ${prov.company}`);
-    lastPendingId = uploadRes.pending.id;
+    assert.equal(uploadRes.savedProfile.name, `${prov.title} — ${prov.company}`);
+    assert.equal(uploadRes.savedProfile.isActive, true);
+    assert.equal(uploadRes.savedProfile.structuredContent.contact.fullName, "Mateo Silva");
+    assert.equal(uploadRes.savedProfile.structuredContent.contact.email, "mateo.e2e@flowfru.mx");
+    assert.equal(uploadRes.savedProfile.structuredContent.education[0].school, "UNAM");
+    assert.equal(uploadRes.savedMemories.length, 1);
+    assert.equal(uploadRes.savedMemories[0].status, "verified");
+    assert.ok(uploadRes.reviewUrl.includes("/cv-customizer?"));
+    lastPendingId = uploadRes.savedProfile.id;
   }
 
-  // Hard invariant: Resume Profiles & Career Memory in DB were NOT mutated during pending uploads
-  assert.equal(store.tables.resume_profiles.length, 1);
-  assert.equal(store.tables.career_memories.length, 0);
-  assert.equal(store.tables.pending_tailored_cvs.length, 3);
+  // Ticket #122: < 5 slots saves all 3 directly to resume_profiles + career_memories with 0 pending rows
+  assert.equal(store.tables.resume_profiles.length, 4);
+  assert.equal(store.tables.career_memories.length, 3);
+  assert.equal(store.tables.pending_tailored_cvs.length, 0);
+  assert.ok(lastPendingId);
 
   // Hard invariant: Zero resume/memory content leaked to chrome.storage.local
   const localDump = JSON.stringify(Object.fromEntries(localData.entries()));
   assert.ok(!localDump.includes("Reconciliation Pipeline"));
   assert.ok(!localDump.includes("Mercado Libre"));
 
-  // Returning to FlowFRU -> PendingTailoredCvDetector immediately surfaces latest pending CV for 1-click Yes/No!
-  let detectedPending: any = null;
-  let detectedCount = 0;
+  // PendingTailoredCvDetector returns null when < 5 slots (no pending Yes/No banner)
+  let detectedPending: any = "unset";
+  let detectedCount = -1;
   const detector = createPendingTailoredCvDetector({
     intervalMs: 0,
     targetWindow: null,
@@ -972,31 +978,8 @@ test("Ticket #113 Slice 3: E2E Finish and upload to your profile across Gemini/C
   await new Promise((r) => setTimeout(r, 15));
   detector.stop();
 
-  assert.ok(detectedPending, "FlowFRU detector must immediately surface uploaded pending tailored CV");
-  assert.equal(detectedPending.id, lastPendingId);
-  assert.equal(detectedPending.sourceProvider, "claude");
-  assert.equal(detectedPending.suggestedName, "Principal Data Engineer — Mercado Libre");
-  assert.equal(detectedCount, 3);
-
-  // Clicking Yes activates it, re-attaches locked contact/education/certifications/languages, and verifies Career Memory
-  const acceptRes = await handleAcceptPendingTailoredCv(
-    new Request(`${flowFruOrigin}/api/pending-tailored-cv/${lastPendingId}/accept`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
-    }),
-    lastPendingId,
-    { supabase: userClient }
-  );
-  assert.equal(acceptRes.status, 200);
-  const acceptedBody = (await acceptRes.json()) as any;
-  assert.equal(acceptedBody.accepted, true);
-  assert.equal(acceptedBody.savedProfile.isActive, true);
-  assert.equal(acceptedBody.savedProfile.structuredContent.contact.fullName, "Mateo Silva");
-  assert.equal(acceptedBody.savedProfile.structuredContent.contact.email, "mateo.e2e@flowfru.mx");
-  assert.equal(acceptedBody.savedProfile.structuredContent.education[0].school, "UNAM");
-  assert.equal(acceptedBody.savedMemories.length, 1);
-  assert.equal(acceptedBody.savedMemories[0].status, "verified");
+  assert.equal(detectedPending, null);
+  assert.equal(detectedCount, 0);
 
   // Drawer UI & build verification
   const popupHtml = readFileSync(path.join(EXTENSION_DIR, "popup.html"), "utf8");
@@ -1009,8 +992,13 @@ test("Ticket #113 Slice 3: E2E Finish and upload to your profile across Gemini/C
     "Drawer UI must display Finish and upload to your profile button on Web AI tabs"
   );
   assert.ok(popupJs.includes("UPLOAD_PENDING_TAILORED_CV"));
-  assert.ok(popupJs.includes("CV info saved"));
-  assert.ok(popupJs.includes("extractWebAiOutputFromPage"));
+  assert.ok(popupJs.includes("Tailored CV saved"));
+  assert.ok(popupJs.includes("CAPTURE_WEB_AI"));
+  const bgControllerJs = readFileSync(
+    path.join(EXTENSION_DIR, "lib", "background-controller.js"),
+    "utf8"
+  );
+  assert.ok(bgControllerJs.includes("extractWebAiOutputFromPage"));
 
   const { buildExtensionTargets } = await import("../scripts/build-extension");
   const tempRoot = mkdtempSync(path.join(os.tmpdir(), "flowfru-t113-build-"));
@@ -1279,42 +1267,28 @@ test("Ticket #113 Regression (Spec c.1): candidate-ticked selectedKeywords flow 
   );
 
   assert.equal(uploadRes.ok, true, `Upload failed: ${uploadRes.error}`);
-  const pendingSkills: string[] = uploadRes.pending.tailoredResume.skills;
+  assert.equal(uploadRes.saved, true);
+  assert.equal(uploadRes.needsSlotSelection, false);
+  const savedSkills: string[] = uploadRes.savedProfile.structuredContent.skills;
   assert.ok(
-    pendingSkills.includes("Snowflake"),
-    `Expected ticked keyword "Snowflake" to be preserved, got: ${JSON.stringify(pendingSkills)}`
+    savedSkills.includes("Snowflake"),
+    `Expected ticked keyword "Snowflake" to be preserved, got: ${JSON.stringify(savedSkills)}`
   );
   assert.ok(
-    pendingSkills.includes("Airflow"),
-    `Expected ticked keyword "Airflow" to be preserved, got: ${JSON.stringify(pendingSkills)}`
+    savedSkills.includes("Airflow"),
+    `Expected ticked keyword "Airflow" to be preserved, got: ${JSON.stringify(savedSkills)}`
   );
   assert.ok(
-    !pendingSkills.includes("Rust"),
-    `Expected unticked hallucinated skill "Rust" to be stripped, got: ${JSON.stringify(pendingSkills)}`
+    !savedSkills.includes("Rust"),
+    `Expected unticked hallucinated skill "Rust" to be stripped, got: ${JSON.stringify(savedSkills)}`
   );
   assert.ok(
-    uploadRes.pending.tailoredResume.experience[0].bullets[0].includes("Snowflake"),
+    uploadRes.savedProfile.structuredContent.experience[0].bullets[0].includes("Snowflake"),
     "Bullet using candidate-ticked keyword must not be reverted"
   );
-
-  // Confirm Yes activation preserves ticked skills + locked biographical fields
-  const acceptRes = await handleAcceptPendingTailoredCv(
-    new Request(`${flowFruOrigin}/api/pending-tailored-cv/${uploadRes.pending.id}/accept`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
-    }),
-    uploadRes.pending.id,
-    { supabase: userClient }
-  );
-  assert.equal(acceptRes.status, 200);
-  const acceptedBody = (await acceptRes.json()) as any;
-  assert.ok(acceptedBody.savedProfile.structuredContent.skills.includes("Snowflake"));
-  assert.ok(acceptedBody.savedProfile.structuredContent.skills.includes("Airflow"));
-  assert.ok(!acceptedBody.savedProfile.structuredContent.skills.includes("Rust"));
-  assert.ok(acceptedBody.savedProfile.parsedSkills.includes("Snowflake"));
-  assert.equal(acceptedBody.savedProfile.structuredContent.contact.fullName, "Mateo Silva");
-  assert.equal(acceptedBody.savedProfile.structuredContent.education[0].school, "UNAM");
+  assert.ok(uploadRes.savedProfile.parsedSkills.includes("Snowflake"));
+  assert.equal(uploadRes.savedProfile.structuredContent.contact.fullName, "Mateo Silva");
+  assert.equal(uploadRes.savedProfile.structuredContent.education[0].school, "UNAM");
 });
 
 test("Ticket #113 Regression (Spec c.2): MV3 slow-wake launch ACK (>250ms) and cold-wake retry succeed without duplicate fallback tabs, while absent extension still falls back cleanly", async () => {

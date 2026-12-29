@@ -4,7 +4,6 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { NextRequest } from "next/server";
 import { WebAiPromptModal } from "../src/components/ai/WebAiPromptModal";
-import { GuidedQuestionCardsModal } from "../src/components/memory/GuidedQuestionCardsModal";
 import { TailoringSessionDrawer } from "../src/components/cv/TailoringSessionDrawer";
 import { TailoringSessionWorkspace } from "../src/components/cv/TailoringSessionWorkspace";
 import { CareerInterviewModal } from "../src/components/memory/CareerInterviewModal";
@@ -13,9 +12,7 @@ import { CareerMemoryWorkspace } from "../src/components/memory/CareerMemoryWork
 // tsx compiles Next.js "jsx": "preserve" files with classic React.createElement
 (globalThis as { React?: typeof React }).React = React;
 import {
-  buildCareerMemoryFromGuidedCard,
   buildWebAiSingleChatPrompt,
-  GUIDED_QUESTION_CARDS,
   parseAndValidateWebAiImport,
   selectTopKVerifiedMemoriesForWebAi,
   WebAiImportValidationError,
@@ -395,8 +392,11 @@ test("Slice 2: parseAndValidateWebAiImport extracts fenced JSON, validates newCa
     parsed.newCareerMemories[0].title,
     "Konfío Snowflake dbt Reconciliation Rebuild"
   );
-  assert.equal(parsed.newCareerMemories[0].verifiedMetrics[0].value, "42%");
-  assert.equal(parsed.newCareerMemories[1].kind, "reusable_answer");
+  assert.equal(
+    parsed.newCareerMemories[0].verifiedMetrics[0],
+    "42% reconciliation runtime reduction (Q4 2025)"
+  );
+  assert.equal(parsed.newCareerMemories[1].kind, "experience_story");
   assert.equal(parsed.newCareerMemories[0].provenance, "career_interview");
 
   // Tailored resume present and grounded
@@ -420,45 +420,29 @@ test("Slice 2: parseAndValidateWebAiImport extracts fenced JSON, validates newCa
   assert.ok(parsed.resumeChanges.some((c) => c.section === "Work Experience"));
 });
 
-test("Slice 3: $0 Built-In Guided Question Cards build and persist verified Career Memory cards with zero API key and feed future job-ranked Web AI prompts", async () => {
-  // Verify catalog covers both Experience Stories and Reusable Answers
-  assert.ok(GUIDED_QUESTION_CARDS.length >= 4);
-  const storyCard = GUIDED_QUESTION_CARDS.find(
-    (c) => c.kind === "experience_story"
-  );
-  const answerCard = GUIDED_QUESTION_CARDS.find(
-    (c) => c.kind === "reusable_answer"
-  );
-  assert.ok(storyCard, "Must provide Experience Story guided card");
-  assert.ok(answerCard, "Must provide Reusable Answer guided card");
-
+test("Slice 3: Manual unified Experience Stories persist with zero API key, 1-line metrics, and feed future job-ranked Web AI prompts", async () => {
   const store = createInMemorySupabaseStore();
   const user = seedAuthUser(store, {
-    email: "guided.cards@flowfru.mx",
+    email: "manual.stories@flowfru.mx",
     createPublicUser: true,
   });
   const supabase = store.asUser(user.id);
 
   // User has NO API key configured (`byok_credentials_encrypted: null`)
-  const storyPayload = buildCareerMemoryFromGuidedCard({
-    cardId: storyCard.id,
-    title: "Airflow SLA Recovery & Warehouse Observability",
-    linkedCompany: "Konfío",
-    linkedRole: "Data Analyst",
-    context: "Daily risk pipeline failed twice a week, delaying finance reports.",
-    actionsAndDecisions:
-      "Implemented idempotent Airflow DAGs with dbt schema tests and Slack SLA alerts.",
-    verifiedMetrics: [
-      { value: "99.8%", label: "on-time daily SLA", timeframe: "H2 2025" },
-    ],
-    skills: ["Airflow", "dbt", "Snowflake", "SQL"],
-  });
-
   const createStoryRes = await handleCreateCareerMemory(
     new NextRequest("http://localhost:3000/api/career-memories", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(storyPayload),
+      body: JSON.stringify({
+        title: "Airflow SLA Recovery & Warehouse Observability",
+        linkedCompany: "Konfío",
+        linkedRole: "Data Analyst",
+        summary:
+          "Implemented idempotent Airflow DAGs with dbt schema tests and Slack SLA alerts after daily risk pipelines failed twice a week.",
+        metrics: ["99.8% on-time daily SLA"],
+        extraNotes: "Strong fit for Data Platform reliability roles.",
+        skills: ["Airflow", "dbt", "Snowflake", "SQL"],
+      }),
     }),
     { supabase }
   );
@@ -466,24 +450,23 @@ test("Slice 3: $0 Built-In Guided Question Cards build and persist verified Care
   const { memory: savedStory } = await createStoryRes.json();
   assert.equal(savedStory.status, "verified");
   assert.equal(savedStory.provenance, "manual");
-  assert.equal(savedStory.verifiedMetrics[0].value, "99.8%");
+  assert.equal(savedStory.metrics[0], "99.8% on-time daily SLA");
 
-  const answerPayload = buildCareerMemoryFromGuidedCard({
-    cardId: answerCard.id,
-    questionPrompt: answerCard.defaultQuestionPrompt ?? "What is the best thing you built?",
-    answer:
-      "An automated Airflow and dbt observability guardrail that raised warehouse SLA from 88% to 99.8%.",
-    skills: ["Airflow", "dbt"],
-  });
-  const createAnswerRes = await handleCreateCareerMemory(
+  const createCrossCareerRes = await handleCreateCareerMemory(
     new NextRequest("http://localhost:3000/api/career-memories", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(answerPayload),
+      body: JSON.stringify({
+        title: "Automated Warehouse Observability Guardrail",
+        summary:
+          "An automated Airflow and dbt observability guardrail that raised warehouse SLA from 88% to 99.8%.",
+        metrics: ["Raised warehouse SLA from 88% to 99.8%"],
+        skills: ["Airflow", "dbt"],
+      }),
     }),
     { supabase }
   );
-  assert.equal(createAnswerRes.status, 201);
+  assert.equal(createCrossCareerRes.status, 201);
 
   const listRes = await handleListCareerMemories(
     new NextRequest("http://localhost:3000/api/career-memories?status=verified"),
@@ -493,7 +476,7 @@ test("Slice 3: $0 Built-In Guided Question Cards build and persist verified Care
   const { memories } = await listRes.json();
   assert.equal(memories.length, 2);
 
-  // Newly captured $0 Guided Question Cards immediately rank into future Web AI prompts!
+  // Newly captured verified Experience Stories immediately rank into future Web AI prompts!
   const nextPrompt = buildWebAiSingleChatPrompt({
     mode: "tailor",
     depth: "quick",
@@ -742,7 +725,7 @@ test("Slice 5: React SSR renders two-button entrypoints (Use Web AI Prompt ($0) 
     "TailoringSessionDrawer must render Connect API Key alongside Prompt Your AI"
   );
 
-  // 1b. TailoringSessionWorkspace also surfaces both primary choices side by side
+  // 1b. TailoringSessionWorkspace also surfaces streamlined Prompt Your AI (no $0) & Connect API Key side by side
   const tailorWorkspaceHtml = renderToStaticMarkup(
     React.createElement(TailoringSessionWorkspace, {
       job,
@@ -751,39 +734,35 @@ test("Slice 5: React SSR renders two-button entrypoints (Use Web AI Prompt ($0) 
       careerMemories: bank,
     })
   );
-  assert.ok(tailorWorkspaceHtml.includes("Use Web AI Prompt ($0)"));
+  assert.ok(tailorWorkspaceHtml.includes("Prompt Your AI"));
+  assert.equal(tailorWorkspaceHtml.includes("$0"), false);
   assert.ok(tailorWorkspaceHtml.includes("Connect API Key"));
 
-  // 2. CareerInterviewModal launcher surfaces both primary choices side by side + Guided Question Cards
+  // 2. CareerInterviewModal launcher surfaces 3 Tailor CV controls (no Guided Question Cards)
   const interviewHtml = renderToStaticMarkup(
     React.createElement(CareerInterviewModal, {
       open: true,
       onClose: () => {},
+      resumeProfiles: [cloudProfile],
       activeResume: cloudProfile,
       careerMemories: bank,
-      roleOptions: [
-        {
-          company: "Konfío",
-          role: "Data Analyst",
-          label: "Data Analyst — Konfío",
-        },
-      ],
     })
   );
   assert.ok(
-    interviewHtml.includes("Use Web AI Prompt ($0)"),
-    "CareerInterviewModal must render Use Web AI Prompt ($0)"
+    interviewHtml.includes("Prompt Your AI"),
+    "CareerInterviewModal must render Prompt Your AI"
   );
   assert.ok(
     interviewHtml.includes("Connect API Key"),
-    "CareerInterviewModal must render Connect API Key alongside Use Web AI Prompt ($0)"
+    "CareerInterviewModal must render Connect API Key alongside Prompt Your AI"
   );
-  assert.ok(
+  assert.equal(
     interviewHtml.includes("Guided Question Cards"),
-    "CareerInterviewModal must expose $0 Guided Question Cards"
+    false,
+    "CareerInterviewModal must not render Guided Question Cards"
   );
 
-  // 3. CareerMemoryWorkspace surfaces Guided Question Cards ($0)
+  // 3. CareerMemoryWorkspace removes Guided Question Cards ($0) and Reusable Answers
   const workspaceHtml = renderToStaticMarkup(
     React.createElement(CareerMemoryWorkspace, {
       initialMemories: bank.slice(0, 2),
@@ -796,7 +775,9 @@ test("Slice 5: React SSR renders two-button entrypoints (Use Web AI Prompt ($0) 
       ],
     })
   );
-  assert.ok(workspaceHtml.includes("Guided Question Cards"));
+  assert.equal(workspaceHtml.includes("Guided Question Cards"), false);
+  assert.ok(workspaceHtml.includes("Start Career Interview"));
+  assert.ok(workspaceHtml.includes("Add Memory"));
 
   // 4. WebAiPromptModal Tab 1: Grounded prompt preview with top-3 bound + Gemini/ChatGPT/Claude links
   const promptModalHtml = renderToStaticMarkup(
@@ -829,8 +810,8 @@ test("Slice 5: React SSR renders two-button entrypoints (Use Web AI Prompt ($0) 
         title: "Snowflake dbt Migration",
         linkedCompany: "Konfío",
         linkedRole: "Data Analyst",
-        context: "Rebuilt reconciliation models.",
-        verifiedMetrics: [{ value: "42%", label: "faster runtime" }],
+        summary: "Rebuilt reconciliation models.",
+        metrics: ["42% faster runtime"],
         skills: ["dbt", "Snowflake"],
       },
     ],
@@ -857,25 +838,6 @@ test("Slice 5: React SSR renders two-button entrypoints (Use Web AI Prompt ($0) 
   assert.ok(importModalHtml.includes("Snowflake dbt Migration"));
   assert.ok(importModalHtml.includes("42%"));
   assert.ok(importModalHtml.includes("Save Verified Cards"));
-
-  // 6. GuidedQuestionCardsModal renders $0 built-in cards cleanly
-  const guidedHtml = renderToStaticMarkup(
-    React.createElement(GuidedQuestionCardsModal, {
-      open: true,
-      onClose: () => {},
-      roleOptions: [
-        {
-          company: "Konfío",
-          role: "Data Analyst",
-          label: "Data Analyst — Konfío",
-        },
-      ],
-    })
-  );
-  assert.ok(guidedHtml.includes("Guided Question Cards"));
-  assert.ok(guidedHtml.includes("No API key required"));
-  assert.ok(guidedHtml.includes("High-Impact Project"));
-  assert.ok(guidedHtml.includes("Best Thing You Built"));
 });
 
 

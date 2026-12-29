@@ -33,6 +33,7 @@ export interface PdfExportBarProps {
   company?: string;
   jobTitle?: string;
   compact?: boolean;
+  embedded?: boolean;
   candidateLanguages?: readonly LanguageProficiencyEntry[];
   initialTemplate?: PdfFilenameTemplateFormat;
   initialCustomFilename?: string;
@@ -61,13 +62,12 @@ export function resolvePdfCandidateName(
 }
 
 const PDF_NAMING_TEMPLATE_META: ReadonlyArray<{
-  value: PdfFilenameTemplateFormat;
+  value: Exclude<PdfFilenameTemplateFormat, "custom">;
   label: string;
 }> = [
   { value: "name-role", label: "Name - Role" },
   { value: "name-company-role", label: "Name - Company - Role" },
   { value: "name-resume", label: "Name - Resume" },
-  { value: "custom", label: "Custom" },
 ];
 
 export function buildPdfFilenameOptionPreviews(params: {
@@ -84,7 +84,6 @@ export function buildPdfFilenameOptionPreviews(params: {
       company: params.company,
       jobTitle: params.jobTitle,
       templateFormat: item.value,
-      fileName: item.value === "custom" ? params.customFileName : undefined,
     }),
   }));
 }
@@ -139,6 +138,7 @@ export function PdfExportBar({
   company,
   jobTitle,
   compact = false,
+  embedded = false,
   candidateLanguages,
   initialTemplate,
   initialCustomFilename = "",
@@ -232,11 +232,15 @@ export function PdfExportBar({
 
   return (
     <div
-      className={`no-print space-y-2 rounded-xl border border-line bg-white ${
-        compact ? "px-3 py-2" : "px-3.5 py-2.5 shadow-xs"
-      }`}
+      className={
+        embedded
+          ? "no-print space-y-2"
+          : `no-print space-y-2 rounded-xl border border-line bg-white ${
+              compact ? "px-3 py-2" : "px-3.5 py-2.5 shadow-xs"
+            }`
+      }
     >
-      {/* Line 1: Directly editable .pdf filename */}
+      {/* Line 1: Directly editable .pdf filename (standard sans-serif font) */}
       <div data-testid="pdf-export-line-1" className="min-w-0">
         <input
           type="text"
@@ -245,31 +249,41 @@ export function PdfExportBar({
           value={displayFilename}
           onChange={(event) => handleFilenameChange(event.target.value)}
           placeholder={`${candidateName} - Resume.pdf`}
-          className="w-full min-w-0 rounded-lg border border-line bg-surface-raised/35 px-2.5 py-1.5 font-mono text-xs font-medium text-ink transition-colors focus:border-sky-deep focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-soft"
+          className="w-full min-w-0 rounded-lg border border-line bg-surface-raised/35 px-2.5 py-1.5 font-sans text-xs font-medium text-ink transition-colors focus:border-sky-deep focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-soft"
         />
       </div>
 
-      {/* Line 2: Filename preset dropdown + Download PDF button only */}
+      {/* Line 2: Inline filename preset buttons + Download PDF button on the same line */}
       <div
         data-testid="pdf-export-line-2"
-        className="flex items-center justify-between gap-2"
+        className="flex flex-wrap items-center justify-between gap-2"
       >
-        <select
-          id="pdf-template"
-          data-testid="pdf-filename-preset"
+        <div
+          role="group"
           aria-label="PDF filename format"
-          value={template}
-          onChange={(event) =>
-            handlePresetChange(event.target.value as PdfFilenameTemplateFormat)
-          }
-          className="min-w-0 flex-1 rounded-lg border border-line bg-white px-2.5 py-1.5 text-xs font-medium text-ink transition-colors focus:border-sky-deep focus:outline-none focus:ring-2 focus:ring-sky-soft"
+          data-testid="pdf-filename-presets"
+          className="flex min-w-0 flex-wrap items-center gap-1"
         >
-          {PDF_NAMING_TEMPLATE_META.map((option) => (
-            <option key={option.value} value={option.value}>
-              {option.label}
-            </option>
-          ))}
-        </select>
+          {PDF_NAMING_TEMPLATE_META.map((option) => {
+            const isActive = template === option.value;
+            return (
+              <button
+                key={option.value}
+                type="button"
+                data-testid={`pdf-filename-preset-${option.value}`}
+                aria-pressed={isActive}
+                onClick={() => handlePresetChange(option.value)}
+                className={`whitespace-nowrap rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors ${
+                  isActive
+                    ? "border-sky-deep bg-sky-soft/75 text-sky-deep shadow-2xs"
+                    : "border-line bg-white text-slate hover:border-sky-deep/35 hover:text-ink"
+                }`}
+              >
+                {option.label}
+              </button>
+            );
+          })}
+        </div>
 
         <button
           type="button"

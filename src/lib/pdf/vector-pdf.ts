@@ -7,8 +7,11 @@ import {
   type StructuredResumeContent,
 } from "@/lib/structured-resume";
 import {
+  MIN_COMFORTABLE_MARGIN_PT,
+  clampComfortableMarginPt,
   hexToRgb,
   mergePdfStyleProfile,
+  resolveSpacingScale,
   type PdfFontFamilyClass,
   type PdfStyleProfile,
 } from "@/lib/pdf/style-profile";
@@ -39,10 +42,11 @@ const DEFAULT_PDF_LAYOUT_PRESET: PdfLayoutPreset = {
 
 const ONE_PAGE_LAYOUT_PRESETS: readonly PdfLayoutPreset[] = [
   DEFAULT_PDF_LAYOUT_PRESET,
-  { margin: 34, fontScale: 0.94, spacingScale: 0.84 },
-  { margin: 28, fontScale: 0.88, spacingScale: 0.7 },
-  { margin: 24, fontScale: 0.82, spacingScale: 0.56 },
-  { margin: 20, fontScale: 0.76, spacingScale: 0.44 },
+  { margin: 36, fontScale: 0.94, spacingScale: 0.84 },
+  { margin: 34, fontScale: 0.88, spacingScale: 0.7 },
+  { margin: MIN_COMFORTABLE_MARGIN_PT, fontScale: 0.82, spacingScale: 0.56 },
+  { margin: MIN_COMFORTABLE_MARGIN_PT, fontScale: 0.76, spacingScale: 0.44 },
+  { margin: MIN_COMFORTABLE_MARGIN_PT, fontScale: 0.72, spacingScale: 0.36 },
 ];
 
 function mapFontFamily(fontClass: PdfFontFamilyClass): "helvetica" | "times" | "courier" {
@@ -178,10 +182,18 @@ function renderStructuredAtsVectorPdf(
   const [mutedR, mutedG, mutedB] = hexToRgb(style.mutedColor);
   const isCustomAccent = style.accentColor !== "#0f172a";
 
-  const fs = (pt: number) => Number((pt * preset.fontScale).toFixed(2));
-  const sp = (pt: number) => Number((pt * preset.spacingScale).toFixed(2));
+  const uploadedFontScale =
+    typeof style.baseFontSizePt === "number" && Number.isFinite(style.baseFontSizePt)
+      ? Math.max(0.88, Math.min(1.15, style.baseFontSizePt / 9.5))
+      : 1;
+  const effectiveFontScale = Number((preset.fontScale * uploadedFontScale).toFixed(3));
+  const densitySpacingScale = resolveSpacingScale(style.spacingDensity);
+  const effectiveSpacingScale = Number((preset.spacingScale * densitySpacingScale).toFixed(3));
+
+  const fs = (pt: number) => Number((pt * effectiveFontScale).toFixed(2));
+  const sp = (pt: number) => Number((pt * effectiveSpacingScale).toFixed(2));
   const lh = (pt: number) =>
-    Number((pt * preset.fontScale * (0.86 + 0.14 * preset.spacingScale)).toFixed(2));
+    Number((pt * effectiveFontScale * (0.86 + 0.14 * effectiveSpacingScale)).toFixed(2));
 
   const doc = new jsPDF({
     unit: "pt",
@@ -198,17 +210,14 @@ function renderStructuredAtsVectorPdf(
     creator: "FlowFRU ATS Vector PDF",
   });
 
-  const baseMargin =
-    typeof style.marginPt === "number" &&
-    Number.isFinite(style.marginPt) &&
-    preset === DEFAULT_PDF_LAYOUT_PRESET
-      ? Math.max(24, Math.min(64, Math.round(style.marginPt)))
-      : preset.margin;
+  const baseMargin = clampComfortableMarginPt(
+    preset === DEFAULT_PDF_LAYOUT_PRESET ? style.marginPt : preset.margin
+  );
   const margin = baseMargin;
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
   const contentWidth = pageWidth - margin * 2;
-  const topY = margin + Math.round(12 * preset.spacingScale);
+  const topY = margin + Math.round(12 * effectiveSpacingScale);
   const maxY = pageHeight - margin;
   let cursorY = topY;
 
@@ -407,22 +416,37 @@ function renderStructuredAtsVectorPdf(
       const dateRange = start && end ? `${start} – ${end}` : start || end;
       const heading = [title, company].filter(Boolean).join(" — ");
 
-      if (heading) {
+      if (heading || dateRange) {
         doc.setFont(fontName, "bold");
-        doc.setFontSize(fs(10.5));
+        doc.setFontSize(fs(10.2));
         doc.setTextColor(30, 41, 59);
-        const wrappedHeading = doc.splitTextToSize(heading, activeWidth) as string[];
-        ensureSpace(wrappedHeading.length * lh(14) + lh(24));
-        drawWrappedLines(wrappedHeading, activeLeft, lh(14), sp(1));
+        const dateWidth = dateRange ? doc.getTextWidth(dateRange) + 12 : 0;
+        const headingAvailWidth =
+          dateRange && activeWidth - dateWidth >= 140 ? activeWidth - dateWidth : activeWidth;
+        const wrappedHeading = heading
+          ? (doc.splitTextToSize(heading, headingAvailWidth) as string[])
+          : [];
+        ensureSpace(Math.max(1, wrappedHeading.length) * lh(13.5) + lh(22));
+        const rowTopY = cursorY;
+        if (wrappedHeading.length > 0) {
+          drawWrappedLines(wrappedHeading, activeLeft, lh(13.5), sp(1));
+        } else {
+          cursorY += lh(13.5);
+        }
+        if (dateRange) {
+          doc.setFont(fontName, "italic");
+          doc.setFontSize(fs(8.8));
+          doc.setTextColor(mutedR, mutedG, mutedB);
+          doc.text(dateRange, activeLeft + activeWidth, rowTopY, { align: "right" });
+        }
       }
 
-      const metaLine = [location, dateRange].filter(Boolean).join(" | ");
-      if (metaLine) {
+      if (location) {
         doc.setFont(fontName, "italic");
-        doc.setFontSize(fs(9));
+        doc.setFontSize(fs(8.8));
         doc.setTextColor(mutedR, mutedG, mutedB);
-        const wrappedMeta = doc.splitTextToSize(metaLine, activeWidth) as string[];
-        drawWrappedLines(wrappedMeta, activeLeft, lh(12), sp(3));
+        const wrappedMeta = doc.splitTextToSize(location, activeWidth) as string[];
+        drawWrappedLines(wrappedMeta, activeLeft, lh(11.5), sp(2));
       }
 
       if (entry.bullets.length > 0) {

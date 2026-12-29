@@ -48,11 +48,18 @@
     '[role="option"]',
     '[role="menuitem"]',
     '[role="menuitemradio"]',
+    '[data-automation-id="promptOption"]',
+    '[data-automation-id="promptLeafNode"]',
+    '[data-automation-id="menuItem"]',
+    '[data-automation-id*="promptOption"]',
+    ".select__option",
     ".oj-listbox-result",
     ".oj-select-choice",
     ".sapMSelectListItem",
     ".sapMSLI",
-    '[data-automation-id*="promptOption"]',
+    "spl-select-option",
+    "spl-dropdown-item",
+    "spl-custom-option",
   ].join(", ");
 
   function cleanText(value) {
@@ -138,6 +145,9 @@
           key: options.key || "Unidentified",
         });
       }
+      if ((name === "pointerdown" || name === "pointerup") && typeof PointerEvent === "function") {
+        return new PointerEvent(name, { bubbles, cancelable, composed });
+      }
       if ((name === "mousedown" || name === "mouseup" || name === "click") && typeof MouseEvent === "function") {
         return new MouseEvent(name, { bubbles, cancelable, composed });
       }
@@ -188,14 +198,57 @@
     return out;
   }
 
+  const FLOWFRU_FIELD_STATE_ATTRS = new Set([
+    "data-flowfru-filled",
+    "data-flowfru-review",
+    "data-flowfru-bridge-target",
+  ]);
+
+  function isFlowFruHostElement(el) {
+    if (!el || typeof el !== "object") return false;
+    const id = String(el.id || (el.getAttribute && el.getAttribute("id")) || "").toLowerCase();
+    if (id.startsWith("flowfru-")) return true;
+    let attrNames = [];
+    if (typeof el.getAttributeNames === "function") {
+      try {
+        attrNames = el.getAttributeNames();
+      } catch {
+        attrNames = [];
+      }
+    } else if (el.attributes instanceof Map) {
+      attrNames = Array.from(el.attributes.keys());
+    } else if (el.attributes) {
+      try {
+        attrNames = Array.from(el.attributes).map((a) => (a && a.name) || "").filter(Boolean);
+      } catch {
+        attrNames = [];
+      }
+    }
+    return attrNames.some((name) => {
+      const lower = String(name).toLowerCase();
+      return lower.startsWith("data-flowfru-") && !FLOWFRU_FIELD_STATE_ATTRS.has(lower);
+    });
+  }
+
+  function isInsideFlowFruHost(node) {
+    let cur = node;
+    while (cur) {
+      if (isFlowFruHostElement(cur)) return true;
+      cur = cur.parentElement || cur.host || null;
+    }
+    return false;
+  }
+
   function deepFindOptions(root, selector) {
     const found = [];
     const seen = new Set();
 
     function walk(nodeRoot) {
       if (!nodeRoot || typeof nodeRoot.querySelectorAll !== "function") return;
+      if (isInsideFlowFruHost(nodeRoot)) return;
       try {
         for (const match of nodeRoot.querySelectorAll(selector)) {
+          if (isInsideFlowFruHost(match)) continue;
           if (!seen.has(match)) {
             seen.add(match);
             found.push(match);
@@ -211,7 +264,8 @@
         descendants = [];
       }
       for (const child of descendants) {
-        if (child && child.shadowRoot) {
+        if (!child || isInsideFlowFruHost(child)) continue;
+        if (child.shadowRoot) {
           walk(child.shadowRoot);
         }
       }
@@ -219,6 +273,118 @@
 
     walk(root);
     return found;
+  }
+
+  function findReactFiberKey(el) {
+    if (!el || typeof el !== "object") return null;
+    try {
+      const keys = Object.keys(el);
+      return (
+        keys.find((k) => k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$")) ||
+        null
+      );
+    } catch {
+      return null;
+    }
+  }
+
+  function findReactSelectInstance(el) {
+    const fiberKey = findReactFiberKey(el);
+    if (!fiberKey) return null;
+    let fiber = el[fiberKey];
+    for (let depth = 0; depth < 30 && fiber; depth++) {
+      const stateNode = fiber.stateNode;
+      if (stateNode && typeof stateNode === "object") {
+        const candidate = stateNode.select || stateNode;
+        if (
+          candidate &&
+          typeof candidate.setValue === "function" &&
+          candidate.props &&
+          Array.isArray(candidate.props.options)
+        ) {
+          return candidate;
+        }
+      }
+      const props = fiber.memoizedProps || fiber.pendingProps;
+      if (props && typeof props.setValue === "function" && Array.isArray(props.options)) {
+        return { setValue: props.setValue, props };
+      }
+      fiber = fiber.return;
+    }
+    return null;
+  }
+
+  function flattenReactSelectOptions(options) {
+    const out = [];
+    if (!Array.isArray(options)) return out;
+    for (const item of options) {
+      if (!item || typeof item !== "object") continue;
+      if (Array.isArray(item.options)) {
+        out.push(...flattenReactSelectOptions(item.options));
+      } else {
+        out.push(item);
+      }
+    }
+    return out;
+  }
+
+  function tryReactSelectFiberSelect(el, targetValue) {
+    const selectInstance = findReactSelectInstance(el);
+    if (!selectInstance) return null;
+    const flatOptions = flattenReactSelectOptions(selectInstance.props.options);
+    if (flatOptions.length === 0) return null;
+
+    const targetClean = cleanText(targetValue);
+    if (!targetClean) return null;
+
+    const readOptLabel = (opt) =>
+      cleanText(opt.label ?? opt.descriptor ?? opt.name ?? opt.text ?? opt.value ?? "");
+    const readOptValue = (opt) => cleanText(opt.value ?? "");
+
+    let matched = flatOptions.find(
+      (opt) => readOptLabel(opt) === targetClean || readOptValue(opt) === targetClean
+    );
+    if (!matched && targetClean.length >= 3) {
+      matched = flatOptions.find((opt) => {
+        const lbl = readOptLabel(opt);
+        return lbl.length >= 3 && (lbl.includes(targetClean) || targetClean.includes(lbl));
+      });
+    }
+    if (!matched) return null;
+
+    try {
+      selectInstance.setValue(matched, "select-option");
+      return {
+        ok: true,
+        matched: true,
+        via: "react-select-fiber",
+        selectedText: String(matched.label ?? matched.name ?? matched.value ?? targetValue),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  function invokeReactOptionFiber(optionEl, anchorEl) {
+    const fiberKey = findReactFiberKey(optionEl);
+    if (!fiberKey) return false;
+    let fiber = optionEl[fiberKey];
+    for (let depth = 0; depth < 15 && fiber; depth++) {
+      const props = fiber.memoizedProps || fiber.pendingProps;
+      if (props && props.data && props.data.value !== undefined) {
+        const selectInstance = anchorEl ? findReactSelectInstance(anchorEl) : null;
+        if (selectInstance) {
+          try {
+            selectInstance.setValue(props.data, "select-option");
+            return true;
+          } catch {
+            // Fall through to genuine DOM click sequence
+          }
+        }
+      }
+      fiber = fiber.return;
+    }
+    return false;
   }
 
   /**
@@ -303,8 +469,8 @@
   }
 
   /**
-   * Opens a custom Workday / Ashby / Oracle JET / SAP SuccessFactors dropdown
-   * control and clicks the matching visible option without touching Submit controls.
+   * Opens a custom React-Select / Workday / Ashby / Oracle JET / SAP SuccessFactors
+   * dropdown control and selects the matching option without touching Submit controls.
    */
   function selectCustomDropdownOption(el, targetValue, options = {}) {
     if (!el || isSubmitControl(el)) {
@@ -314,6 +480,13 @@
     const targetClean = cleanText(targetValue);
     if (!targetClean) {
       return { ok: false, error: "Target option value is required." };
+    }
+
+    // Fast path: React-Select Fiber setValue (Greenhouse React / Ashby / Lever custom selects)
+    const fiberResult = tryReactSelectFiberSelect(el, targetValue);
+    if (fiberResult && fiberResult.ok) {
+      emitEvents(el, ["change", "blur"], { composed: true });
+      return fiberResult;
     }
 
     if (typeof el.focus === "function") {
@@ -335,7 +508,13 @@
     const seen = new Set();
     const collect = (node) => {
       if (!node || seen.has(node)) return;
-      if (node.disabled || node.getAttribute?.("aria-disabled") === "true") return;
+      if (
+        node.disabled ||
+        node.getAttribute?.("aria-disabled") === "true" ||
+        (node.classList && node.classList.contains("select__option--is-disabled"))
+      ) {
+        return;
+      }
       if (isSubmitControl(node) || !isVisible(node)) return;
       seen.add(node);
       candidates.push(node);
@@ -374,6 +553,20 @@
         break;
       }
     }
+    // Phase 1.5: short boolean/screening leading polarity match ("No" -> "No, I have not...", "Yes" -> "Yes, I have...")
+    if (!matched && (targetClean === "no" || targetClean === "yes")) {
+      const polarityRe =
+        targetClean === "no"
+          ? /^(?:no|false|negative)(?:$|[^a-z0-9])/
+          : /^(?:yes|si|true|affirmative)(?:$|[^a-z0-9])/;
+      for (const opt of candidates) {
+        const optLabel = cleanText(readText(opt) || opt.getAttribute?.("aria-label") || "");
+        if (polarityRe.test(optLabel)) {
+          matched = opt;
+          break;
+        }
+      }
+    }
     // Phase 2: containment match (>= 3 chars)
     if (!matched && targetClean.length >= 3) {
       for (const opt of candidates) {
@@ -394,9 +587,12 @@
     }
 
     const chosenText = readText(matched) || String(targetValue);
-    emitEvents(matched, ["mousedown", "mouseup"]);
-    if (typeof matched.click === "function") {
-      matched.click();
+    const fiberHandled = invokeReactOptionFiber(matched, el);
+    if (!fiberHandled) {
+      emitEvents(matched, ["pointerdown", "mousedown", "pointerup", "mouseup"]);
+      if (typeof matched.click === "function") {
+        matched.click();
+      }
     }
     if (tag === "INPUT" && cleanText(el.value || "") !== cleanText(chosenText)) {
       setFrameworkControlledValue(el, chosenText, { events: ["input"] });
@@ -406,6 +602,7 @@
     return {
       ok: true,
       matched: true,
+      via: fiberHandled ? "react-option-fiber" : "dom-click",
       selectedText: chosenText,
     };
   }

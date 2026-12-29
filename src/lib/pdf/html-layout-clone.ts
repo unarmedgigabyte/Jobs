@@ -8,7 +8,9 @@ import {
 } from "@/lib/structured-resume";
 import {
   PDF_PAGE_DIMENSIONS,
+  clampComfortableMarginPt,
   mergePdfStyleProfile,
+  resolveSpacingScale,
   type PdfFontFamilyClass,
   type PdfPageSize,
   type PdfStyleProfile,
@@ -111,14 +113,13 @@ export function buildStyledResumeHtmlClone(
   });
   const pageSize: PdfPageSize = "letter";
   const dims = PDF_PAGE_DIMENSIONS[pageSize];
-  const marginPt =
-    typeof style.marginPt === "number" && Number.isFinite(style.marginPt)
-      ? Math.max(24, Math.min(64, Math.round(style.marginPt)))
-      : 40;
+  const marginPt = clampComfortableMarginPt(style.marginPt);
   const baseFontSizePt =
     typeof style.baseFontSizePt === "number" && Number.isFinite(style.baseFontSizePt)
       ? style.baseFontSizePt
       : 9.5;
+  const spacingScale = resolveSpacingScale(style.spacingDensity);
+  const spPt = (pt: number) => `${(pt * spacingScale).toFixed(2)}pt`;
   const fontStack = buildFontStack(style.fontFamily, style.primaryFontName);
   const headerAlign =
     style.headerAlignment === "center" || style.headingStyle === "centered" ? "center" : "left";
@@ -145,14 +146,14 @@ export function buildStyledResumeHtmlClone(
     `.cv-contact { margin: 0; font-size: 9pt; color: var(--cv-muted); }`,
     `.cv-body--two-column { display: grid; grid-template-columns: 34% 1fr; gap: 20pt; align-items: start; }`,
     `.cv-body--single-column { display: block; }`,
-    `.cv-section { margin-bottom: 10pt; break-inside: avoid; }`,
-    `.cv-section-heading { margin: 0 0 6pt 0; font-size: 11pt; font-weight: 700; color: var(--cv-accent); ${buildHeadingCss(style)} }`,
-    `.cv-entry { margin-bottom: 8pt; }`,
+    `.cv-section { margin-bottom: ${spPt(10)}; break-inside: avoid; }`,
+    `.cv-section-heading { margin: 0 0 ${spPt(6)} 0; font-size: 11pt; font-weight: 700; color: var(--cv-accent); ${buildHeadingCss(style)} }`,
+    `.cv-entry { margin-bottom: ${spPt(8)}; }`,
     `.cv-entry-title { margin: 0; font-size: 10.5pt; font-weight: 700; color: #1e293b; }`,
-    `.cv-entry-meta { margin: 1pt 0 3pt 0; font-size: 9pt; font-style: italic; color: var(--cv-muted); }`,
-    `.cv-paragraph { margin: 0 0 4pt 0; color: var(--cv-text); }`,
+    `.cv-entry-meta { margin: 1pt 0 ${spPt(3)} 0; font-size: 9pt; font-style: italic; color: var(--cv-muted); }`,
+    `.cv-paragraph { margin: 0 0 ${spPt(4)} 0; color: var(--cv-text); }`,
     `.cv-bullets { margin: 0; padding-left: 14pt; }`,
-    `.cv-bullets li { margin-bottom: 2.5pt; color: var(--cv-text); }`,
+    `.cv-bullets li { margin-bottom: ${spPt(2.5)}; color: var(--cv-text); }`,
   ].join("\n");
 
   const candidateName =
@@ -306,7 +307,7 @@ export function buildStyledResumeHtmlClone(
     `<style>\n${css}\n</style>`,
     "</head>",
     "<body>",
-    `<article class="cv-page" data-layout="${style.layout}" data-page-size="${pageSize}" data-heading-style="${style.headingStyle}" data-font-family="${style.fontFamily}" data-accent-color="${style.accentColor}">`,
+    `<article class="cv-page" data-layout="${style.layout}" data-page-size="${pageSize}" data-heading-style="${style.headingStyle}" data-spacing-density="${style.spacingDensity ?? "normal"}" data-font-family="${style.fontFamily}" data-accent-color="${style.accentColor}">`,
     `<header class="cv-header">`,
     `<h1 class="cv-name"${editAttr}>${candidateName}</h1>`,
     contactLine ? `<p class="cv-contact"${editAttr}>${contactLine}</p>` : "",

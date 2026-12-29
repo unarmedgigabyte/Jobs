@@ -667,12 +667,13 @@ test("Ticket #110 Slice 4: TailoringSessionDrawer SSR enforces streamlined heade
     })
   );
 
-  // 1. Header keeps role title + Deepen with Career Interview, removes Connect LLM and X close button
+  // 1. Header keeps role title + company, removes Deepen with Career Interview (#122), Connect LLM, and X close button
   assert.ok(html.includes("Senior Analytics Engineer"), "Header must display job title");
   assert.ok(html.includes("Kavak"), "Header must display company");
-  assert.ok(
+  assert.equal(
     html.includes("Deepen with Career Interview"),
-    "Header must retain Deepen with Career Interview button"
+    false,
+    "Header must remove Deepen with Career Interview button (#122)"
   );
   assert.equal(
     html.includes("Connect LLM"),

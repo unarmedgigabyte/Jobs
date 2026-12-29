@@ -556,7 +556,10 @@ test("Slice 3: Turn execution uses server-side encrypted BYOK Key, tracks token 
     );
     assert.equal(editMetricRes.status, 200);
     const editedMem = (await editMetricRes.json()).memory;
-    assert.equal(editedMem.verifiedMetrics[0].value, "44%");
+    assert.equal(
+      editedMem.verifiedMetrics[0],
+      "44% Verified BigQuery spend reduction (Q3 2025)"
+    );
     assert.equal(editedMem.status, "draft");
 
     const batchRes = await handleVerifyCareerMemoriesBatch(
@@ -580,7 +583,10 @@ test("Slice 3: Turn execution uses server-side encrypted BYOK Key, tracks token 
     assert.equal(reloadedRes.status, 200);
     const reloaded = await reloadedRes.json();
     assert.equal(reloaded.draftMemories.length, 2);
-    assert.equal(reloaded.draftMemories[0].verifiedMetrics[0].value, "44%");
+    assert.equal(
+      reloaded.draftMemories[0].verifiedMetrics[0],
+      "44% Verified BigQuery spend reduction (Q3 2025)"
+    );
     assert.equal(reloaded.draftMemories[0].status, "verified");
     assert.equal(reloaded.draftMemories[1].status, "verified");
 

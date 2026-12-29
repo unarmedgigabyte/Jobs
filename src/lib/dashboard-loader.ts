@@ -450,14 +450,6 @@ export async function loadDashboardData(
       activeProfileId = resumeLibrary.activeProfileId;
       careerMemories = verifiedMemories;
 
-      if (externalJobs.length > 0) {
-        const seenIds = new Set(jobs.map((j) => j.id));
-        const missingExternal = externalJobs.filter((j) => !seenIds.has(j.id));
-        if (missingExternal.length > 0) {
-          jobs.unshift(...missingExternal);
-        }
-      }
-
       if (jobStateMap.size > 0 || jobs.length > 0) {
         for (const job of jobs) {
           const st = jobStateMap.get(job.id);
@@ -468,13 +460,31 @@ export async function loadDashboardData(
         }
       }
 
-      // Hydrate all Liked and Applied Job Postings across the full catalog
-      // (including roles beyond page 1 or outside the default regional slice)
+      for (const extJob of externalJobs) {
+        const st = jobStateMap.get(extJob.id);
+        extJob.isLiked = st?.isLiked ?? false;
+        extJob.likedAt = st?.likedAt ?? null;
+        extJob.isApplied = st?.isApplied ?? false;
+        extJob.appliedAt = st?.appliedAt ?? null;
+      }
+
+      // Hydrate all Liked, Applied, and private External Job Postings into savedJobs
+      // while keeping External Jobs strictly out of the general Recommended feed (`jobs`).
       const activeStateEntries = Array.from(jobStateMap.values()).filter(
         (st) => st.isLiked || st.isApplied
       );
+      const savedById = new Map<string, JobPosting>();
+      for (const extJob of externalJobs) {
+        savedById.set(extJob.id, extJob);
+      }
+
       if (activeStateEntries.length > 0) {
-        const loadedById = new Map(jobs.map((job) => [job.id, job]));
+        const loadedById = new Map<string, JobPosting>(
+          jobs.map((job) => [job.id, job])
+        );
+        for (const extJob of externalJobs) {
+          loadedById.set(extJob.id, extJob);
+        }
         const missingIds = activeStateEntries
           .map((st) => st.jobPostingId)
           .filter((id) => !loadedById.has(id));
@@ -523,22 +533,29 @@ export async function loadDashboardData(
           }
         }
 
-        savedJobs = activeStateEntries
-          .map((st) => loadedById.get(st.jobPostingId) ?? fetchedSavedById.get(st.jobPostingId))
-          .filter((job): job is JobPosting => Boolean(job))
-          .sort((a, b) => {
-            const aTime = Math.max(
-              Date.parse(a.appliedAt ?? "") || 0,
-              Date.parse(a.likedAt ?? "") || 0,
-              Date.parse(a.postedAt ?? a.firstSeenAt ?? "") || 0
-            );
-            const bTime = Math.max(
-              Date.parse(b.appliedAt ?? "") || 0,
-              Date.parse(b.likedAt ?? "") || 0,
-              Date.parse(b.postedAt ?? b.firstSeenAt ?? "") || 0
-            );
-            return bTime - aTime;
-          });
+        for (const st of activeStateEntries) {
+          const found =
+            loadedById.get(st.jobPostingId) ?? fetchedSavedById.get(st.jobPostingId);
+          if (found) {
+            savedById.set(found.id, found);
+          }
+        }
+      }
+
+      if (savedById.size > 0) {
+        savedJobs = Array.from(savedById.values()).sort((a, b) => {
+          const aTime = Math.max(
+            Date.parse(a.appliedAt ?? "") || 0,
+            Date.parse(a.likedAt ?? "") || 0,
+            Date.parse(a.postedAt ?? a.firstSeenAt ?? "") || 0
+          );
+          const bTime = Math.max(
+            Date.parse(b.appliedAt ?? "") || 0,
+            Date.parse(b.likedAt ?? "") || 0,
+            Date.parse(b.postedAt ?? b.firstSeenAt ?? "") || 0
+          );
+          return bTime - aTime;
+        });
       }
     } catch (err) {
       console.warn(

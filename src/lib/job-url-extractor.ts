@@ -1,7 +1,8 @@
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
+import { normalizeCompanyName } from "@/lib/company-logo";
 import { parsePostedDateToIso } from "@/lib/discovery/normalize";
-import { sanitizeJobDescription } from "@/lib/job-description";
+import { sanitizeJobDescription, sanitizeJobDescriptionHtml } from "@/lib/job-description";
 
 export const DEFAULT_EXTRACTOR_TIMEOUT_MS = 8_000;
 export const DEFAULT_EXTRACTOR_MAX_BYTES = 1024 * 1024; // 1 MB
@@ -33,6 +34,7 @@ export interface ExtractedJobData {
   url: string;
   postedAt: string | null;
   description: string;
+  descriptionHtml?: string;
   sourceKind: ExtractedSourceKind;
 }
 
@@ -64,6 +66,7 @@ export interface ExtractJobFromUrlOptions {
   timeoutMs?: number;
   maxBytes?: number;
   maxRedirects?: number;
+  retryDelayMs?: number;
   now?: Date;
 }
 
@@ -452,6 +455,31 @@ async function readResponseTextWithCap(
   return { ok: true, text: new TextDecoder("utf-8").decode(merged) };
 }
 
+const BROWSER_USER_AGENT =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+const RETRYABLE_HTTP_STATUSES = new Set([429, 502, 503, 504]);
+
+function parseRetryAfterMs(headerVal: string | null, attempt: number, baseDelayMs: number): number {
+  if (headerVal) {
+    const seconds = Number(headerVal.trim());
+    if (Number.isFinite(seconds) && seconds > 0) {
+      return Math.min(Math.round(seconds * 1000), 1500);
+    }
+    const parsedDate = Date.parse(headerVal);
+    if (!Number.isNaN(parsedDate)) {
+      const delta = parsedDate - Date.now();
+      if (delta > 0) return Math.min(delta, 1500);
+    }
+  }
+  return Math.min(baseDelayMs * Math.pow(2, attempt), 1500);
+}
+
+function delay(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function safeFetchText(
   initialUrl: string,
   options: {
@@ -461,10 +489,15 @@ async function safeFetchText(
     maxBytes: number;
     maxRedirects: number;
     accept?: string;
+    referer?: string;
+    maxRetries?: number;
+    retryDelayMs?: number;
   }
 ): Promise<SafeFetchResult> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs);
+  const maxRetries = options.maxRetries ?? 2;
+  const retryDelayMs = options.retryDelayMs ?? 350;
 
   try {
     let currentUrl = initialUrl;
@@ -484,15 +517,53 @@ async function safeFetchText(
         };
       }
 
-      const response = await options.fetchImpl(check.url.toString(), {
-        method: "GET",
-        redirect: "manual",
-        signal: controller.signal,
-        headers: {
-          accept: options.accept ?? "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
-          "user-agent": "FlowFRU-JobExtractor/1.0 (+https://flowfru.app)",
-        },
-      });
+      const headers: Record<string, string> = {
+        accept:
+          options.accept ??
+          "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
+        "accept-language": "en-US,en;q=0.9,es-MX;q=0.8,es;q=0.7",
+        "user-agent": BROWSER_USER_AGENT,
+      };
+      if (options.referer) {
+        headers.referer = options.referer;
+        try {
+          headers.origin = new URL(options.referer).origin;
+        } catch {
+          // ignore invalid referer origin
+        }
+      }
+
+      let response: Response | null = null;
+      for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+        response = await options.fetchImpl(check.url.toString(), {
+          method: "GET",
+          redirect: "manual",
+          signal: controller.signal,
+          headers,
+        });
+
+        if (
+          RETRYABLE_HTTP_STATUSES.has(response.status) &&
+          attempt < maxRetries
+        ) {
+          const waitMs = parseRetryAfterMs(
+            response.headers.get("retry-after"),
+            attempt,
+            retryDelayMs
+          );
+          await delay(waitMs);
+          continue;
+        }
+        break;
+      }
+
+      if (!response) {
+        return {
+          ok: false,
+          status: "fetch_failed",
+          reason: "Could not reach this Job Posting URL.",
+        };
+      }
 
       if (REDIRECT_STATUSES.has(response.status)) {
         const location = response.headers.get("location");
@@ -585,6 +656,13 @@ function decodeEncodedHtmlMarkup(raw: string): string {
 function normalizeExtractedDescription(raw?: string | null): string {
   if (!raw) return "";
   return sanitizeJobDescription(decodeEncodedHtmlMarkup(raw));
+}
+
+function normalizeExtractedDescriptionHtml(raw?: string | null): string | undefined {
+  if (!raw) return undefined;
+  const decoded = decodeEncodedHtmlMarkup(raw);
+  const sanitized = sanitizeJobDescriptionHtml(decoded);
+  return sanitized || undefined;
 }
 
 type MatchedAtsTarget =
@@ -710,17 +788,32 @@ async function extractFromAtsApi(
     maxBytes: number;
     maxRedirects: number;
     now: Date;
+    retryDelayMs?: number;
   }
-): Promise<UrlExtractionResult> {
+): Promise<UrlExtractionResult & { httpStatus?: number }> {
   const safeJsonFetch = async (apiUrl: string) => {
     const res = await safeFetchText(apiUrl, {
       ...fetchOpts,
-      accept: "application/json",
+      accept: "application/json, text/plain, */*",
+      referer: originalUrl,
     });
-    if (!res.ok) return { ok: false as const, error: res };
+    if (!res.ok) return { ok: false as const, error: res, httpStatus: undefined as number | undefined };
+    if (res.status === 401 || res.status === 403 || res.status === 429) {
+      return {
+        ok: false as const,
+        httpStatus: res.status,
+        error: {
+          ok: false as const,
+          status: "blocked" as const,
+          reason:
+            "This employer ATS temporarily rate-limited automated capture. Open the job page and capture it in one click with the FlowFRU Browser Extension.",
+        },
+      };
+    }
     if (res.status < 200 || res.status >= 300) {
       return {
         ok: false as const,
+        httpStatus: res.status,
         error: {
           ok: false as const,
           status: "fetch_failed" as const,
@@ -733,6 +826,7 @@ async function extractFromAtsApi(
     } catch {
       return {
         ok: false as const,
+        httpStatus: res.status,
         error: {
           ok: false as const,
           status: "fetch_failed" as const,
@@ -749,7 +843,9 @@ async function extractFromAtsApi(
 
     const d = res.data;
     const title = typeof d.title === "string" ? d.title.trim() : "";
-    const description = normalizeExtractedDescription(typeof d.content === "string" ? d.content : "");
+    const rawContent = typeof d.content === "string" ? d.content : "";
+    const description = normalizeExtractedDescription(rawContent);
+    const descriptionHtml = normalizeExtractedDescriptionHtml(rawContent);
     if (!title || !description) {
       return { status: "no_job_data", reason: "Greenhouse response lacked job title or description.", url: originalUrl };
     }
@@ -758,10 +854,12 @@ async function extractFromAtsApi(
       status: "extracted",
       job: {
         title,
-        company:
+        company: normalizeCompanyName(
           typeof d.company_name === "string" && d.company_name.trim()
             ? d.company_name.trim()
             : humanizeSlug(target.board),
+          typeof d.absolute_url === "string" && d.absolute_url.trim() ? d.absolute_url.trim() : originalUrl
+        ),
         location: typeof locationObj?.name === "string" ? locationObj.name.trim() : "",
         url: typeof d.absolute_url === "string" && d.absolute_url.trim() ? d.absolute_url.trim() : originalUrl,
         postedAt: parsePostedDateToIso(
@@ -770,6 +868,7 @@ async function extractFromAtsApi(
           fetchOpts.now
         ),
         description,
+        descriptionHtml,
         sourceKind: "greenhouse",
       },
     };
@@ -801,7 +900,9 @@ async function extractFromAtsApi(
       }
     }
     if (d.additional) parts.push(d.additional);
-    const description = normalizeExtractedDescription(parts.join("\n"));
+    const joinedParts = parts.join("\n");
+    const description = normalizeExtractedDescription(joinedParts);
+    const descriptionHtml = normalizeExtractedDescriptionHtml(joinedParts);
     if (!title || !description) {
       return { status: "no_job_data", reason: "Lever response lacked job title or description.", url: originalUrl };
     }
@@ -816,11 +917,12 @@ async function extractFromAtsApi(
       status: "extracted",
       job: {
         title,
-        company: humanizeSlug(target.site),
+        company: normalizeCompanyName(humanizeSlug(target.site), d.hostedUrl?.trim() || originalUrl),
         location: location.trim(),
         url: d.hostedUrl?.trim() || originalUrl,
         postedAt,
         description,
+        descriptionHtml,
         sourceKind: "lever",
       },
     };
@@ -854,7 +956,9 @@ async function extractFromAtsApi(
       return { status: "no_job_data", reason: "Could not find this Ashby job posting on the public board.", url: originalUrl };
     }
     const title = typeof match.title === "string" ? match.title.trim() : "";
-    const description = normalizeExtractedDescription(match.descriptionHtml ?? match.descriptionPlain ?? "");
+    const rawDesc = match.descriptionHtml ?? match.descriptionPlain ?? "";
+    const description = normalizeExtractedDescription(rawDesc);
+    const descriptionHtml = normalizeExtractedDescriptionHtml(rawDesc);
     if (!title || !description) {
       return { status: "no_job_data", reason: "Ashby response lacked job title or description.", url: originalUrl };
     }
@@ -862,20 +966,75 @@ async function extractFromAtsApi(
       status: "extracted",
       job: {
         title,
-        company: d.organizationName?.trim() || humanizeSlug(target.board),
+        company: normalizeCompanyName(
+          d.organizationName?.trim() || humanizeSlug(target.board),
+          match.jobUrl?.trim() || match.applyUrl?.trim() || originalUrl
+        ),
         location: match.location?.trim() || "",
         url: match.jobUrl?.trim() || match.applyUrl?.trim() || originalUrl,
         postedAt: parsePostedDateToIso(match.publishedAt ?? null, fetchOpts.now),
         description,
+        descriptionHtml,
         sourceKind: "ashby",
       },
     };
   }
 
   if (target.kind === "workable") {
+    // Prefer lightweight single-job Workable v2 endpoint before full-board widget JSON
+    const singleJobApiUrl = `https://apply.workable.com/api/v2/accounts/${encodeURIComponent(target.account)}/jobs/${encodeURIComponent(target.shortcode)}`;
+    const singleRes = await safeJsonFetch(singleJobApiUrl);
+    if (singleRes.ok) {
+      const s = singleRes.data as {
+        title?: string;
+        published?: string;
+        created_at?: string;
+        url?: string;
+        company?: { name?: string };
+        location?: { city?: string; region?: string; country?: string };
+        locations?: Array<{ city?: string; region?: string; country?: string; hidden?: boolean }>;
+        remote?: boolean;
+        description?: string;
+        requirements?: string;
+        benefits?: string;
+      };
+      const sTitle = typeof s.title === "string" ? s.title.trim() : "";
+      const sDescParts = [s.description, s.requirements, s.benefits].filter(
+        (part): part is string => typeof part === "string" && part.trim().length > 0
+      );
+      const sJoined = sDescParts.join("\n");
+      const sDesc = normalizeExtractedDescription(sJoined);
+      const sDescHtml = normalizeExtractedDescriptionHtml(sJoined);
+      if (sTitle && sDesc) {
+        const visibleLocs = (s.locations ?? [])
+          .filter((loc) => !loc.hidden)
+          .map((loc) => [loc.city, loc.region, loc.country].filter(Boolean).join(", "))
+          .filter(Boolean);
+        const primaryLoc = s.location
+          ? [s.location.city, s.location.region, s.location.country].filter(Boolean).join(", ")
+          : "";
+        return {
+          status: "extracted",
+          job: {
+            title: sTitle,
+            company: normalizeCompanyName(
+              s.company?.name?.trim() || humanizeSlug(target.account),
+              s.url?.trim() || originalUrl
+            ),
+            location: visibleLocs.join("; ") || primaryLoc || (s.remote ? "Remote" : ""),
+            url: s.url?.trim() || originalUrl,
+            postedAt: parsePostedDateToIso(s.published ?? s.created_at ?? null, fetchOpts.now),
+            description: sDesc,
+            descriptionHtml: sDescHtml,
+            sourceKind: "workable",
+          },
+        };
+      }
+    }
+
     const apiUrl = `https://apply.workable.com/api/v1/widget/accounts/${encodeURIComponent(target.account)}?details=true`;
     const res = await safeJsonFetch(apiUrl);
-    if (!res.ok) return { status: res.error.status, reason: res.error.reason, url: originalUrl };
+    if (!res.ok) return { status: res.error.status, reason: res.error.reason, url: originalUrl, httpStatus: res.httpStatus };
 
     const d = res.data as {
       name?: string;
@@ -902,6 +1061,7 @@ async function extractFromAtsApi(
     }
     const title = typeof match.title === "string" ? match.title.trim() : "";
     const description = normalizeExtractedDescription(match.description ?? "");
+    const descriptionHtml = normalizeExtractedDescriptionHtml(match.description ?? "");
     if (!title || !description) {
       return { status: "no_job_data", reason: "Workable response lacked job title or description.", url: originalUrl };
     }
@@ -919,11 +1079,15 @@ async function extractFromAtsApi(
       status: "extracted",
       job: {
         title,
-        company: d.name?.trim() || humanizeSlug(target.account),
+        company: normalizeCompanyName(
+          d.name?.trim() || humanizeSlug(target.account),
+          match.url?.trim() || originalUrl
+        ),
         location,
         url: match.url?.trim() || originalUrl,
         postedAt: parsePostedDateToIso(match.published_on ?? match.created_at ?? null, fetchOpts.now),
         description,
+        descriptionHtml,
         sourceKind: "workable",
       },
     };
@@ -949,6 +1113,7 @@ async function extractFromAtsApi(
       .map((s) => (s.title ? `<h3>${s.title}</h3>\n${s.text}` : String(s.text)))
       .join("\n");
     const description = normalizeExtractedDescription(html);
+    const descriptionHtml = normalizeExtractedDescriptionHtml(html);
     if (!title || !description) {
       return { status: "no_job_data", reason: "SmartRecruiters response lacked job title or description.", url: originalUrl };
     }
@@ -962,11 +1127,15 @@ async function extractFromAtsApi(
       status: "extracted",
       job: {
         title,
-        company: d.company?.name?.trim() || humanizeSlug(target.companyId),
+        company: normalizeCompanyName(
+          d.company?.name?.trim() || humanizeSlug(target.companyId),
+          d.postingUrl?.trim() || originalUrl
+        ),
         location,
         url: d.postingUrl?.trim() || originalUrl,
         postedAt: parsePostedDateToIso(d.releasedDate ?? null, fetchOpts.now),
         description,
+        descriptionHtml,
         sourceKind: "smartrecruiters",
       },
     };
@@ -991,7 +1160,9 @@ async function extractFromAtsApi(
   }).jobPostingInfo;
   const hiringOrg = (res.data as { hiringOrganization?: { name?: string } }).hiringOrganization;
   const title = info?.title?.trim() ?? "";
-  const description = normalizeExtractedDescription(info?.jobDescription ?? "");
+  const rawJobDescription = info?.jobDescription ?? "";
+  const description = normalizeExtractedDescription(rawJobDescription);
+  const descriptionHtml = normalizeExtractedDescriptionHtml(rawJobDescription);
   if (!title || !description) {
     return { status: "no_job_data", reason: "Workday response lacked job title or description.", url: originalUrl };
   }
@@ -1003,13 +1174,17 @@ async function extractFromAtsApi(
     status: "extracted",
     job: {
       title,
-      company: hiringOrg?.name?.trim() || humanizeSlug(target.tenant),
+      company: normalizeCompanyName(
+        hiringOrg?.name?.trim() || humanizeSlug(target.tenant),
+        info?.externalUrl?.trim() || originalUrl
+      ),
       location,
       url: info?.externalUrl?.trim() || originalUrl,
       postedAt:
         parsePostedDateToIso(info?.startDate ?? null, fetchOpts.now) ??
         parsePostedDateToIso(info?.postedOn ?? null, fetchOpts.now),
       description,
+      descriptionHtml,
       sourceKind: "workday",
     },
   };
@@ -1161,6 +1336,7 @@ function extractJobPostingFromJsonLd(
           : "";
     const rawDescription = typeof node.description === "string" ? node.description : "";
     const description = normalizeExtractedDescription(rawDescription);
+    const descriptionHtml = normalizeExtractedDescriptionHtml(rawDescription);
     if (!title || !description) continue;
 
     const org = node.hiringOrganization;
@@ -1186,11 +1362,15 @@ function extractJobPostingFromJsonLd(
 
     return {
       title: decodeHtmlAttributeEntities(title),
-      company: decodeHtmlAttributeEntities(company),
+      company: normalizeCompanyName(
+        decodeHtmlAttributeEntities(company),
+        typeof node.url === "string" && node.url.startsWith("https://") ? node.url.trim() : pageUrl
+      ),
       location: decodeHtmlAttributeEntities(location),
       url: typeof node.url === "string" && node.url.startsWith("https://") ? node.url.trim() : pageUrl,
       postedAt: parsePostedDateToIso(datePosted, now),
       description,
+      descriptionHtml,
       sourceKind: "jsonld",
     };
   }
@@ -1239,7 +1419,7 @@ function extractJobFromOpenGraph(html: string, pageUrl: string): ExtractedJobDat
 
   return {
     title: parsedTitle.title || title,
-    company,
+    company: normalizeCompanyName(company, pageUrl),
     location: "",
     url: pageUrl,
     postedAt: null,
@@ -1668,6 +1848,14 @@ function extractJobFromReadability(
 
   const rawDescription = normalizeExtractedDescription(selected.html);
   const description = stripLeadingDuplicateTitle(rawDescription, title);
+  const rawDescriptionHtml = normalizeExtractedDescriptionHtml(selected.html);
+  const descriptionHtml = rawDescriptionHtml
+    ? rawDescriptionHtml
+        .replace(/^<h1>([^<]+)<\/h1>\s*/i, (m, h1Text: string) =>
+          h1Text.trim().toLowerCase() === title.trim().toLowerCase() ? "" : m
+        )
+        .trim()
+    : undefined;
   const wordCount = description.split(/\s+/).filter(Boolean).length;
   if (description.length < 100 || wordCount < 18) {
     return null;
@@ -1698,11 +1886,12 @@ function extractJobFromReadability(
 
   return {
     title,
-    company,
+    company: normalizeCompanyName(company, pageUrl),
     location,
     url: pageUrl,
     postedAt,
     description,
+    descriptionHtml,
     sourceKind: "readability",
   };
 }
@@ -1739,17 +1928,23 @@ export async function extractJobFromUrl(
     };
   }
 
-  // 1. Official public ATS JSON APIs first
+  // 1. Official public ATS JSON APIs first; on rate-limit/failure fall through cleanly to HTML/JSON-LD extraction!
   const atsTarget = matchAtsUrl(initialCheck.url);
+  let atsFailure: (UrlExtractionResult & { httpStatus?: number }) | null = null;
   if (atsTarget) {
-    return extractFromAtsApi(atsTarget, normalizedUrl, {
+    const atsResult = await extractFromAtsApi(atsTarget, normalizedUrl, {
       fetchImpl,
       dnsLookup,
       timeoutMs,
       maxBytes,
       maxRedirects,
       now,
+      retryDelayMs: options.retryDelayMs,
     });
+    if (atsResult.status === "extracted") {
+      return atsResult;
+    }
+    atsFailure = atsResult;
   }
 
   // 2. SSRF-hardened HTML fetch -> JSON-LD schema.org/JobPosting -> Semantic HTML Readability -> OpenGraph fallback
@@ -1759,9 +1954,17 @@ export async function extractJobFromUrl(
     timeoutMs,
     maxBytes,
     maxRedirects,
+    retryDelayMs: options.retryDelayMs,
   });
 
   if (!fetched.ok) {
+    if (atsFailure && atsFailure.status === "blocked") {
+      return {
+        status: "blocked",
+        url: normalizedUrl,
+        reason: atsFailure.reason,
+      };
+    }
     return { status: fetched.status, reason: fetched.reason, url: normalizedUrl };
   }
 
@@ -1790,6 +1993,13 @@ export async function extractJobFromUrl(
   }
 
   if (fetched.status < 200 || fetched.status >= 300) {
+    if (atsFailure && atsFailure.status === "blocked") {
+      return {
+        status: "blocked",
+        url: normalizedUrl,
+        reason: atsFailure.reason,
+      };
+    }
     return {
       status: "fetch_failed",
       url: normalizedUrl,

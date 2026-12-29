@@ -186,12 +186,22 @@ test("Slice 2: CRUD round-trip preserves verifiedMetrics[], provenance, skills, 
   assert.equal(story.linkedCompany, "Nubank");
   assert.equal(story.linkedRole, "Senior Data Engineer");
   assert.deepEqual(story.verifiedMetrics, [
-    { value: "42%", label: "reduction in false declines", timeframe: "Q1 2025" },
-    { value: "<120ms", label: "p99 scoring latency" },
+    "42% reduction in false declines (Q1 2025)",
+    "<120ms p99 scoring latency",
   ]);
-  assert.deepEqual(story.skills, ["Kafka", "SQL", "Python"]);
+  assert.deepEqual(story.metrics, [
+    "42% reduction in false declines (Q1 2025)",
+    "<120ms p99 scoring latency",
+  ]);
+  assert.ok(story.skills.includes("Kafka"));
+  assert.ok(story.skills.includes("SQL"));
+  assert.ok(story.skills.includes("Python"));
+  assert.equal(
+    story.skills.filter((s: string) => s.toLowerCase() === "sql").length,
+    1
+  );
 
-  // 2. Create reusable_answer (manual defaults status to verified)
+  // 2. Legacy reusable_answer input migrates cleanly into unified experience_story (manual defaults status to verified)
   const createAnswerRes = await handleCreateCareerMemory(
     makeJsonRequest("http://localhost/api/career-memories", "POST", {
       kind: "reusable_answer",
@@ -204,11 +214,14 @@ test("Slice 2: CRUD round-trip preserves verifiedMetrics[], provenance, skills, 
   );
   assert.equal(createAnswerRes.status, 201);
   const answer = (await createAnswerRes.json()).memory;
-  assert.equal(answer.kind, "reusable_answer");
+  assert.equal(answer.kind, "experience_story");
   assert.equal(answer.status, "verified");
   assert.equal(answer.provenance, "manual");
-  assert.equal(answer.context, null);
-  assert.equal(answer.actionsAndDecisions, null);
+  assert.equal(answer.title, "What is the best system you built and why?");
+  assert.equal(
+    answer.summary,
+    "Our real-time feature store cut false declines by 42% across 8M cards."
+  );
 
   // 3. Bob creates his own memory — must be completely isolated from Alice
   const bobCreateRes = await handleCreateCareerMemory(
@@ -267,14 +280,13 @@ test("Slice 2: CRUD round-trip preserves verifiedMetrics[], provenance, skills, 
   assert.equal(draftsOnly.memories.length, 1);
   assert.equal(draftsOnly.memories[0].id, story.id);
 
-  const answersOnly = await (
+  const storiesOnly = await (
     await handleListCareerMemories(
-      new Request("http://localhost/api/career-memories?kind=reusable_answer"),
+      new Request("http://localhost/api/career-memories?kind=experience_story"),
       { supabase: aliceClient }
     )
   ).json();
-  assert.equal(answersOnly.memories.length, 1);
-  assert.equal(answersOnly.memories[0].id, answer.id);
+  assert.equal(storiesOnly.memories.length, 2);
 
   const skillFiltered = await (
     await handleListCareerMemories(

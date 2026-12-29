@@ -102,15 +102,16 @@ test("Ticket #105 Slice 1: Chrome and Firefox MV3 manifests and cross-browser pa
     ["activeTab", "scripting", "storage", "tabs"]
   );
 
-  // Neither manifest may request <all_urls> or inject persistent content scripts on ATS/job-board domains
+  // Both manifests include http/https host_permissions for on-demand cross-origin ATS iframe injection, while keeping content_scripts strictly scoped to FlowFRU origins
   for (const [label, manifest] of [
     ["chrome", chromeManifest],
     ["firefox", firefoxManifest],
   ] as const) {
-    for (const perm of manifest.host_permissions ?? []) {
-      assert.ok(!perm.includes("<all_urls>"), `${label} must not request <all_urls>`);
-      assert.ok(!perm.includes("*://*/*"), `${label} must not request *://*/*`);
-      assert.ok(!/linkedin|indeed|greenhouse|workday|lever/i.test(perm));
+    const perms: string[] = manifest.host_permissions ?? [];
+    assert.ok(perms.includes("http://*/*"), `${label} must include http://*/* host_permission`);
+    assert.ok(perms.includes("https://*/*"), `${label} must include https://*/* host_permission`);
+    for (const perm of perms) {
+      assert.ok(!perm.includes("<all_urls>"), `${label} must prefer explicit http/https over <all_urls>`);
     }
     for (const cs of manifest.content_scripts ?? []) {
       for (const match of cs.matches ?? []) {
@@ -235,6 +236,28 @@ test("Ticket #105 Slice 2: clean-room MAIN-world bridge drives React/Vue control
   const sfPicked = selectCustomDropdownOption(sfSelect, "Ciudad de México", { doc: sfDoc });
   assert.equal(sfPicked.ok, true);
   assert.equal(sfSelect.textContent, "Ciudad de México");
+
+  // 2b. React-Select Fiber direct setValue (Ashby / Greenhouse React custom dropdowns)
+  const rsInput = el("input", { role: "combobox", "aria-label": "Country" });
+  let fiberSelectedOption: any = null;
+  (rsInput as any).__reactFiber$test = {
+    stateNode: {
+      props: {
+        options: [
+          { label: "Canada", value: "CA" },
+          { label: "Mexico", value: "MX" },
+        ],
+      },
+      setValue(opt: any, action: string) {
+        if (action === "select-option") fiberSelectedOption = opt;
+      },
+    },
+    return: null,
+  };
+  const rsPicked = selectCustomDropdownOption(rsInput, "Mexico", { doc: sfDoc });
+  assert.equal(rsPicked.ok, true);
+  assert.equal(rsPicked.via, "react-select-fiber");
+  assert.deepEqual(fiberSelectedOption, { label: "Mexico", value: "MX" });
 
   // 3. React controlled input (_valueTracker reset + prototype setter) & Vue controlled input
   const reactInput = new MockReactInput("input", {
@@ -731,7 +754,7 @@ test("Ticket #105 Slice 4: explicit-click-only Web AI capture extracts newCareer
   assert.ok(popupHtml.includes('id="btn-capture-web-ai"'));
   assert.ok(popupHtml.includes("Finish and upload to your profile"));
   assert.ok(popupJs.includes("UPLOAD_PENDING_TAILORED_CV"));
-  assert.ok(popupJs.includes("extractWebAiOutputFromPage"));
+  assert.ok(popupJs.includes("CAPTURE_WEB_AI"));
 
   // Zero automated Send loops or background scraping timers on Web AI tabs
   assert.ok(!/\bsetInterval\s*\(/.test(webAiCaptureJs));

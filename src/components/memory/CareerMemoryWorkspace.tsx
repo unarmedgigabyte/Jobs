@@ -4,8 +4,11 @@ import { useEffect, useMemo, useState } from "react";
 import { FIELD, SELECT_FIELD } from "@/lib/field-styles";
 import {
   filterCareerMemories,
+  getMemoryExtraNotes,
+  getMemoryMetrics,
+  getMemorySummary,
+  groupExperienceStoriesByRole,
   mergeCareerMemories,
-  type CareerMemoryKind,
   type CareerMemoryProvenance,
   type CareerMemoryRecord,
   type CareerMemoryStatus,
@@ -16,7 +19,6 @@ import {
   type CareerMemoryFormValues,
 } from "./CareerMemoryModal";
 import { CareerInterviewModal } from "./CareerInterviewModal";
-import { GuidedQuestionCardsModal } from "./GuidedQuestionCardsModal";
 import { WebAiPromptModal } from "@/components/ai/WebAiPromptModal";
 import {
   parseExtensionCaptureHash,
@@ -28,6 +30,7 @@ import {
   CAREER_INTERVIEW_PHASE_LABELS,
   type CareerInterviewSessionRecord,
 } from "@/lib/career-interview-types";
+import type { CloudResumeProfile } from "@/lib/types";
 
 export interface ExtensionReviewBannerState {
   active: boolean;
@@ -38,12 +41,14 @@ export interface ExtensionReviewBannerState {
 export interface CareerMemoryWorkspaceProps {
   initialMemories: CareerMemoryRecord[];
   initialInterviewSessions?: CareerInterviewSessionRecord[];
+  resumeProfiles?: CloudResumeProfile[];
   roleOptions: LinkedRoleOption[];
   activeResumeName?: string | null;
   activeResume?: (WebAiActiveResumeInput & { id?: string }) | null;
   initialLoadError?: string | null;
   initialExtensionReview?: ExtensionReviewBannerState | null;
   initialExtensionCaptureHash?: string | null;
+  defaultExpandedIds?: readonly string[];
 }
 
 const PROVENANCE_LABELS: Record<CareerMemoryProvenance, string> = {
@@ -52,15 +57,21 @@ const PROVENANCE_LABELS: Record<CareerMemoryProvenance, string> = {
   autofill_learned: "Autofill Learned",
 };
 
+const EMPTY_SESSIONS: CareerInterviewSessionRecord[] = [];
+const EMPTY_PROFILES: CloudResumeProfile[] = [];
+const EMPTY_EXPANDED_IDS: readonly string[] = [];
+
 export function CareerMemoryWorkspace({
   initialMemories,
-  initialInterviewSessions = [],
+  initialInterviewSessions = EMPTY_SESSIONS,
+  resumeProfiles = EMPTY_PROFILES,
   roleOptions,
   activeResumeName = null,
   activeResume = null,
   initialLoadError = null,
   initialExtensionReview = null,
   initialExtensionCaptureHash = null,
+  defaultExpandedIds = EMPTY_EXPANDED_IDS,
 }: CareerMemoryWorkspaceProps) {
   const initialParsedCapture = useMemo<ExtensionWebAiCapturePayload | null>(
     () => parseExtensionCaptureHash(initialExtensionCaptureHash),
@@ -72,7 +83,6 @@ export function CareerMemoryWorkspace({
     CareerInterviewSessionRecord[]
   >(initialInterviewSessions);
   const [interviewModalOpen, setInterviewModalOpen] = useState(false);
-  const [guidedCardsOpen, setGuidedCardsOpen] = useState(false);
   const [extensionReview, setExtensionReview] =
     useState<ExtensionReviewBannerState | null>(
       initialExtensionReview?.active ? initialExtensionReview : null
@@ -92,13 +102,15 @@ export function CareerMemoryWorkspace({
   const [activeInterviewSessionId, setActiveInterviewSessionId] = useState<
     string | null
   >(null);
-  const [kindFilter, setKindFilter] = useState<"all" | CareerMemoryKind>("all");
   const [statusFilter, setStatusFilter] = useState<"all" | CareerMemoryStatus>(
     initialExtensionReview?.active ? "draft" : "all"
   );
   const [skillFilter, setSkillFilter] = useState<string>("");
   const [searchQuery, setSearchQuery] = useState<string>("");
 
+  const [expandedStoryIds, setExpandedStoryIds] = useState<Set<string>>(
+    () => new Set(defaultExpandedIds)
+  );
   const [selectedDraftIds, setSelectedDraftIds] = useState<Set<string>>(
     () => new Set()
   );
@@ -183,26 +195,26 @@ export function CareerMemoryWorkspace({
   const counts = useMemo(() => {
     let verified = 0;
     let draft = 0;
-    let stories = 0;
-    let answers = 0;
     for (const m of memories) {
       if (m.status === "verified") verified++;
       else draft++;
-      if (m.kind === "experience_story") stories++;
-      else answers++;
     }
-    return { total: memories.length, verified, draft, stories, answers };
+    return { total: memories.length, verified, draft };
   }, [memories]);
 
   const filteredMemories = useMemo(
     () =>
       filterCareerMemories(memories, {
-        kind: kindFilter === "all" ? undefined : kindFilter,
         status: statusFilter === "all" ? undefined : statusFilter,
         skill: skillFilter || undefined,
         search: searchQuery || undefined,
       }),
-    [memories, kindFilter, statusFilter, skillFilter, searchQuery]
+    [memories, statusFilter, skillFilter, searchQuery]
+  );
+
+  const groupedStories = useMemo(
+    () => groupExperienceStoriesByRole(filteredMemories),
+    [filteredMemories]
   );
 
   const allDraftIds = useMemo(
@@ -258,6 +270,15 @@ export function CareerMemoryWorkspace({
     setModalOpen(true);
   };
 
+  const toggleStoryExpanded = (id: string) => {
+    setExpandedStoryIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
   const handleModalSubmit = async (values: CareerMemoryFormValues) => {
     setModalSaving(true);
     setModalError(null);
@@ -282,7 +303,7 @@ export function CareerMemoryWorkspace({
         setModalError(
           typeof data.error === "string"
             ? data.error
-            : "Could not save Career Memory."
+            : "Could not save Experience Story."
         );
         return;
       }
@@ -296,10 +317,10 @@ export function CareerMemoryWorkspace({
       setModalOpen(false);
       setEditingMemory(null);
       setBannerSuccess(
-        isEdit ? "Career Memory updated." : "Career Memory saved."
+        isEdit ? "Experience Story updated." : "Experience Story saved."
       );
     } catch {
-      setModalError("Network error while saving Career Memory.");
+      setModalError("Network error while saving Experience Story.");
     } finally {
       setModalSaving(false);
     }
@@ -387,8 +408,8 @@ export function CareerMemoryWorkspace({
         return next;
       });
       setBannerSuccess(
-        `Verified ${data.verifiedCount ?? idsToVerify.length} Career ${
-          (data.verifiedCount ?? idsToVerify.length) === 1 ? "Memory" : "Memories"
+        `Verified ${data.verifiedCount ?? idsToVerify.length} Experience ${
+          (data.verifiedCount ?? idsToVerify.length) === 1 ? "Story" : "Stories"
         }.`
       );
     } catch {
@@ -415,7 +436,7 @@ export function CareerMemoryWorkspace({
         setBannerError(
           typeof data.error === "string"
             ? data.error
-            : "Could not delete Career Memory."
+            : "Could not delete Experience Story."
         );
         return;
       }
@@ -427,9 +448,9 @@ export function CareerMemoryWorkspace({
         return next;
       });
       setConfirmDeleteMemory(null);
-      setBannerSuccess("Career Memory deleted.");
+      setBannerSuccess("Experience Story deleted.");
     } catch {
-      setBannerError("Network error while deleting Career Memory.");
+      setBannerError("Network error while deleting Experience Story.");
     } finally {
       setDeletingId(null);
     }
@@ -446,77 +467,74 @@ export function CareerMemoryWorkspace({
 
   return (
     <div className="mx-auto w-full max-w-5xl space-y-6">
-      {/* Header */}
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-        <div>
+      {/* Header: Title + Primary Actions inline on the same top row */}
+      <div className="space-y-1.5">
+        <div
+          data-testid="career-memory-header-row"
+          className="flex flex-wrap items-center justify-between gap-3"
+        >
           <h1 className="font-display text-3xl font-bold tracking-tight text-ink">
             Career Memory
           </h1>
-          <p className="mt-1.5 max-w-2xl text-sm text-slate">
-            Persistent, verified Experience Stories and Reusable Answers stored
-            independently of your 5 Resume Profiles — ready for Tailoring
-            Sessions and Application Autofill.
-          </p>
-        </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          {activeSelectedDraftIds.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2.5">
+            {activeSelectedDraftIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => handleBatchVerify(activeSelectedDraftIds)}
+                disabled={batchVerifying}
+                aria-busy={batchVerifying || undefined}
+                className="inline-flex items-center gap-2 rounded-full border border-sky-deep/30 bg-sky-soft px-4 py-2 text-sm font-semibold text-sky-deep transition-colors hover:bg-sky-soft/80 disabled:opacity-60"
+              >
+                {batchVerifying
+                  ? "Verifying…"
+                  : `Verify Selected (${activeSelectedDraftIds.length})`}
+              </button>
+            )}
+
+            {allDraftIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => handleBatchVerify(allDraftIds)}
+                disabled={batchVerifying}
+                aria-busy={batchVerifying || undefined}
+                className="inline-flex items-center gap-2 rounded-full border border-amber-300 bg-amber-50 px-4 py-2 text-sm font-semibold text-amber-800 transition-colors hover:bg-amber-100 disabled:opacity-60"
+              >
+                {batchVerifying && (
+                  <span
+                    aria-hidden="true"
+                    className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-amber-800/30 border-t-amber-800"
+                  />
+                )}
+                {batchVerifying
+                  ? "Verifying…"
+                  : `Verify All Drafts (${allDraftIds.length})`}
+              </button>
+            )}
+
             <button
               type="button"
-              onClick={() => handleBatchVerify(activeSelectedDraftIds)}
-              disabled={batchVerifying}
-              aria-busy={batchVerifying || undefined}
-              className="inline-flex items-center gap-2 rounded-full border border-sky-deep/30 bg-sky-soft px-4 py-2 text-sm font-semibold text-sky-deep transition-colors hover:bg-sky-soft/80 disabled:opacity-60"
+              onClick={() => openCareerInterview(null)}
+              className="inline-flex items-center gap-1.5 rounded-full border border-sky-deep/30 bg-sky-soft/70 px-4 py-2.5 text-sm font-semibold text-sky-deep shadow-2xs transition-colors hover:bg-sky-soft"
             >
-              {batchVerifying ? "Verifying…" : `Verify Selected (${activeSelectedDraftIds.length})`}
+              <span>Start Career Interview</span>
             </button>
-          )}
 
-          {allDraftIds.length > 0 && (
             <button
               type="button"
-              onClick={() => handleBatchVerify(allDraftIds)}
-              disabled={batchVerifying}
-              aria-busy={batchVerifying || undefined}
-              className="inline-flex items-center gap-2 rounded-full border border-amber-300 bg-amber-50 px-4 py-2 text-sm font-semibold text-amber-800 transition-colors hover:bg-amber-100 disabled:opacity-60"
+              onClick={openCreateModal}
+              className="inline-flex items-center gap-1.5 rounded-full bg-sky-deep px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-sky"
             >
-              {batchVerifying && (
-                <span
-                  aria-hidden="true"
-                  className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-amber-800/30 border-t-amber-800"
-                />
-              )}
-              {batchVerifying
-                ? "Verifying…"
-                : `Verify All Drafts (${allDraftIds.length})`}
+              <span>+</span>
+              <span>Add Memory</span>
             </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => setGuidedCardsOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-semibold text-emerald-800 shadow-2xs transition-colors hover:bg-emerald-100"
-          >
-            <span>Guided Question Cards ($0)</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => openCareerInterview(null)}
-            className="inline-flex items-center gap-1.5 rounded-full border border-sky-deep/30 bg-sky-soft/70 px-4 py-2.5 text-sm font-semibold text-sky-deep shadow-2xs transition-colors hover:bg-sky-soft"
-          >
-            <span>Start Career Interview</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={openCreateModal}
-            className="inline-flex items-center gap-1.5 rounded-full bg-sky-deep px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-sky"
-          >
-            <span>+</span>
-            <span>Add Memory</span>
-          </button>
+          </div>
         </div>
+
+        <p className="max-w-2xl text-sm text-slate">
+          Persistent, verified Experience Stories stored independently of your 5
+          Resume Profiles — ready to ground every Tailoring Session.
+        </p>
       </div>
 
       {/* Browser Extension Web AI Capture Review Banner */}
@@ -540,11 +558,11 @@ export function CareerMemoryWorkspace({
               </div>
               <h2 className="font-display text-sm font-bold text-ink">
                 Review {counts.draft} draft Career Memory{" "}
-                {counts.draft === 1 ? "card" : "cards"} before verifying
+                {counts.draft === 1 ? "story" : "stories"} before verifying
               </h2>
               <p className="text-xs text-slate">
-                Extension captures always land as Draft cards and never modify
-                your Resume Profiles directly. Verify the draft cards below
+                Extension captures land as Draft stories so you can verify them
+                before they ground future Tailoring Sessions
                 {capturedTailoredPayload?.tailoredResume
                   ? " and inspect your captured tailored Resume Profile updates."
                   : "."}
@@ -606,7 +624,7 @@ export function CareerMemoryWorkspace({
               </h2>
               <p className="text-xs text-slate">
                 Pick up right where you left off — your transcript and Draft
-                Career Memories are preserved.
+                Experience Stories are preserved.
               </p>
             </div>
           </div>
@@ -635,7 +653,7 @@ export function CareerMemoryWorkspace({
                     </span>
                     <span>
                       {sess.draftMemoryIds.length}{" "}
-                      {sess.draftMemoryIds.length === 1 ? "card" : "cards"}
+                      {sess.draftMemoryIds.length === 1 ? "story" : "stories"}
                     </span>
                   </div>
                 </div>
@@ -653,9 +671,11 @@ export function CareerMemoryWorkspace({
       )}
 
       {/* Summary Metrics Strip */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div className="grid grid-cols-3 gap-3">
         <div className="rounded-2xl border border-line bg-white px-4 py-3 shadow-2xs">
-          <div className="text-xs font-medium text-slate">Total Memories</div>
+          <div className="text-xs font-medium text-slate">
+            Experience Stories
+          </div>
           <div className="mt-1 font-display text-2xl font-bold text-ink">
             {counts.total}
           </div>
@@ -672,16 +692,6 @@ export function CareerMemoryWorkspace({
           </div>
           <div className="mt-1 font-display text-2xl font-bold text-amber-700">
             {counts.draft}
-          </div>
-        </div>
-        <div className="rounded-2xl border border-line bg-white px-4 py-3 shadow-2xs">
-          <div className="text-xs font-medium text-slate">
-            Stories / Answers
-          </div>
-          <div className="mt-1 font-display text-2xl font-bold text-ink">
-            {counts.stories}{" "}
-            <span className="text-base font-normal text-slate">/</span>{" "}
-            {counts.answers}
           </div>
         </div>
       </div>
@@ -706,35 +716,7 @@ export function CareerMemoryWorkspace({
 
       {/* Filters Toolbar */}
       <div className="space-y-3 rounded-3xl border border-line bg-white p-5 shadow-sm">
-        <div className="flex flex-wrap items-center gap-3">
-          {/* Kind Filter */}
-          <div
-            role="group"
-            aria-label="Filter by memory kind"
-            className="inline-flex rounded-full border border-line bg-surface-raised p-1 text-xs font-semibold"
-          >
-            {(
-              [
-                { value: "all", label: "All Kinds" },
-                { value: "experience_story", label: "Experience Stories" },
-                { value: "reusable_answer", label: "Reusable Answers" },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.value}
-                type="button"
-                onClick={() => setKindFilter(tab.value)}
-                className={`rounded-full px-3.5 py-1.5 transition-colors ${
-                  kindFilter === tab.value
-                    ? "bg-white text-ink shadow-2xs"
-                    : "text-slate hover:text-ink"
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-
+        <div className="flex flex-wrap items-center justify-between gap-3">
           {/* Status Filter */}
           <div
             role="group"
@@ -762,6 +744,13 @@ export function CareerMemoryWorkspace({
               </button>
             ))}
           </div>
+
+          <span className="text-xs text-slate">
+            {groupedStories.length}{" "}
+            {groupedStories.length === 1 ? "role group" : "role groups"} ·{" "}
+            {filteredMemories.length}{" "}
+            {filteredMemories.length === 1 ? "story" : "stories"}
+          </span>
         </div>
 
         <div className="grid gap-3 sm:grid-cols-[1fr_220px]">
@@ -770,7 +759,7 @@ export function CareerMemoryWorkspace({
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             aria-label="Search Career Memories"
-            placeholder="Search by title, company, role, prompt, metric, or skill…"
+            placeholder="Search by title, company, role, summary, metric, notes, or skill…"
             className={FIELD}
           />
           <select
@@ -789,25 +778,24 @@ export function CareerMemoryWorkspace({
         </div>
       </div>
 
-      {/* Memory Cards */}
-      {filteredMemories.length === 0 ? (
+      {/* Role-Grouped Expandable Experience Stories List */}
+      {groupedStories.length === 0 ? (
         <div className="rounded-3xl border border-dashed border-line bg-white/80 px-6 py-12 text-center">
           <h2 className="font-display text-lg font-bold text-ink">
             {memories.length === 0
               ? "Build your Career Memory"
-              : "No Career Memories match these filters"}
+              : "No Experience Stories match these filters"}
           </h2>
           <p className="mx-auto mt-2 max-w-md text-sm text-slate">
             {memories.length === 0
-              ? "Add your key project stories, verified metrics, and vetted application answers once so FlowFRU can ground every Tailoring Session and Application Autofill."
-              : "Try clearing your search query or switching the kind, status, or skill filters."}
+              ? "Add your key Experience Stories with verified 1-line metrics and fit notes once so FlowFRU can ground every Tailoring Session."
+              : "Try clearing your search query or switching the status or skill filters."}
           </p>
           <div className="mt-5 flex justify-center gap-2.5">
             {memories.length > 0 && (
               <button
                 type="button"
                 onClick={() => {
-                  setKindFilter("all");
                   setStatusFilter("all");
                   setSkillFilter("");
                   setSearchQuery("");
@@ -827,198 +815,272 @@ export function CareerMemoryWorkspace({
           </div>
         </div>
       ) : (
-        <div className="grid gap-4 md:grid-cols-2">
-          {filteredMemories.map((memory) => {
-            const isToggling = togglingIds.has(memory.id);
-            const isDraft = memory.status === "draft";
-            const isSelected = selectedDraftIds.has(memory.id);
-
-            return (
-              <article
-                key={memory.id}
-                className={`flex flex-col justify-between rounded-3xl border bg-white p-6 shadow-sm transition-colors ${
-                  isDraft
-                    ? "border-amber-200 bg-amber-50/20"
-                    : "border-line"
-                }`}
-              >
-                <div className="space-y-3">
-                  {/* Top badge row */}
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {isDraft && (
-                        <input
-                          type="checkbox"
-                          checked={isSelected}
-                          onChange={() => toggleDraftSelection(memory.id)}
-                          aria-label={`Select draft ${
-                            memory.title ?? memory.questionPrompt ?? memory.id
-                          } for batch verify`}
-                          className="h-4 w-4 rounded border-line text-sky-deep focus:ring-sky-soft"
-                        />
-                      )}
-                      <span className="rounded-full bg-sky-soft px-2.5 py-0.5 text-[11px] font-semibold text-sky-deep">
-                        {memory.kind === "experience_story"
-                          ? "Experience Story"
-                          : "Reusable Answer"}
-                      </span>
-                      <span
-                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                          isDraft
-                            ? "bg-amber-100 text-amber-800"
-                            : "bg-emerald-50 text-emerald-700"
-                        }`}
-                      >
-                        {isDraft ? "Draft" : "Verified"}
-                      </span>
-                    </div>
-                    <span className="text-[11px] font-medium text-slate">
-                      {PROVENANCE_LABELS[memory.provenance]}
+        <div className="space-y-6" data-testid="experience-stories-role-list">
+          {groupedStories.map((group) => (
+            <section
+              key={group.key}
+              aria-label={`Experience Stories for ${group.label}`}
+              className="space-y-2.5"
+            >
+              {/* Role Group Header */}
+              <div className="flex items-center justify-between gap-2 px-1">
+                <div className="flex items-center gap-2">
+                  <h2 className="font-display text-base font-bold text-ink">
+                    {group.label}
+                  </h2>
+                  {group.isCrossCareer && (
+                    <span className="rounded-full border border-sky-deep/20 bg-sky-soft/60 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-sky-deep">
+                      General
                     </span>
-                  </div>
-
-                  {/* Title / Prompt & Linked Role */}
-                  <div>
-                    <h3 className="font-display text-base font-bold text-ink">
-                      {memory.kind === "experience_story"
-                        ? memory.title
-                        : memory.questionPrompt}
-                    </h3>
-                    {(memory.linkedRole || memory.linkedCompany) && (
-                      <p className="mt-1 text-xs font-medium text-sky-deep">
-                        {[memory.linkedRole, memory.linkedCompany]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </p>
-                    )}
-                  </div>
-
-                  {/* Body */}
-                  {memory.kind === "experience_story" ? (
-                    <div className="space-y-2 text-sm leading-relaxed text-slate">
-                      {memory.context && (
-                        <p>
-                          <span className="font-semibold text-ink">
-                            Context:{" "}
-                          </span>
-                          {memory.context}
-                        </p>
-                      )}
-                      {memory.actionsAndDecisions && (
-                        <p>
-                          <span className="font-semibold text-ink">
-                            Actions &amp; Decisions:{" "}
-                          </span>
-                          {memory.actionsAndDecisions}
-                        </p>
-                      )}
-                    </div>
-                  ) : (
-                    <p className="whitespace-pre-line text-sm leading-relaxed text-slate">
-                      {memory.answer}
-                    </p>
                   )}
+                </div>
+                <span className="rounded-full border border-line bg-white px-2.5 py-0.5 text-xs font-semibold text-slate">
+                  {group.stories.length}{" "}
+                  {group.stories.length === 1 ? "story" : "stories"}
+                </span>
+              </div>
 
-                  {/* Verified Metrics */}
-                  {memory.verifiedMetrics.length > 0 && (
-                    <div className="space-y-1.5 pt-1">
-                      <div className="text-[11px] font-semibold uppercase tracking-wide text-slate">
-                        Verified Metrics
-                      </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {memory.verifiedMetrics.map((metric, idx) => (
-                          <span
-                            key={`${metric.value}-${metric.label}-${idx}`}
-                            className="inline-flex items-center gap-1 rounded-xl border border-sky-deep/15 bg-surface-raised px-2.5 py-1 text-xs text-ink"
-                          >
-                            <strong className="font-semibold text-sky-deep">
-                              {metric.value}
-                            </strong>
-                            <span>{metric.label}</span>
-                            {metric.timeframe && (
-                              <span className="text-[11px] text-slate">
-                                ({metric.timeframe})
-                              </span>
+              {/* Expandable Story Rows */}
+              <div className="divide-y divide-line overflow-hidden rounded-3xl border border-line bg-white shadow-sm">
+                {group.stories.map((memory) => {
+                  const isExpanded = expandedStoryIds.has(memory.id);
+                  const isToggling = togglingIds.has(memory.id);
+                  const isDraft = memory.status === "draft";
+                  const isSelected = selectedDraftIds.has(memory.id);
+                  const summaryText = getMemorySummary(memory);
+                  const metricLines = getMemoryMetrics(memory);
+                  const extraNotesText = getMemoryExtraNotes(memory);
+
+                  return (
+                    <article
+                      key={memory.id}
+                      data-testid={`experience-story-row-${memory.id}`}
+                      className={`transition-colors ${
+                        isDraft ? "bg-amber-50/20" : "bg-white"
+                      }`}
+                    >
+                      {/* Preview Row (Summary always visible, never collapsed to 1 line) */}
+                      <div className="p-5 space-y-3">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                            {isDraft && (
+                              <input
+                                type="checkbox"
+                                checked={isSelected}
+                                onChange={() => toggleDraftSelection(memory.id)}
+                                aria-label={`Select draft ${
+                                  memory.title ?? memory.id
+                                } for batch verify`}
+                                className="mt-1 h-4 w-4 shrink-0 rounded border-line text-sky-deep focus:ring-sky-soft"
+                              />
                             )}
-                          </span>
-                        ))}
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <h3 className="font-display text-base font-bold text-ink">
+                                  {memory.title ?? "Experience Story"}
+                                </h3>
+                                <span
+                                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                                    isDraft
+                                      ? "bg-amber-100 text-amber-800"
+                                      : "bg-emerald-50 text-emerald-700"
+                                  }`}
+                                >
+                                  {isDraft ? "Draft" : "Verified"}
+                                </span>
+                                <span className="text-[11px] font-medium text-slate">
+                                  {PROVENANCE_LABELS[memory.provenance]}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => toggleStoryExpanded(memory.id)}
+                            aria-expanded={isExpanded}
+                            className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-line bg-surface-raised/60 px-3 py-1 text-xs font-semibold text-ink transition-colors hover:border-sky-deep/40 hover:bg-sky-soft/40 hover:text-sky-deep"
+                          >
+                            <span>{isExpanded ? "Hide details" : "Expand"}</span>
+                            <span aria-hidden="true">
+                              {isExpanded ? "▴" : "▾"}
+                            </span>
+                          </button>
+                        </div>
+
+                        {!isExpanded ? (
+                          <div className="space-y-2.5">
+                            {/* Summary visible in full preview (not collapsed to 1 line) */}
+                            {summaryText && (
+                              <p className="whitespace-pre-line text-sm leading-relaxed text-slate">
+                                {summaryText}
+                              </p>
+                            )}
+
+                            {/* Key 1-line Metrics preview */}
+                            {metricLines.length > 0 && (
+                              <ul className="flex flex-wrap gap-1.5">
+                                {metricLines.map((line, idx) => (
+                                  <li
+                                    key={`${line}-${idx}`}
+                                    className="rounded-xl border border-sky-deep/15 bg-surface-raised px-2.5 py-1 text-xs font-medium text-ink"
+                                  >
+                                    {line}
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+
+                            {/* Auto-extracted & edited Skills pills */}
+                            {memory.skills.length > 0 && (
+                              <div className="flex flex-wrap gap-1.5">
+                                {memory.skills.map((skill) => (
+                                  <button
+                                    key={skill}
+                                    type="button"
+                                    onClick={() =>
+                                      setSkillFilter((prev) =>
+                                        prev.toLowerCase() ===
+                                        skill.toLowerCase()
+                                          ? ""
+                                          : skill
+                                      )
+                                    }
+                                    className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
+                                      skillFilter.toLowerCase() ===
+                                      skill.toLowerCase()
+                                        ? "border-sky-deep bg-sky-deep text-white"
+                                        : "border-line bg-white text-slate hover:border-sky-deep/40 hover:text-sky-deep"
+                                    }`}
+                                  >
+                                    {skill}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          /* Expanded View: Strictly Partitioned Summary -> Metrics -> Extra Notes / Fit Angle */
+                          <div className="space-y-4 pt-1">
+                            {/* 1. Summary */}
+                            <div className="space-y-1">
+                              <div className="text-[11px] font-bold uppercase tracking-wider text-slate">
+                                Summary
+                              </div>
+                              <p className="whitespace-pre-line text-sm leading-relaxed text-ink">
+                                {summaryText || "No summary provided yet."}
+                              </p>
+                            </div>
+
+                            {/* 2. Metrics */}
+                            <div className="space-y-1.5 border-t border-line/70 pt-3">
+                              <div className="text-[11px] font-bold uppercase tracking-wider text-slate">
+                                Metrics
+                              </div>
+                              {metricLines.length > 0 ? (
+                                <ul className="list-disc space-y-1 pl-5 text-sm text-ink">
+                                  {metricLines.map((line, idx) => (
+                                    <li key={`${line}-${idx}`}>{line}</li>
+                                  ))}
+                                </ul>
+                              ) : (
+                                <p className="text-xs text-slate">
+                                  No metrics recorded yet.
+                                </p>
+                              )}
+                            </div>
+
+                            {/* 3. Extra Notes / Fit Angle */}
+                            <div className="space-y-1 border-t border-line/70 pt-3">
+                              <div className="text-[11px] font-bold uppercase tracking-wider text-slate">
+                                Extra Notes / Fit Angle
+                              </div>
+                              <p className="whitespace-pre-line text-sm leading-relaxed text-slate">
+                                {extraNotesText ||
+                                  "No extra notes or fit angle added yet."}
+                              </p>
+                            </div>
+
+                            {/* Skills */}
+                            {memory.skills.length > 0 && (
+                              <div className="flex flex-wrap gap-1.5 border-t border-line/70 pt-3">
+                                {memory.skills.map((skill) => (
+                                  <button
+                                    key={skill}
+                                    type="button"
+                                    onClick={() =>
+                                      setSkillFilter((prev) =>
+                                        prev.toLowerCase() ===
+                                        skill.toLowerCase()
+                                          ? ""
+                                          : skill
+                                      )
+                                    }
+                                    className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
+                                      skillFilter.toLowerCase() ===
+                                      skill.toLowerCase()
+                                        ? "border-sky-deep bg-sky-deep text-white"
+                                        : "border-line bg-white text-slate hover:border-sky-deep/40 hover:text-sky-deep"
+                                    }`}
+                                  >
+                                    {skill}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+
+                            {/* Inline Actions */}
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line/70 pt-3">
+                              <button
+                                type="button"
+                                onClick={() => handleToggleVerify(memory)}
+                                disabled={isToggling}
+                                aria-busy={isToggling || undefined}
+                                className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors disabled:opacity-60 ${
+                                  isDraft
+                                    ? "bg-sky-deep text-white hover:bg-sky"
+                                    : "border border-line bg-white text-slate hover:border-ink/25 hover:text-ink"
+                                }`}
+                              >
+                                {isToggling && (
+                                  <span
+                                    aria-hidden="true"
+                                    className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-current/30 border-t-current"
+                                  />
+                                )}
+                                {isToggling
+                                  ? "Updating…"
+                                  : isDraft
+                                    ? "Verify"
+                                    : "Unverify"}
+                              </button>
+
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => openEditModal(memory)}
+                                  className="rounded-full border border-line bg-white px-3 py-1.5 text-xs font-semibold text-ink transition-colors hover:bg-surface-raised"
+                                >
+                                  Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteMemory(memory)}
+                                  className="rounded-full border border-line bg-white px-3 py-1.5 text-xs font-semibold text-slate transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-700"
+                                >
+                                  Delete
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        )}
                       </div>
-                    </div>
-                  )}
-
-                  {/* Skills */}
-                  {memory.skills.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5 pt-1">
-                      {memory.skills.map((skill) => (
-                        <button
-                          key={skill}
-                          type="button"
-                          onClick={() =>
-                            setSkillFilter((prev) =>
-                              prev.toLowerCase() === skill.toLowerCase()
-                                ? ""
-                                : skill
-                            )
-                          }
-                          className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
-                            skillFilter.toLowerCase() === skill.toLowerCase()
-                              ? "border-sky-deep bg-sky-deep text-white"
-                              : "border-line bg-white text-slate hover:border-sky-deep/40 hover:text-sky-deep"
-                          }`}
-                        >
-                          {skill}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                {/* Card Action Bar */}
-                <div className="mt-5 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-4">
-                  <button
-                    type="button"
-                    onClick={() => handleToggleVerify(memory)}
-                    disabled={isToggling}
-                    aria-busy={isToggling || undefined}
-                    className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors disabled:opacity-60 ${
-                      isDraft
-                        ? "bg-sky-deep text-white hover:bg-sky"
-                        : "border border-line bg-white text-slate hover:border-ink/25 hover:text-ink"
-                    }`}
-                  >
-                    {isToggling && (
-                      <span
-                        aria-hidden="true"
-                        className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-current/30 border-t-current"
-                      />
-                    )}
-                    {isToggling
-                      ? "Updating…"
-                      : isDraft
-                        ? "Verify"
-                        : "Unverify"}
-                  </button>
-
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => openEditModal(memory)}
-                      className="rounded-full border border-line bg-white px-3 py-1.5 text-xs font-semibold text-ink transition-colors hover:bg-surface-raised"
-                    >
-                      Edit
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteMemory(memory)}
-                      className="rounded-full border border-line bg-white px-3 py-1.5 text-xs font-semibold text-slate transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-700"
-                    >
-                      Delete
-                    </button>
-                  </div>
-                </div>
-              </article>
-            );
-          })}
+                    </article>
+                  );
+                })}
+              </div>
+            </section>
+          ))}
         </div>
       )}
 
@@ -1051,6 +1113,7 @@ export function CareerMemoryWorkspace({
           setInterviewModalOpen(false);
           setActiveInterviewSessionId(null);
         }}
+        resumeProfiles={resumeProfiles}
         roleOptions={roleOptions}
         activeResumeName={activeResumeName}
         activeResume={activeResume}
@@ -1061,18 +1124,7 @@ export function CareerMemoryWorkspace({
         onMemoriesChanged={handleInterviewMemoriesChanged}
       />
 
-      {/* $0 Built-In Guided Question Cards Modal */}
-      <GuidedQuestionCardsModal
-        open={guidedCardsOpen}
-        onClose={() => setGuidedCardsOpen(false)}
-        roleOptions={roleOptions}
-        onMemoryCreated={(saved) => {
-          setMemories((prev) => mergeCareerMemories(prev, [saved]));
-          setBannerSuccess("Saved verified Career Memory card via Guided Question Cards.");
-        }}
-      />
-
-      {/* Create / Edit Modal */}
+      {/* Create / Edit Experience Story Modal */}
       <CareerMemoryModal
         open={modalOpen}
         editingMemory={editingMemory}
@@ -1107,14 +1159,12 @@ export function CareerMemoryWorkspace({
               id="delete-memory-title"
               className="font-display text-lg font-bold text-ink"
             >
-              Delete Career Memory?
+              Delete Experience Story?
             </h2>
             <p className="mt-2 text-sm text-slate">
               This will permanently remove{" "}
               <strong className="text-ink">
-                {confirmDeleteMemory.title ??
-                  confirmDeleteMemory.questionPrompt ??
-                  "this entry"}
+                {confirmDeleteMemory.title ?? "this story"}
               </strong>{" "}
               from your Career Memory. Your saved Resume Profiles will not be
               modified.

@@ -1,29 +1,28 @@
 "use client";
 
 import {
-  memo,
   useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
-  type KeyboardEvent,
 } from "react";
 import Link from "next/link";
 import { AnimatePresence, motion } from "framer-motion";
 import {
-  extractRoleOptionsFromResume,
   mergeCareerMemories,
   type CareerMemoryRecord,
 } from "@/lib/career-memory-types";
 import type {
   CloudResumeProfile,
+  CvDiffEntry,
   JobPosting,
   StructuredResumeContent,
 } from "@/lib/types";
 import type { CandidateDashboardContext } from "@/lib/dashboard-jobs";
 import { findCareerMemoryCoveredKeywords } from "@/lib/tailoring-potential";
 import {
+  addCustomKeywordToSelection,
   areAllMissingKeywordsSelected,
   toggleAllMissingKeywords,
 } from "@/lib/llm/tailoring-engine";
@@ -34,20 +33,17 @@ import type {
   TailoringHarnessUsage,
 } from "@/lib/llm/tailoring-harness/types";
 import {
-  projectLanguagesForResume,
   resolveStructuredResumeContent,
   type LanguageProficiencyEntry,
-  type ResumeLanguageEntry,
 } from "@/lib/structured-resume";
-import {
-  buildCvPdfExport,
-  syncStructuredToPaper,
-} from "@/lib/cv-workspace";
-import type { PdfStyleProfile } from "@/lib/pdf/style-profile";
+import { syncStructuredToPaper } from "@/lib/cv-workspace";
 import {
   MAX_RESUME_PROFILES,
   ResumeProfileApiError,
   fetchResumeProfiles,
+  setActiveCloudResumeProfile,
+  syncCloudResumeProfileToProfile,
+  updateCloudResumeProfile,
   type ResumeProfilesPayload,
 } from "@/lib/resume-profiles-client";
 import { useByokStatus } from "@/lib/llm/byok-client";
@@ -55,7 +51,6 @@ import { enrichKeywordsWithLlmClient } from "@/lib/llm/keyword-enrichment";
 import { LlmClientError } from "@/lib/llm/client";
 import {
   TAILORABLE_SECTIONS,
-  TAILORABLE_SECTION_META,
   TAILORING_PROGRESS_STAGES,
   TWEAK_PROGRESS_STAGES,
   commitUseTailoredCv,
@@ -79,10 +74,9 @@ import {
 import { launchWebAiPrompt } from "@/lib/extension-connect-handoff";
 import { MatchScoreDial } from "@/components/jobs/MatchScoreDial";
 import { LLMSettingsModal } from "@/components/llm/LLMSettingsModal";
-import { CareerInterviewModal } from "@/components/memory/CareerInterviewModal";
-import { detectUnquantifiedBullets } from "@/lib/career-interview-types";
-import { PaperResumeCanvas } from "./PaperResumeCanvas";
-import { StructuredResumeForm } from "./StructuredResumeForm";
+import { KeywordChecklistGroups } from "./KeywordChecklistGroups";
+import { computeTailoredDiffEntries } from "@/lib/tailored-cv-diff";
+import { PdfReviewAndApplyView } from "./PdfReviewAndApplyView";
 
 export interface TailoringSessionDrawerProps {
   isOpen: boolean;
@@ -97,13 +91,8 @@ export interface TailoringSessionDrawerProps {
   onCareerMemoriesUpdated?: (memories: CareerMemoryRecord[]) => void;
 }
 
-const QUICK_TWEAK_PROMPTS = [
-  "Make experience bullets more concise and impact-driven",
-  "Emphasize measurable business outcomes without inventing metrics",
-  "Tighten the professional summary to 2 crisp sentences",
-] as const;
-
 const SCORE_DEBOUNCE_MS = 220;
+const REVIEW_AUTOSAVE_DEBOUNCE_MS = 600;
 
 function makeMessageId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -142,194 +131,6 @@ function useStagedProgress(
   return getProgressStageMessage(stages, stepIndex);
 }
 
-/**
- * Isolated memoized input for Stage 2 editable CV Name so keystrokes never
- * trigger Match Score recalculation or re-render the document preview.
- */
-const CvTitleInput = memo(function CvTitleInput({
-  initialValue,
-  onValueChange,
-}: {
-  initialValue: string;
-  onValueChange: (val: string) => void;
-}) {
-  const [value, setValue] = useState(initialValue);
-
-  useEffect(() => {
-    setValue(initialValue);
-    onValueChange(initialValue);
-  }, [initialValue, onValueChange]);
-
-  return (
-    <div className="min-w-[200px] flex-1">
-      <label
-        htmlFor="tailoring-cv-title"
-        className="block text-[10px] font-semibold uppercase tracking-wider text-slate"
-      >
-        CV Name
-      </label>
-      <input
-        id="tailoring-cv-title"
-        aria-label="Editable CV name"
-        type="text"
-        value={value}
-        onChange={(e) => {
-          const next = e.target.value;
-          setValue(next);
-          onValueChange(next);
-        }}
-        placeholder="Tailored Resume Name"
-        className="mt-0.5 w-full rounded-lg border border-transparent bg-surface-raised/40 px-2.5 py-1 text-sm font-bold text-ink transition-colors hover:border-line focus:border-sky-deep focus:bg-white focus:outline-none"
-      />
-    </div>
-  );
-});
-
-/**
- * Isolated memoized composer for Stage 2 AI Tweak Chat so typing never
- * re-renders the resume preview, structured form, or score dials.
- */
-const TweakChatComposer = memo(function TweakChatComposer({
-  resetKey,
-  disabled,
-  errorMessage,
-  showByokCtaInError,
-  onOpenLlmModal,
-  onSend,
-}: {
-  resetKey: string;
-  disabled: boolean;
-  errorMessage: string | null;
-  showByokCtaInError: boolean;
-  onOpenLlmModal: () => void;
-  onSend: (instruction: string) => void;
-}) {
-  const [draft, setDraft] = useState("");
-
-  useEffect(() => {
-    setDraft("");
-  }, [resetKey]);
-
-  const submitDraft = () => {
-    const trimmed = draft.trim();
-    if (!trimmed || disabled) return;
-    setDraft("");
-    onSend(trimmed);
-  };
-
-  const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      submitDraft();
-    }
-  };
-
-  return (
-    <div className="shrink-0 space-y-2 border-t border-line bg-white p-4">
-      {errorMessage && (
-        <div
-          role="alert"
-          className="flex items-start justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-800"
-        >
-          <span>{errorMessage}</span>
-          {showByokCtaInError && (
-            <button
-              type="button"
-              onClick={onOpenLlmModal}
-              className="shrink-0 font-semibold underline"
-            >
-              Connect AI
-            </button>
-          )}
-        </div>
-      )}
-
-      <div className="flex flex-wrap gap-1.5">
-        {QUICK_TWEAK_PROMPTS.map((chip) => (
-          <button
-            key={chip}
-            type="button"
-            disabled={disabled}
-            onClick={() => onSend(chip)}
-            className="rounded-full border border-line bg-surface-raised/60 px-2.5 py-1 text-[11px] font-medium text-slate transition-colors hover:border-sky-deep/35 hover:bg-sky-soft/40 hover:text-sky-deep disabled:opacity-50"
-          >
-            {chip}
-          </button>
-        ))}
-      </div>
-
-      <div className="flex items-end gap-2">
-        <textarea
-          rows={2}
-          aria-label="AI Tweak Chat instruction"
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={handleKeyDown}
-          disabled={disabled}
-          placeholder="Ask AI to refine bullets, tighten summary, or reorder skills…"
-          className="min-h-[44px] flex-1 resize-none rounded-xl border border-line bg-surface-raised/40 px-3 py-2 text-xs text-ink placeholder:text-slate/70 focus:border-sky-deep focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-soft disabled:opacity-50"
-        />
-        <button
-          type="button"
-          disabled={disabled || !draft.trim()}
-          onClick={submitDraft}
-          className="shrink-0 rounded-xl bg-sky-deep px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-sky disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          Send
-        </button>
-      </div>
-    </div>
-  );
-});
-
-const DocumentEditorPane = memo(function DocumentEditorPane({
-  editorView,
-  tailoredMarkdown,
-  tailoredStructured,
-  styleProfile,
-  candidateLanguages,
-  projectedLanguages,
-  onStructuredEdit,
-}: {
-  editorView: "paper" | "structured";
-  tailoredMarkdown: string;
-  tailoredStructured: StructuredResumeContent | null;
-  styleProfile?: Partial<PdfStyleProfile> | null;
-  candidateLanguages?: readonly LanguageProficiencyEntry[];
-  projectedLanguages?: readonly ResumeLanguageEntry[];
-  onStructuredEdit: (nextStructured: StructuredResumeContent) => void;
-}) {
-  return (
-    <div className="min-h-0 flex-1 overflow-y-auto p-5 sm:p-6">
-      {editorView === "paper" ? (
-        <div className="space-y-3">
-          <p className="text-center text-xs text-slate">
-            Read-only US Letter preview — switch to Structured Form to edit sections and update
-            your Match Score live.
-          </p>
-          <PaperResumeCanvas
-            content={tailoredMarkdown}
-            structuredContent={tailoredStructured}
-            projectedLanguages={projectedLanguages}
-            styleProfile={styleProfile}
-          />
-        </div>
-      ) : (
-        <div className="mx-auto max-w-2xl">
-          {tailoredStructured && (
-            <StructuredResumeForm
-              value={tailoredStructured}
-              onChange={onStructuredEdit}
-              candidateLanguages={candidateLanguages}
-              compact={true}
-            />
-          )}
-        </div>
-      )}
-    </div>
-  );
-});
-
 const EMPTY_CAREER_MEMORIES: CareerMemoryRecord[] = [];
 
 export function TailoringSessionDrawer({
@@ -344,16 +145,14 @@ export function TailoringSessionDrawer({
   onProfilesUpdated,
   onCareerMemoriesUpdated,
 }: TailoringSessionDrawerProps) {
-  const {
-    isConfigured: isByokConfigured,
-    isLoaded: isByokLoaded,
-  } = useByokStatus({ enabled: isOpen });
+  const { isConfigured: isByokConfigured } = useByokStatus({ enabled: isOpen });
 
   const [stage, setStage] = useState<"configure" | "generated">("configure");
   const [tailoringDepth, setTailoringDepth] = useState<TailoringDepth | null>(null);
   const onePageTarget = true;
   const [selectedBaseProfileId, setSelectedBaseProfileId] = useState<string>("");
   const [selectedKeywords, setSelectedKeywords] = useState<string[]>([]);
+  const [customKeywords, setCustomKeywords] = useState<string[]>([]);
   const [noneOfTheseApply, setNoneOfTheseApply] = useState(false);
   const [webAiProvider, setWebAiProvider] = useState<WebAiProviderId>(() =>
     readSavedWebAiProvider()
@@ -390,26 +189,30 @@ export function TailoringSessionDrawer({
   const [tailoredStructured, setTailoredStructured] =
     useState<StructuredResumeContent | null>(null);
   const [tailoredMarkdown, setTailoredMarkdown] = useState("");
+  const [savedProfileId, setSavedProfileId] = useState<string | null>(null);
+  const [savedProfileIsPrimary, setSavedProfileIsPrimary] = useState(false);
+  const [diffEntries, setDiffEntries] = useState<CvDiffEntry[]>([]);
   const [scoreDocInput, setScoreDocInput] = useState<{
     structured: StructuredResumeContent;
     markdown: string;
   } | null>(null);
   const [beforeScoreFixed, setBeforeScoreFixed] = useState<number>(0);
   const [beforeMissingFixed, setBeforeMissingFixed] = useState<string[]>([]);
-  const [editorView, setEditorView] = useState<"paper" | "structured">("paper");
   const [chatMessages, setChatMessages] = useState<TailoringChatMessage[]>([]);
 
   // Async & modal state
   const [isGenerating, setIsGenerating] = useState(false);
   const [isTweaking, setIsTweaking] = useState(false);
   const [isApplyingCv, setIsApplyingCv] = useState(false);
+  const [isMakingPrimary, setIsMakingPrimary] = useState(false);
+  const [isUpdatingProfile, setIsUpdatingProfile] = useState(false);
+  const [isAutoSavingEdit, setIsAutoSavingEdit] = useState(false);
   const [enrichedKeywords, setEnrichedKeywords] = useState<string[]>([]);
   const [isEnrichingKeywords, setIsEnrichingKeywords] = useState(false);
   const [enrichNotice, setEnrichNotice] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [showByokCtaInError, setShowByokCtaInError] = useState(false);
   const [isByokModalOpen, setIsByokModalOpen] = useState(false);
-  const [isCareerInterviewOpen, setIsCareerInterviewOpen] = useState(false);
   const [liveCareerMemories, setLiveCareerMemories] =
     useState<CareerMemoryRecord[]>(careerMemories);
 
@@ -432,8 +235,8 @@ export function TailoringSessionDrawer({
   const [overrideTargetId, setOverrideTargetId] = useState<string>("");
   const [applySuccessMessage, setApplySuccessMessage] = useState<string | null>(null);
 
-  const chatEndRef = useRef<HTMLDivElement>(null);
   const scoreDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const editAutosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const generatingStageLabel = useStagedProgress(
     isGenerating,
@@ -482,11 +285,14 @@ export function TailoringSessionDrawer({
     [candidate?.primaryCitizenship, candidate?.secondaryCitizenship]
   );
 
-  // Cleanup any pending score debounce timer on unmount
+  // Cleanup any pending debounce timers on unmount
   useEffect(() => {
     return () => {
       if (scoreDebounceRef.current) {
         clearTimeout(scoreDebounceRef.current);
+      }
+      if (editAutosaveTimerRef.current) {
+        clearTimeout(editAutosaveTimerRef.current);
       }
     };
   }, []);
@@ -503,6 +309,10 @@ export function TailoringSessionDrawer({
       clearTimeout(scoreDebounceRef.current);
       scoreDebounceRef.current = null;
     }
+    if (editAutosaveTimerRef.current) {
+      clearTimeout(editAutosaveTimerRef.current);
+      editAutosaveTimerRef.current = null;
+    }
     cvTitleRef.current = "";
     setInitialCvTitle("");
     setSessionResetKey(`${job.id}_${Date.now()}`);
@@ -510,6 +320,7 @@ export function TailoringSessionDrawer({
     setTailoringDepth(null);
     setSelectedBaseProfileId(defaultProfileId);
     setSelectedKeywords([]);
+    setCustomKeywords([]);
     setNoneOfTheseApply(false);
     setPromptCopiedNotice(null);
     setShowInlinePasteBox(false);
@@ -519,11 +330,13 @@ export function TailoringSessionDrawer({
     setSelectedSections([...TAILORABLE_SECTIONS]);
     setTailoredStructured(null);
     setTailoredMarkdown("");
+    setSavedProfileId(null);
+    setSavedProfileIsPrimary(false);
+    setDiffEntries([]);
     setScoreDocInput(null);
     setHarnessUsage(null);
     setVerificationWarnings([]);
     setLockedFieldWarnings([]);
-    setEditorView("paper");
     setChatMessages([]);
     setEnrichedKeywords([]);
     setIsEnrichingKeywords(false);
@@ -541,6 +354,7 @@ export function TailoringSessionDrawer({
   const handleBaseProfileChange = (nextId: string) => {
     setSelectedBaseProfileId(nextId);
     setSelectedKeywords([]);
+    setCustomKeywords([]);
     setNoneOfTheseApply(false);
     setErrorMessage(null);
   };
@@ -559,29 +373,13 @@ export function TailoringSessionDrawer({
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: globalThis.KeyboardEvent) => {
-      if (
-        e.key === "Escape" &&
-        !isByokModalOpen &&
-        !isCareerInterviewOpen
-      ) {
+      if (e.key === "Escape" && !isByokModalOpen) {
         onClose();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [
-    isOpen,
-    isByokModalOpen,
-    isCareerInterviewOpen,
-    onClose,
-  ]);
-
-  // Scroll AI Tweak Chat to latest turn
-  useEffect(() => {
-    if (stage === "generated" && chatMessages.length > 0) {
-      chatEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-    }
-  }, [stage, chatMessages.length]);
+  }, [isOpen, isByokModalOpen, onClose]);
 
   // Live Before snapshot (Configure stage) — includes $0-LLM Writing & Keyword diagnostics
   // plus optional grounded AI-enriched keywords when the user triggers enrichment.
@@ -689,6 +487,21 @@ export function TailoringSessionDrawer({
     );
   };
 
+  const handleAddCustomKeyword = (rawKeyword: string) => {
+    if (!beforeSnapshot) return;
+    const result = addCustomKeywordToSelection({
+      rawKeyword,
+      customKeywords,
+      existingMissingKeywords: beforeSnapshot.checklist.missingKeywords,
+      existingPresentKeywords: beforeSnapshot.checklist.presentKeywords,
+      selectedKeywords,
+    });
+    if (!result) return;
+    setNoneOfTheseApply(false);
+    setCustomKeywords(result.customKeywords);
+    setSelectedKeywords(result.selectedKeywords);
+  };
+
   const toggleSection = (section: TailorableSectionKey) => {
     setSelectedSections((prev) =>
       prev.includes(section)
@@ -734,7 +547,17 @@ export function TailoringSessionDrawer({
     }
   };
 
-  const missingKeywordsCount = beforeSnapshot?.checklist.missingKeywords.length ?? 0;
+  const allMissingSelectableKeywords = useMemo(() => {
+    const baseMissing = beforeSnapshot?.checklist.missingKeywords ?? [];
+    if (customKeywords.length === 0) return baseMissing;
+    const seen = new Set(baseMissing.map((kw) => kw.toLowerCase()));
+    return [
+      ...baseMissing,
+      ...customKeywords.filter((kw) => !seen.has(kw.toLowerCase())),
+    ];
+  }, [beforeSnapshot, customKeywords]);
+
+  const missingKeywordsCount = allMissingSelectableKeywords.length;
 
   const isPromptYourAiReady = canLaunchPromptYourAi({
     depth: tailoringDepth,
@@ -796,6 +619,7 @@ export function TailoringSessionDrawer({
           id: job.id,
           title: job.title,
           company: job.company,
+          ...(job.url ? { url: job.url } : {}),
         },
       });
 
@@ -951,11 +775,20 @@ export function TailoringSessionDrawer({
         );
         cvTitleRef.current = savedProfile?.name || plan.defaultCvTitle;
         setInitialCvTitle(savedProfile?.name || plan.defaultCvTitle);
+        setSavedProfileId(savedProfile?.id ?? null);
+        setSavedProfileIsPrimary(
+          Boolean(
+            savedProfile &&
+              (savedProfile.isActive || savedProfile.id === activeProfileId)
+          )
+        );
+        setDiffEntries(
+          computeTailoredDiffEntries(baseStructured, importedStructured)
+        );
         setOverrideTargetId(plan.defaultOverrideProfileId ?? baseProfile.id);
         setTailoredStructured(importedStructured);
         setTailoredMarkdown(importedMarkdown);
         flushImmediateScoreUpdate(importedStructured, importedMarkdown);
-        setEditorView("paper");
         setChatMessages([
           {
             id: makeMessageId("assistant"),
@@ -969,7 +802,7 @@ export function TailoringSessionDrawer({
         ]);
         if (savedProfile) {
           setApplySuccessMessage(
-            `Saved "${savedProfile.name}" as your Active Resume and synced career fields to your Candidate Profile.`
+            `Saved "${savedProfile.name}" and synced career fields to your Candidate Profile.`
           );
         }
         setStage("generated");
@@ -1032,11 +865,15 @@ export function TailoringSessionDrawer({
       setLockedFieldWarnings(result.verification.lockedFieldViolations);
       cvTitleRef.current = plan.defaultCvTitle;
       setInitialCvTitle(plan.defaultCvTitle);
+      setSavedProfileId(null);
+      setSavedProfileIsPrimary(false);
+      setDiffEntries(
+        computeTailoredDiffEntries(baseStructured, result.structuredContent)
+      );
       setOverrideTargetId(plan.defaultOverrideProfileId ?? baseProfile.id);
       setTailoredStructured(result.structuredContent);
       setTailoredMarkdown(result.content);
       flushImmediateScoreUpdate(result.structuredContent, result.content);
-      setEditorView("paper");
       setChatMessages([
         {
           id: makeMessageId("assistant"),
@@ -1164,7 +1001,7 @@ export function TailoringSessionDrawer({
     ]
   );
 
-  // Live structured form manual edits with debounced Match Score evaluation
+  // Live inline PDF & structured form edits with debounced Match Score + DB autosave
   const handleStructuredEdit = useCallback(
     (nextStructured: StructuredResumeContent) => {
       const nextMarkdown = syncStructuredToPaper(nextStructured);
@@ -1172,44 +1009,39 @@ export function TailoringSessionDrawer({
       setTailoredMarkdown(nextMarkdown);
       scheduleDebouncedScoreUpdate(nextStructured, nextMarkdown);
       setApplySuccessMessage(null);
-    },
-    [scheduleDebouncedScoreUpdate]
-  );
 
-  const projectedLanguages = useMemo(
-    () =>
-      candidateLanguages && candidateLanguages.length > 0
-        ? projectLanguagesForResume(candidateLanguages)
-        : projectLanguagesForResume(tailoredStructured?.languages ?? []),
-    [candidateLanguages, tailoredStructured?.languages]
-  );
-
-  const handleDownloadPdf = () => {
-    if (!job || !baseProfile || !tailoredStructured) return;
-    const effectiveTitle = cvTitleRef.current.trim() || baseProfile.name;
-    const { doc, fileName } = buildCvPdfExport(
-      {
-        name: effectiveTitle,
-        targetRole: job.title || baseProfile.targetRole,
-        content: tailoredMarkdown,
-        structuredContent: tailoredStructured,
-        parsedSkills: tailoredStructured.skills,
-        styleProfile: baseProfile.styleProfile ?? undefined,
-      },
-      {
-        candidateName:
-          tailoredStructured.contact.fullName.trim() ||
-          effectiveTitle ||
-          baseProfile.name,
-        company: job.company,
-        jobTitle: job.title || baseProfile.targetRole,
-        templateFormat: job.company ? "name-company-role" : "name-role",
-        candidateLanguages,
-        onePageTarget,
+      if (savedProfileId) {
+        if (editAutosaveTimerRef.current) {
+          clearTimeout(editAutosaveTimerRef.current);
+        }
+        setIsAutoSavingEdit(true);
+        const targetId = savedProfileId;
+        editAutosaveTimerRef.current = setTimeout(() => {
+          editAutosaveTimerRef.current = null;
+          void updateCloudResumeProfile(targetId, {
+            name: cvTitleRef.current.trim() || undefined,
+            content: nextMarkdown,
+            structuredContent: nextStructured,
+            parsedSkills: [...nextStructured.skills],
+          })
+            .then((res) => {
+              onProfilesUpdated?.({
+                profiles: res.profiles,
+                activeProfileId: res.activeProfileId,
+                maxProfiles: res.maxProfiles,
+              });
+            })
+            .catch(() => {
+              // Keep local draft intact; candidate can retry via Update to Profile
+            })
+            .finally(() => {
+              setIsAutoSavingEdit(false);
+            });
+        }, REVIEW_AUTOSAVE_DEBOUNCE_MS);
       }
-    );
-    doc.save(fileName);
-  };
+    },
+    [savedProfileId, scheduleDebouncedScoreUpdate, onProfilesUpdated]
+  );
 
   const executeCommitUseCv = async (overrideProfileId?: string) => {
     if (!job || !baseProfile || !tailoredStructured) return;
@@ -1232,14 +1064,15 @@ export function TailoringSessionDrawer({
         maxProfiles: response.maxProfiles,
       });
 
+      setSavedProfileId(response.profile.id);
+      setSavedProfileIsPrimary(
+        response.activeProfileId === response.profile.id ||
+          Boolean(response.profile.isActive)
+      );
       setShowOverridePicker(false);
       setApplySuccessMessage(
         `Saved "${response.profile.name}" as your Active Resume and synced career fields to your Candidate Profile.`
       );
-
-      if (job.url && typeof window !== "undefined") {
-        window.open(job.url, "_blank", "noopener,noreferrer");
-      }
     } catch (err) {
       if (
         err instanceof ResumeProfileApiError &&
@@ -1266,16 +1099,86 @@ export function TailoringSessionDrawer({
     }
   };
 
-  const handleUseThisCvClick = () => {
-    if (!job || !baseProfile) return;
+  const ensureTailoredProfileCommitted = async (): Promise<boolean> => {
+    if (savedProfileId) return true;
+    if (!job || !baseProfile) return false;
     const plan = planUseTailoredCv({ profiles, baseProfile, job });
     if (plan.needsOverridePicker) {
       setOverrideTargetId(plan.defaultOverrideProfileId ?? baseProfile.id);
       setShowOverridePicker(true);
-      setErrorMessage(null);
+      return false;
+    }
+    await executeCommitUseCv();
+    return false;
+  };
+
+  const handleMakePrimaryClick = async () => {
+    if (!job || !baseProfile || !tailoredStructured) return;
+    setErrorMessage(null);
+
+    if (!(await ensureTailoredProfileCommitted()) || !savedProfileId) {
       return;
     }
-    void executeCommitUseCv();
+
+    setIsMakingPrimary(true);
+    try {
+      const res = await setActiveCloudResumeProfile(savedProfileId);
+      onProfilesUpdated?.({
+        profiles: res.profiles,
+        activeProfileId: res.activeProfileId,
+        maxProfiles: res.maxProfiles,
+      });
+      setSavedProfileIsPrimary(true);
+      setApplySuccessMessage(
+        `"${res.profile.name}" is now your Active Resume.`
+      );
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Failed to set Active Resume."
+      );
+    } finally {
+      setIsMakingPrimary(false);
+    }
+  };
+
+  const handleUpdateToProfileClick = async () => {
+    if (!job || !baseProfile || !tailoredStructured) return;
+    setErrorMessage(null);
+
+    if (!(await ensureTailoredProfileCommitted()) || !savedProfileId) {
+      return;
+    }
+
+    setIsUpdatingProfile(true);
+    try {
+      if (editAutosaveTimerRef.current) {
+        clearTimeout(editAutosaveTimerRef.current);
+        editAutosaveTimerRef.current = null;
+      }
+      const updated = await updateCloudResumeProfile(savedProfileId, {
+        name: cvTitleRef.current.trim() || undefined,
+        content: tailoredMarkdown,
+        structuredContent: tailoredStructured,
+        parsedSkills: [...tailoredStructured.skills],
+      });
+      onProfilesUpdated?.({
+        profiles: updated.profiles,
+        activeProfileId: updated.activeProfileId,
+        maxProfiles: updated.maxProfiles,
+      });
+      await syncCloudResumeProfileToProfile(savedProfileId);
+      setApplySuccessMessage(
+        `Updated career fields from "${updated.profile.name}" to your Candidate Profile.`
+      );
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : "Failed to sync Resume Profile to Candidate Profile."
+      );
+    } finally {
+      setIsUpdatingProfile(false);
+    }
   };
 
   return (
@@ -1335,7 +1238,7 @@ export function TailoringSessionDrawer({
                       <span className="text-[11px] font-medium text-slate">
                         {stage === "configure"
                           ? "Step 1 of 2 · Configure"
-                          : "Step 2 of 2 · Refine & Apply"}
+                          : "Step 2 of 2 · PDF Review & Apply"}
                       </span>
                     </div>
                     <h2 className="mt-0.5 truncate font-display text-base font-bold text-ink sm:text-lg">
@@ -1343,16 +1246,6 @@ export function TailoringSessionDrawer({
                       <span className="font-normal text-slate"> · {job.company}</span>
                     </h2>
                   </div>
-                </div>
-
-                <div className="flex shrink-0 items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setIsCareerInterviewOpen(true)}
-                    className="inline-flex items-center gap-1.5 rounded-full border border-sky-deep/30 bg-sky-soft/60 px-3.5 py-1.5 text-xs font-semibold text-sky-deep transition-colors hover:bg-sky-soft"
-                  >
-                    <span>Deepen with Career Interview</span>
-                  </button>
                 </div>
               </header>
 
@@ -1488,30 +1381,6 @@ export function TailoringSessionDrawer({
                           </div>
                         </div>
                       )}
-
-                      {/* Inline Deepen with Career Interview CTA when weak/unquantified bullets exist */}
-                      {beforeDiagnostics &&
-                        beforeDiagnostics.writingReport.interviewCandidatePaths.length > 0 && (
-                          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-deep/20 bg-sky-soft/35 px-3.5 py-2.5 text-xs">
-                            <span className="text-ink/90">
-                              <strong className="text-sky-deep">
-                                {beforeDiagnostics.writingReport.interviewCandidatePaths.length}{" "}
-                                {beforeDiagnostics.writingReport.interviewCandidatePaths.length === 1
-                                  ? "bullet lacks"
-                                  : "bullets lack"}{" "}
-                                concrete metrics or strong verbs.
-                              </strong>{" "}
-                              Capture verified outcomes before tailoring.
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => setIsCareerInterviewOpen(true)}
-                              className="shrink-0 rounded-full bg-white px-3 py-1 text-[11px] font-semibold text-sky-deep shadow-2xs ring-1 ring-sky-deep/25 transition-colors hover:bg-sky-deep hover:text-white"
-                            >
-                              Deepen with Career Interview →
-                            </button>
-                          </div>
-                        )}
                     </section>
 
                     {/* Missing Keyword Checklist (Truthful Opt-In) */}
@@ -1580,18 +1449,18 @@ export function TailoringSessionDrawer({
                       <div>
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <p className="text-[11px] font-semibold text-amber-900">
-                            Missing Keywords to Add ({beforeSnapshot.checklist.missingKeywords.length}) —{" "}
+                            Missing Keywords to Add ({allMissingSelectableKeywords.length}) —{" "}
                             <span className="text-sky-deep">{selectedKeywords.length} ticked</span>
                           </p>
                           <div className="flex flex-wrap items-center gap-3">
-                            {beforeSnapshot.checklist.missingKeywords.length > 0 && (
+                            {allMissingSelectableKeywords.length > 0 && (
                               <button
                                 type="button"
                                 onClick={() => {
                                   setNoneOfTheseApply(false);
                                   setSelectedKeywords((prev) =>
                                     toggleAllMissingKeywords(
-                                      beforeSnapshot.checklist.missingKeywords,
+                                      allMissingSelectableKeywords,
                                       prev
                                     )
                                   );
@@ -1599,7 +1468,7 @@ export function TailoringSessionDrawer({
                                 className="text-[11px] font-semibold text-sky-deep hover:underline"
                               >
                                 {areAllMissingKeywordsSelected(
-                                  beforeSnapshot.checklist.missingKeywords,
+                                  allMissingSelectableKeywords,
                                   selectedKeywords
                                 )
                                   ? "Clear All"
@@ -1612,7 +1481,7 @@ export function TailoringSessionDrawer({
                                 onClick={() => {
                                   setNoneOfTheseApply(false);
                                   const memoryBacked =
-                                    beforeSnapshot.checklist.missingKeywords.filter((kw) =>
+                                    allMissingSelectableKeywords.filter((kw) =>
                                       careerMemoryCoveredSet.has(kw.toLowerCase())
                                     );
                                   setSelectedKeywords((prev) =>
@@ -1626,46 +1495,28 @@ export function TailoringSessionDrawer({
                             )}
                           </div>
                         </div>
-                        {beforeSnapshot.checklist.missingKeywords.length > 0 ? (
-                          <div className="mt-2 space-y-2.5">
-                            <div className="flex flex-wrap gap-2">
-                              {beforeSnapshot.checklist.missingKeywords.map((kw) => {
-                                const checked = selectedKeywords.includes(kw);
-                                const inCareerMemory = careerMemoryCoveredSet.has(
-                                  kw.toLowerCase()
-                                );
-                                return (
-                                  <label
-                                    key={kw}
-                                    title={
-                                      inCareerMemory
-                                        ? "Suggested from your verified Career Memory"
-                                        : undefined
-                                    }
-                                    className={`inline-flex cursor-pointer select-none items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-all ${
-                                      checked
-                                        ? "border-sky-deep bg-sky-soft text-sky-deep shadow-2xs"
-                                        : inCareerMemory
-                                          ? "border-sky-deep/40 bg-sky-soft/45 text-sky-deep hover:border-sky-deep hover:bg-sky-soft/70"
-                                          : "border-amber-200 bg-amber-50/40 text-ink hover:border-sky-deep/45 hover:bg-white"
-                                    }`}
-                                  >
-                                    <input
-                                      type="checkbox"
-                                      checked={checked}
-                                      onChange={() => toggleKeyword(kw)}
-                                      className="h-3.5 w-3.5 rounded border-line accent-sky-deep"
-                                    />
-                                    <span>{kw}</span>
-                                    {inCareerMemory && (
-                                      <span className="rounded-full bg-white/90 px-1.5 py-0.2 text-[10px] font-semibold text-sky-deep">
-                                        Memory
-                                      </span>
-                                    )}
-                                  </label>
-                                );
-                              })}
-                            </div>
+                        <div className="mt-2 space-y-2.5">
+                          {allMissingSelectableKeywords.length === 0 && (
+                            <p className="text-xs text-emerald-700">
+                              Your selected Resume Profile already covers every extracted keyword
+                              from this Job Posting.
+                            </p>
+                          )}
+                          <KeywordChecklistGroups
+                            requiredMissingKeywords={
+                              beforeSnapshot.checklist.requiredMissingKeywords ??
+                              beforeSnapshot.checklist.missingKeywords
+                            }
+                            preferredMissingKeywords={
+                              beforeSnapshot.checklist.preferredMissingKeywords ?? []
+                            }
+                            customKeywords={customKeywords}
+                            selectedKeywords={selectedKeywords}
+                            careerMemoryCoveredSet={careerMemoryCoveredSet}
+                            onToggleKeyword={toggleKeyword}
+                            onAddCustomKeyword={handleAddCustomKeyword}
+                          />
+                          {allMissingSelectableKeywords.length > 0 && (
                             <label className="inline-flex cursor-pointer select-none items-center gap-2 text-xs font-medium text-slate hover:text-ink">
                               <input
                                 type="checkbox"
@@ -1681,13 +1532,8 @@ export function TailoringSessionDrawer({
                               />
                               <span>None of these apply</span>
                             </label>
-                          </div>
-                        ) : (
-                          <p className="mt-1.5 text-xs text-emerald-700">
-                            Your selected Resume Profile already covers every extracted keyword
-                            from this Job Posting.
-                          </p>
-                        )}
+                          )}
+                        </div>
                       </div>
                     </section>
 
@@ -2031,504 +1877,144 @@ export function TailoringSessionDrawer({
                     </footer>
                   )}
                 </div>
-              ) : (
+              ) : tailoredStructured ? (
                 /* =========================================================
-                   STAGE 2: GENERATED TWO-COLUMN SPLIT VIEW
+                   STAGE 2: EDITABLE PDF REVIEW & APPLY VIEW
                    ========================================================= */
-                <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
-                  {/* LEFT COLUMN: Before → After Match Score + AI Tweak Chat */}
-                  <section
-                    aria-label="Match Score delta and AI Tweak Chat"
-                    className="flex min-h-0 flex-col border-b border-line bg-white lg:w-[400px] lg:shrink-0 lg:border-b-0 lg:border-r xl:w-[430px]"
-                  >
-                    {/* Before → After Score Comparison Card */}
-                    <div className="shrink-0 space-y-3 border-b border-line p-5">
-                      <div className="flex items-center justify-between gap-2">
-                        <h3 className="text-xs font-bold uppercase tracking-wider text-slate">
-                          Match Score Improvement
-                        </h3>
-                        <span
-                          className={`rounded-full px-2.5 py-0.5 text-xs font-bold tabular-nums ${
-                            scoreDelta > 0
-                              ? "bg-emerald-100 text-emerald-800"
-                              : scoreDelta < 0
-                                ? "bg-rose-100 text-rose-700"
-                                : "bg-surface-raised text-slate"
-                          }`}
-                        >
-                          {scoreDelta > 0
-                            ? `+${scoreDelta}% boost`
-                            : scoreDelta < 0
-                              ? `${scoreDelta}%`
-                              : "No change"}
-                        </span>
-                      </div>
-
-                      <div className="flex items-center justify-around rounded-2xl border border-line bg-[#F8FBFE] px-4 py-3">
-                        <MatchScoreDial
-                          score={beforeScoreFixed}
-                          size="md"
-                          hasResume={true}
-                          label="Before"
-                        />
-                        <div className="flex flex-col items-center gap-0.5 text-slate">
-                          <span className="text-lg font-bold text-emerald-600" aria-hidden="true">
-                            →
-                          </span>
-                          <span className="text-[10px] font-semibold uppercase tracking-wider">
-                            Live
-                          </span>
-                        </div>
-                        <MatchScoreDial
-                          score={afterSnapshot?.score ?? beforeScoreFixed}
-                          size="md"
-                          hasResume={true}
-                          label="After"
-                          delta={scoreDelta}
-                        />
-                      </div>
-
-                      {/* Before → After JD Keyword Coverage & Writing Quality + BYOK Turn/Token Readout */}
-                      {afterDiagnostics && (
-                        <div className="grid grid-cols-2 gap-2">
-                          <div className="rounded-xl border border-line bg-[#F8FBFE] px-3 py-2">
-                            <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate">
-                              JD Coverage
-                            </span>
-                            <span className="mt-0.5 block text-xs font-bold text-ink tabular-nums">
-                              {beforeKeywordCoverageFixed}% → {afterDiagnostics.keywordCoveragePct}%
-                            </span>
-                          </div>
-                          <div className="rounded-xl border border-line bg-[#F8FBFE] px-3 py-2">
-                            <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate">
-                              Writing Quality
-                            </span>
-                            <span className="mt-0.5 block text-xs font-bold text-ink tabular-nums">
-                              {beforeWritingScoreFixed ?? "—"} →{" "}
-                              {afterDiagnostics.writingReport.score ?? "—"}/100
-                            </span>
-                          </div>
-                        </div>
-                      )}
-
-                      {harnessUsage && (
-                        <div
-                          aria-label="Tailoring Harness usage readout"
-                          className="flex flex-wrap items-center gap-1.5 text-[10px] font-semibold text-slate"
-                        >
-                          <span className="rounded-full bg-sky-soft/75 px-2 py-0.5 text-sky-deep">
-                            {harnessUsage.mode === "deep" ? "Deep Tailor" : "Quick Rewrite"}
-                          </span>
-                          <span className="rounded-full bg-surface-raised px-2 py-0.5 tabular-nums">
-                            {harnessUsage.turnsUsed}/{harnessUsage.maxTurns} turns
-                          </span>
-                          {harnessUsage.repairTurnsUsed > 0 && (
-                            <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-emerald-700">
-                              {harnessUsage.repairTurnsUsed} auto-repair
-                            </span>
-                          )}
-                          <span className="rounded-full bg-surface-raised px-2 py-0.5 tabular-nums">
-                            {harnessUsage.totalTokens.toLocaleString()} tokens
-                          </span>
-                          {harnessUsage.cacheReadTokens > 0 && (
-                            <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-emerald-700 tabular-nums">
-                              {harnessUsage.cacheReadTokens.toLocaleString()} cached
-                            </span>
-                          )}
-                        </div>
-                      )}
-
-                      {/* Inline Verification Warning Badges */}
-                      {(verificationWarnings.length > 0 || lockedFieldWarnings.length > 0) && (
-                        <div
-                          role="status"
-                          className="space-y-1.5 rounded-xl border border-amber-300 bg-amber-50/80 p-3 text-[11px] text-amber-950"
-                        >
-                          <p className="font-bold">
-                            Verification Gate Notices (
-                            {verificationWarnings.length + lockedFieldWarnings.length})
+                <PdfReviewAndApplyView
+                  profile={{
+                    id: savedProfileId ?? baseProfile.id,
+                    name: initialCvTitle || baseProfile.name,
+                    targetRole: job.title || baseProfile.targetRole,
+                    content: tailoredMarkdown,
+                    structuredContent: tailoredStructured,
+                    parsedSkills: tailoredStructured.skills,
+                    updatedAt: new Date().toISOString(),
+                    styleProfile: baseProfile.styleProfile ?? null,
+                  }}
+                  job={job}
+                  tailoredStructured={tailoredStructured}
+                  tailoredMarkdown={tailoredMarkdown}
+                  diffEntries={diffEntries}
+                  styleProfile={baseProfile.styleProfile ?? null}
+                  candidateLanguages={candidateLanguages}
+                  isPrimary={savedProfileIsPrimary}
+                  isSaving={isAutoSavingEdit}
+                  isMakingPrimary={isMakingPrimary || isApplyingCv}
+                  isUpdatingProfile={isUpdatingProfile || isApplyingCv}
+                  statusMessage={applySuccessMessage}
+                  errorMessage={errorMessage}
+                  scoreSummary={{
+                    beforeScore: beforeScoreFixed,
+                    afterScore: afterSnapshot?.score ?? beforeScoreFixed,
+                    scoreDelta,
+                    beforeKeywordCoveragePct: beforeKeywordCoverageFixed,
+                    afterKeywordCoveragePct: afterDiagnostics?.keywordCoveragePct,
+                    beforeWritingScore: beforeWritingScoreFixed,
+                    afterWritingScore: afterDiagnostics?.writingReport.score ?? null,
+                    newlyCoveredKeywords,
+                    remainingMissingKeywords:
+                      afterSnapshot?.checklist.missingKeywords,
+                    harnessUsage,
+                    verificationWarnings,
+                    lockedFieldWarnings,
+                  }}
+                  isAiConnected={isByokConfigured}
+                  chatMessages={chatMessages}
+                  selectedSections={selectedSections}
+                  isTweaking={isTweaking}
+                  tweakingStageLabel={tweakingStageLabel}
+                  sessionResetKey={sessionResetKey}
+                  onePageTarget={onePageTarget}
+                  onCvTitleChange={handleCvTitleChange}
+                  onStructuredChange={handleStructuredEdit}
+                  onMakePrimary={() => void handleMakePrimaryClick()}
+                  onUpdateToProfile={() => void handleUpdateToProfileClick()}
+                  onToggleSection={toggleSection}
+                  onSendTweak={(instruction) => void handleSendTweak(instruction)}
+                  slotPickerSlot={
+                    showOverridePicker ? (
+                      <div className="space-y-3 rounded-2xl border border-amber-300 bg-amber-50/75 p-4">
+                        <div>
+                          <h4 className="text-xs font-bold text-amber-950">
+                            5 of 5 Resume Profile slots in use — choose a slot to replace
+                          </h4>
+                          <p className="mt-0.5 text-[11px] text-amber-900/90">
+                            Your tailored CV will replace the chosen slot and sync career
+                            fields to your Candidate Profile.
                           </p>
-                          <ul className="space-y-1">
-                            {lockedFieldWarnings.slice(0, 3).map((msg, idx) => (
-                              <li key={`lock-${idx}`} className="leading-snug">
-                                • <span className="font-semibold">Locked field preserved:</span>{" "}
-                                {msg}
-                              </li>
-                            ))}
-                            {verificationWarnings.slice(0, 4).map((w, idx) => (
-                              <li key={`warn-${idx}`} className="leading-snug">
-                                •{" "}
-                                <span className="font-mono text-[10px] font-semibold">
-                                  {w.path}
-                                </span>
-                                : {w.reasons[0]}
-                                {w.reverted ? " (reverted to safe original)" : ""}
-                              </li>
-                            ))}
-                          </ul>
                         </div>
-                      )}
 
-                      {/* Newly Covered & Remaining Missing Keywords */}
-                      {newlyCoveredKeywords.length > 0 && (
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-[11px] font-semibold text-emerald-700">
-                            Added:
-                          </span>
-                          {newlyCoveredKeywords.map((kw) => (
-                            <span
-                              key={kw}
-                              className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-800"
-                            >
-                              ✓ {kw}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-
-                      {afterSnapshot && (
-                        <div className="space-y-1">
-                          <span className="text-[11px] font-semibold text-slate">
-                            Remaining missing keywords (
-                            {afterSnapshot.checklist.missingKeywords.length})
-                          </span>
-                          {afterSnapshot.checklist.missingKeywords.length > 0 ? (
-                            <div className="flex flex-wrap gap-1.5">
-                              {afterSnapshot.checklist.missingKeywords.map((kw) => (
-                                <span
-                                  key={kw}
-                                  className="rounded-full border border-amber-200 bg-amber-50/70 px-2 py-0.5 text-[11px] font-medium text-amber-900"
-                                >
-                                  {kw}
-                                </span>
-                              ))}
-                            </div>
-                          ) : (
-                            <p className="text-xs font-medium text-emerald-700">
-                              All extracted job keywords are covered!
-                            </p>
-                          )}
-                        </div>
-                      )}
-
-                      {/* Editable section toggles for AI Tweak Chat */}
-                      <div className="pt-1">
-                        <span className="text-[10px] font-semibold uppercase tracking-wider text-slate">
-                          AI-editable sections in chat
-                        </span>
-                        <div className="mt-1.5 flex flex-wrap gap-1.5">
-                          {TAILORABLE_SECTION_META.map((sec) => {
-                            const active = selectedSections.includes(sec.key);
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                          {profiles.map((slot) => {
+                            const isSelected = overrideTargetId === slot.id;
+                            const isBase = slot.id === baseProfile.id;
                             return (
-                              <button
-                                key={sec.key}
-                                type="button"
-                                onClick={() => toggleSection(sec.key)}
-                                className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors ${
-                                  active
-                                    ? "border-sky-deep/35 bg-sky-soft text-sky-deep"
-                                    : "border-line bg-surface-raised/60 text-slate line-through opacity-70 hover:opacity-100"
+                              <label
+                                key={slot.id}
+                                className={`flex cursor-pointer items-start gap-2.5 rounded-xl border bg-white p-3 text-xs transition-all ${
+                                  isSelected
+                                    ? "border-sky-deep ring-2 ring-sky-soft"
+                                    : "border-line hover:border-sky-deep/40"
                                 }`}
-                                title={
-                                  active
-                                    ? `AI can edit ${sec.label} (click to lock)`
-                                    : `${sec.label} is locked verbatim (click to unlock)`
-                                }
                               >
-                                {sec.label}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Interactive AI Tweak Chat */}
-                    <div className="flex min-h-[260px] flex-1 flex-col overflow-hidden">
-                      <div className="flex items-center justify-between border-b border-line/70 px-5 py-2.5">
-                        <h3 className="text-xs font-bold uppercase tracking-wider text-ink">
-                          AI Tweak Chat
-                        </h3>
-                        <span className="text-[11px] text-slate">
-                          Updates preview &amp; score live
-                        </span>
-                      </div>
-
-                      {/* Message List */}
-                      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-4">
-                        {chatMessages.map((msg) => (
-                          <div
-                            key={msg.id}
-                            className={`flex flex-col ${
-                              msg.role === "user" ? "items-end" : "items-start"
-                            }`}
-                          >
-                            <div
-                              className={`max-w-[90%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed ${
-                                msg.role === "user"
-                                  ? "rounded-br-sm bg-sky-deep text-white"
-                                  : "rounded-bl-sm border border-line bg-surface-raised/65 text-ink"
-                              }`}
-                            >
-                              <p className="whitespace-pre-line">{msg.content}</p>
-                              {msg.role === "assistant" &&
-                                (msg.updatedSections?.length ||
-                                  typeof msg.scoreAfter === "number") && (
-                                  <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-line/60 pt-1.5 text-[10px] font-semibold text-slate">
-                                    {msg.updatedSections &&
-                                      msg.updatedSections.length > 0 && (
-                                        <span className="rounded-full bg-white px-2 py-0.5 text-sky-deep">
-                                          Updated: {msg.updatedSections.join(", ")}
-                                        </span>
-                                      )}
-                                    {typeof msg.scoreAfter === "number" && (
-                                      <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-emerald-800">
-                                        Score: {msg.scoreAfter}%
+                                <input
+                                  type="radio"
+                                  name="tailoring-override-slot"
+                                  value={slot.id}
+                                  checked={isSelected}
+                                  onChange={() => setOverrideTargetId(slot.id)}
+                                  className="mt-0.5 accent-sky-deep"
+                                />
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="truncate font-semibold text-ink">
+                                      {slot.name}
+                                    </span>
+                                    {isBase && (
+                                      <span className="rounded-full bg-sky-soft px-1.5 py-0.5 text-[10px] font-semibold text-sky-deep">
+                                        Base CV
+                                      </span>
+                                    )}
+                                    {slot.isActive && (
+                                      <span className="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800">
+                                        Active
                                       </span>
                                     )}
                                   </div>
-                                )}
-                            </div>
-                          </div>
-                        ))}
-
-                        {isTweaking && (
-                          <div
-                            role="status"
-                            className="flex items-center gap-2 rounded-2xl border border-line bg-surface-raised/65 px-3.5 py-2.5 text-xs text-slate"
-                          >
-                            <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-sky-deep border-t-transparent" />
-                            <span>{tweakingStageLabel}</span>
-                          </div>
-                        )}
-                        <div ref={chatEndRef} />
-                      </div>
-
-                      {/* Isolated Composer (typing never re-renders drawer or preview) */}
-                      <TweakChatComposer
-                        resetKey={sessionResetKey}
-                        disabled={isTweaking || !isByokConfigured}
-                        errorMessage={
-                          isByokLoaded && !isByokConfigured
-                            ? "Connect AI to continue AI Tweak Chat."
-                            : errorMessage
-                        }
-                        showByokCtaInError={
-                          showByokCtaInError || (isByokLoaded && !isByokConfigured)
-                        }
-                        onOpenLlmModal={openLlmModal}
-                        onSend={(instruction) => void handleSendTweak(instruction)}
-                      />
-                    </div>
-                  </section>
-
-                  {/* RIGHT COLUMN: Editable CV Name, Actions, Override Picker, Paper/Structured Live Preview */}
-                  <section
-                    aria-label="Tailored CV editor and preview"
-                    className="flex min-h-0 min-w-0 flex-1 flex-col bg-[#F3F8FC]"
-                  >
-                    {/* Right Toolbar: Editable Title + View Toggle + Download PDF + Use this CV */}
-                    <div className="shrink-0 space-y-3 border-b border-line bg-white px-5 py-3.5 sm:px-6">
-                      <div className="flex flex-wrap items-center gap-3">
-                        <CvTitleInput
-                          initialValue={initialCvTitle}
-                          onValueChange={handleCvTitleChange}
-                        />
-
-                        {/* Paper / Structured Toggle */}
-                        <div
-                          role="tablist"
-                          aria-label="Resume edit mode"
-                          className="inline-flex rounded-full border border-line bg-surface-raised/60 p-0.5"
-                        >
-                          <button
-                            type="button"
-                            role="tab"
-                            aria-selected={editorView === "paper"}
-                            onClick={() => setEditorView("paper")}
-                            className={`rounded-full px-3 py-1 text-xs font-semibold transition-all ${
-                              editorView === "paper"
-                                ? "bg-white text-sky-deep shadow-2xs"
-                                : "text-slate hover:text-ink"
-                            }`}
-                          >
-                            Paper Preview
-                          </button>
-                          <button
-                            type="button"
-                            role="tab"
-                            aria-selected={editorView === "structured"}
-                            onClick={() => setEditorView("structured")}
-                            className={`rounded-full px-3 py-1 text-xs font-semibold transition-all ${
-                              editorView === "structured"
-                                ? "bg-white text-sky-deep shadow-2xs"
-                                : "text-slate hover:text-ink"
-                            }`}
-                          >
-                            Structured Fields
-                          </button>
+                                  <p className="mt-0.5 truncate text-[11px] text-slate">
+                                    {slot.targetRole || "Resume Profile"}
+                                  </p>
+                                </div>
+                              </label>
+                            );
+                          })}
                         </div>
 
-                        {/* Primary Actions */}
-                        <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex flex-wrap items-center justify-end gap-2">
                           <button
                             type="button"
-                            onClick={handleDownloadPdf}
-                            className="inline-flex items-center gap-1.5 rounded-full border border-line bg-white px-4 py-2 text-xs font-semibold text-ink shadow-2xs transition-colors hover:border-sky-deep/40 hover:bg-sky-soft/35"
+                            onClick={() => setShowOverridePicker(false)}
+                            className="rounded-full border border-line bg-white px-4 py-1.5 text-xs font-semibold text-slate hover:text-ink"
                           >
-                            <svg
-                              viewBox="0 0 16 16"
-                              fill="none"
-                              className="h-3.5 w-3.5"
-                              aria-hidden="true"
-                            >
-                              <path
-                                d="M8 2.5v7.5m0 0 2.75-2.75M8 10 5.25 7.25M3 12.5h10"
-                                stroke="currentColor"
-                                strokeWidth="1.5"
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                              />
-                            </svg>
-                            Download PDF
+                            Cancel
                           </button>
-
                           <button
                             type="button"
-                            disabled={isApplyingCv}
-                            onClick={handleUseThisCvClick}
-                            className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-sm shadow-emerald-600/20 transition-all hover:bg-emerald-700 disabled:opacity-50"
+                            disabled={isApplyingCv || !overrideTargetId}
+                            onClick={() => void executeCommitUseCv(overrideTargetId)}
+                            className="rounded-full bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-emerald-700 disabled:opacity-50"
                           >
-                            {isApplyingCv ? (
-                              <>
-                                <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white border-t-transparent" />
-                                <span>Saving &amp; Syncing…</span>
-                              </>
-                            ) : (
-                              <span>Use this CV for this job</span>
-                            )}
+                            {isApplyingCv
+                              ? "Replacing & Syncing…"
+                              : "Replace Selected Slot & Save"}
                           </button>
                         </div>
                       </div>
-
-                      {/* Inline 5-CV Override Picker (when at 5/5 slots) */}
-                      {showOverridePicker && (
-                        <div className="rounded-2xl border border-amber-300 bg-amber-50/75 p-4 space-y-3">
-                          <div className="flex flex-wrap items-start justify-between gap-2">
-                            <div>
-                              <h4 className="text-xs font-bold text-amber-950">
-                                5 of 5 Resume Profile slots in use — choose a slot to replace
-                              </h4>
-                              <p className="mt-0.5 text-[11px] text-amber-900/90">
-                                Your tailored CV will replace the chosen slot, become your Active
-                                Resume, sync career fields to your Candidate Profile, and open
-                                the employer posting.
-                              </p>
-                            </div>
-                          </div>
-
-                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                            {profiles.map((slot) => {
-                              const isSelected = overrideTargetId === slot.id;
-                              const isBase = slot.id === baseProfile.id;
-                              return (
-                                <label
-                                  key={slot.id}
-                                  className={`flex cursor-pointer items-start gap-2.5 rounded-xl border bg-white p-3 text-xs transition-all ${
-                                    isSelected
-                                      ? "border-sky-deep ring-2 ring-sky-soft"
-                                      : "border-line hover:border-sky-deep/40"
-                                  }`}
-                                >
-                                  <input
-                                    type="radio"
-                                    name="tailoring-override-slot"
-                                    value={slot.id}
-                                    checked={isSelected}
-                                    onChange={() => setOverrideTargetId(slot.id)}
-                                    className="mt-0.5 accent-sky-deep"
-                                  />
-                                  <div className="min-w-0 flex-1">
-                                    <div className="flex flex-wrap items-center gap-1.5">
-                                      <span className="truncate font-semibold text-ink">
-                                        {slot.name}
-                                      </span>
-                                      {isBase && (
-                                        <span className="rounded-full bg-sky-soft px-1.5 py-0.5 text-[10px] font-semibold text-sky-deep">
-                                          Base CV
-                                        </span>
-                                      )}
-                                      {slot.isActive && (
-                                        <span className="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800">
-                                          Active
-                                        </span>
-                                      )}
-                                    </div>
-                                    <p className="mt-0.5 truncate text-[11px] text-slate">
-                                      {slot.targetRole || "Resume Profile"}
-                                    </p>
-                                  </div>
-                                </label>
-                              );
-                            })}
-                          </div>
-
-                          <div className="flex flex-wrap items-center justify-end gap-2">
-                            <button
-                              type="button"
-                              onClick={() => setShowOverridePicker(false)}
-                              className="rounded-full border border-line bg-white px-4 py-1.5 text-xs font-semibold text-slate hover:text-ink"
-                            >
-                              Cancel
-                            </button>
-                            <button
-                              type="button"
-                              disabled={isApplyingCv || !overrideTargetId}
-                              onClick={() => void executeCommitUseCv(overrideTargetId)}
-                              className="rounded-full bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-emerald-700 disabled:opacity-50"
-                            >
-                              {isApplyingCv
-                                ? "Replacing & Syncing…"
-                                : "Replace Selected Slot & Apply"}
-                            </button>
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Success Confirmation Banner */}
-                      {applySuccessMessage && (
-                        <div
-                          role="status"
-                          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-800"
-                        >
-                          <span>✓ {applySuccessMessage}</span>
-                          {job.url && (
-                            <a
-                              href={job.url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="font-semibold underline hover:text-emerald-950"
-                            >
-                              Open original employer post ↗
-                            </a>
-                          )}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Memoized Scrollable Live Document Area */}
-                    <DocumentEditorPane
-                      editorView={editorView}
-                      tailoredMarkdown={tailoredMarkdown}
-                      tailoredStructured={tailoredStructured}
-                      styleProfile={baseProfile?.styleProfile ?? null}
-                      candidateLanguages={candidateLanguages}
-                      projectedLanguages={projectedLanguages}
-                      onStructuredEdit={handleStructuredEdit}
-                    />
-                  </section>
-                </div>
-              )}
+                    ) : null
+                  }
+                />
+              ) : null}
             </motion.aside>
           </div>
         )}
@@ -2539,44 +2025,6 @@ export function TailoringSessionDrawer({
         <LLMSettingsModal
           isOpen={true}
           onClose={() => setIsByokModalOpen(false)}
-        />
-      )}
-
-      {/* Job-contextual Career Interview modal */}
-      {isCareerInterviewOpen && job && (
-        <CareerInterviewModal
-          open={true}
-          onClose={() => setIsCareerInterviewOpen(false)}
-          activeResume={
-            baseProfile
-              ? {
-                  id: baseProfile.id,
-                  name: baseProfile.name,
-                  targetRole: baseProfile.targetRole,
-                  content: baseMarkdown,
-                  structuredContent: baseStructured,
-                  parsedSkills: baseProfile.parsedSkills,
-                }
-              : null
-          }
-          careerMemories={liveCareerMemories}
-          roleOptions={extractRoleOptionsFromResume(
-            baseProfile
-              ? { content: baseMarkdown, structuredContent: baseStructured }
-              : null
-          )}
-          onMemoriesChanged={handleInterviewMemoriesChanged}
-          jobContext={{
-            jobPostingId: job.id,
-            jobTitle: job.title,
-            jobCompany: job.company,
-            jobDescription: job.description,
-            missingKeywords:
-              selectedKeywords.length > 0
-                ? selectedKeywords
-                : beforeSnapshot?.checklist.missingKeywords ?? [],
-            unquantifiedBullets: detectUnquantifiedBullets(baseStructured, 5),
-          }}
         />
       )}
     </>

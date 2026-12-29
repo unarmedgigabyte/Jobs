@@ -350,46 +350,46 @@ test("Ticket #112 Slice 2: POST /api/extension/pending-tailored-cv validates Web
   assert.equal(uploadRes.headers.get("Access-Control-Allow-Origin"), firefoxOrigin);
   const body = (await uploadRes.json()) as {
     ok: boolean;
+    saved: boolean;
+    needsSlotSelection: boolean;
     message: string;
     memoryCount: number;
-    pending: {
+    savedProfile: {
       id: string;
-      baseResumeProfileId: string | null;
-      sourceProvider: string | null;
-      jobTitle: string | null;
-      jobCompany: string | null;
-      suggestedName: string;
+      name: string;
       targetRole: string;
-      tailoredResume: StructuredResumeContent;
-      newCareerMemories: Array<{ title: string | null }>;
+      isActive: boolean;
+      structuredContent: StructuredResumeContent;
     };
+    savedMemories: Array<{ title: string | null; status: string }>;
+    reviewUrl: string;
   };
 
+  // Ticket #122: < 5 slots saves directly to DB without leaving a pending Yes/No row
   assert.equal(body.ok, true);
-  assert.equal(body.message, "CV info saved");
+  assert.equal(body.saved, true);
+  assert.equal(body.needsSlotSelection, false);
+  assert.equal(body.message, "Tailored CV saved");
   assert.equal(body.memoryCount, 1);
-  assert.equal(body.pending.baseResumeProfileId, baseResumeId);
-  assert.equal(body.pending.sourceProvider, "gemini");
-  assert.equal(body.pending.jobTitle, "Senior Analytics Engineer");
-  assert.equal(body.pending.jobCompany, "Kavak");
-  assert.equal(body.pending.suggestedName, "Senior Analytics Engineer — Kavak");
+  assert.equal(body.savedProfile.name, "Senior Analytics Engineer — Kavak");
+  assert.equal(body.savedProfile.isActive, true);
+  assert.ok(body.reviewUrl.includes("/cv-customizer?"));
 
   // Locked contact, education, certifications, languages, and employer/title preserved
-  assert.equal(body.pending.tailoredResume.contact.fullName, "Sofía Hernández");
-  assert.equal(body.pending.tailoredResume.contact.email, "sofia.hernandez@private.mx");
-  assert.equal(body.pending.tailoredResume.contact.phone, "+52 55 9876 5432");
-  assert.equal(body.pending.tailoredResume.experience[0].company, "Konfío");
-  assert.equal(body.pending.tailoredResume.experience[0].title, "Data Analyst");
-  assert.equal(body.pending.tailoredResume.education[0].school, "ITAM");
-  assert.equal(body.pending.tailoredResume.certifications?.[0].name, "dbt Analytics Engineering Certification");
-  assert.equal(body.pending.tailoredResume.languages?.[0].language, "Spanish");
+  assert.equal(body.savedProfile.structuredContent.contact.fullName, "Sofía Hernández");
+  assert.equal(body.savedProfile.structuredContent.contact.email, "sofia.hernandez@private.mx");
+  assert.equal(body.savedProfile.structuredContent.contact.phone, "+52 55 9876 5432");
+  assert.equal(body.savedProfile.structuredContent.experience[0].company, "Konfío");
+  assert.equal(body.savedProfile.structuredContent.experience[0].title, "Data Analyst");
+  assert.equal(body.savedProfile.structuredContent.education[0].school, "ITAM");
+  assert.equal(body.savedProfile.structuredContent.certifications?.[0].name, "dbt Analytics Engineering Certification");
+  assert.equal(body.savedProfile.structuredContent.languages?.[0].language, "Spanish");
 
-  // Existing Resume Profiles & Career Memory must remain completely untouched
-  assert.equal(store.tables.resume_profiles.length, 1);
-  assert.equal(store.tables.resume_profiles[0].id, baseResumeId);
-  assert.equal(store.tables.resume_profiles[0].is_active, true);
-  assert.equal(store.tables.career_memories.length, 0);
-  assert.equal(store.tables.pending_tailored_cvs.length, 1);
+  // Direct save created the new Resume Profile and verified Career Memory with zero pending rows
+  assert.equal(store.tables.resume_profiles.length, 2);
+  assert.equal(store.tables.career_memories.length, 1);
+  assert.equal(store.tables.career_memories[0].status, "verified");
+  assert.equal(store.tables.pending_tailored_cvs.length, 0);
 });
 
 test("Ticket #112 Slice 3: GET /api/pending-tailored-cv returns the latest pending CV for the authenticated user and isolates other users", async () => {
@@ -910,11 +910,14 @@ test("Ticket #112 Slice 5: FlowFRU auto-detects pending CV on load, focus, visib
         title: "Snowflake dbt Migration",
         linkedCompany: "Konfío",
         linkedRole: "Data Analyst",
+        summary: "Nightly runs missed SLA.",
+        metrics: ["42% faster"],
+        extraNotes: "Built incremental dbt models.",
         context: "Nightly runs missed SLA.",
         actionsAndDecisions: "Built incremental dbt models.",
         questionPrompt: null,
         answer: null,
-        verifiedMetrics: [{ value: "42%", label: "faster" }],
+        verifiedMetrics: ["42% faster"],
         skills: ["dbt", "Snowflake"],
         provenance: "career_interview",
         status: "verified",
@@ -1095,7 +1098,7 @@ test("Ticket #112 Slice 5: FlowFRU auto-detects pending CV on load, focus, visib
     }
   }
 
-  // 3. SSR contract for PendingTailoredCvPrompt: empty when null, clear Yes/No prompt when pending
+  // 3. SSR contract for PendingTailoredCvPrompt (#122): empty when null, 5-slot overwrite modal when 5/5 full (NO Yes/No banner)
   const emptyHtml = renderToStaticMarkup(
     React.createElement(PendingTailoredCvPrompt, {
       initialPending: null,
@@ -1104,19 +1107,33 @@ test("Ticket #112 Slice 5: FlowFRU auto-detects pending CV on load, focus, visib
   );
   assert.equal(emptyHtml, "");
 
+  const fiveSlots = Array.from({ length: 5 }, (_, idx) => ({
+    id: `slot-${idx + 1}`,
+    name: `Saved CV ${idx + 1}`,
+    targetRole: `Role ${idx + 1}`,
+    content: "# CV",
+    structuredContent: makeBaseStructuredResume(),
+    parsedSkills: ["SQL"],
+    updatedAt: "2026-12-15T12:00:00.000Z",
+    createdAt: "2026-12-15T12:00:00.000Z",
+    isActive: idx === 0,
+    isMaster: idx === 0,
+    hasUserEdits: false,
+  }));
+
   const promptHtml = renderToStaticMarkup(
     React.createElement(PendingTailoredCvPrompt, {
       initialPending: samplePending,
+      initialProfiles: fiveSlots,
+      initialActiveProfileId: "slot-1",
       disableAutoDetect: true,
     })
   );
-  assert.match(promptHtml, /Google Gemini/i);
+  assert.match(promptHtml, /Replace an Existing Resume Profile/);
   assert.match(promptHtml, /Senior Analytics Engineer — Kavak/);
-  assert.match(promptHtml, /Active Resume/);
-  assert.match(promptHtml, /Candidate Profile/);
-  assert.match(promptHtml, /1 Career Memory card/i);
-  assert.match(promptHtml, />\s*Yes\s*</);
-  assert.match(promptHtml, />\s*No\s*</);
+  assert.match(promptHtml, /Replace Selected CV/);
+  assert.doesNotMatch(promptHtml, />\s*Yes\s*</);
+  assert.doesNotMatch(promptHtml, />\s*No\s*</);
 
   // 4. AppShell mounts PendingTailoredCvPrompt for authenticated users
   const appShellSource = readFileSync(

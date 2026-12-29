@@ -466,6 +466,8 @@ test("Slice 3: generateStructuredAtsVectorPdf fits 2-page structured resume onto
         url: "https://github.com/sofia/mx-salary",
         bullets: [
           "Aggregated anonymized compensation survey data using Python and DuckDB.",
+          "Published quarterly interactive cohort breakdowns across CDMX, Monterrey, and Guadalajara data engineering roles.",
+          "Automated reproducible ETL builds and CSV exports via GitHub Actions for community contributors.",
         ],
       },
     ],

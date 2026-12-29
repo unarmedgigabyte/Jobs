@@ -3,6 +3,7 @@ import { revalidateTag } from "next/cache";
 import type { TableRow } from "@/lib/db-types";
 import { createClient } from "@/lib/supabase/server";
 import { computeReadTimeFreshnessVerdict } from "@/lib/discovery/freshness";
+import { normalizeCompanyName } from "@/lib/company-logo";
 import { sanitizeJobDescription, sanitizeJobDescriptionHtml } from "@/lib/job-description";
 import {
   GLOBAL_MIDDLEMAN_BOARD_IDS,
@@ -146,6 +147,7 @@ type JobPostingColumn = keyof TableRow<"job_postings">;
 
 export interface JobPostingsSelectQuery {
   eq(column: JobPostingColumn, value: unknown): JobPostingsSelectQuery;
+  is?(column: JobPostingColumn, value: null | boolean): JobPostingsSelectQuery;
   ilike(column: JobPostingColumn, pattern: string): JobPostingsSelectQuery;
   not(
     column: JobPostingColumn,
@@ -275,7 +277,7 @@ function mapJobPostingBase(
   return {
     id: row.id,
     title: row.title,
-    company: row.company,
+    company: normalizeCompanyName(row.company, row.source_url) || row.company,
     location: row.location,
     countryCode: row.country_code || "MX",
     remote: row.workplace_type === "remote",
@@ -666,6 +668,86 @@ async function queryUserStateTabJobs(
   };
 }
 
+async function queryExternalTabJobs(
+  filters: PublicJobsQuery,
+  supabase: PublicJobsSupabaseClient
+): Promise<PublicJobsResult> {
+  const { page, pageSize, limit, offset } = resolvePaginationParams(filters);
+  const auth = (
+    supabase as unknown as {
+      auth?: {
+        getUser?: () => Promise<{ data: { user: { id: string } | null } }>;
+      };
+    }
+  ).auth;
+  const userId = auth?.getUser ? (await auth.getUser()).data.user?.id ?? null : null;
+
+  if (!userId) {
+    return {
+      jobs: [],
+      total: 0,
+      totalCount: 0,
+      page,
+      pageSize,
+      totalPages: 0,
+      limit,
+      offset,
+      hasMore: false,
+    };
+  }
+
+  let query = supabase
+    .from("job_postings")
+    .select("*", { count: "exact" })
+    .eq("status", "active")
+    .eq("submitted_by_user_id", userId);
+
+  const searchRaw = (
+    filters.q?.trim() ||
+    filters.role?.trim() ||
+    filters.title?.trim() ||
+    ""
+  ).toLowerCase();
+
+  const { data, error } = await query
+    .order("first_seen_at", { ascending: false })
+    .range(0, 999);
+
+  if (error) {
+    throw new Error(`Failed to load external jobs: ${error.message}`);
+  }
+
+  let mapped = (data ?? []).map((row) =>
+    filters.summary ? mapJobPostingSummaryRow(row) : mapJobPostingRow(row)
+  );
+
+  if (searchRaw) {
+    mapped = mapped.filter(
+      (job) =>
+        job.title.toLowerCase().includes(searchRaw) ||
+        job.company.toLowerCase().includes(searchRaw) ||
+        job.location.toLowerCase().includes(searchRaw) ||
+        (job.description ? job.description.toLowerCase().includes(searchRaw) : false)
+    );
+  }
+
+  const totalCount = mapped.length;
+  const totalPages = computeTotalPages(totalCount, pageSize);
+  const pagedJobs = mapped.slice(offset, offset + limit);
+
+  return {
+    jobs: pagedJobs,
+    total: totalCount,
+    totalCount,
+    page,
+    pageSize,
+    totalPages,
+    limit,
+    offset,
+    hasMore: offset + pagedJobs.length < totalCount,
+  };
+}
+
 export async function queryPublicJobs(
   filters: PublicJobsQuery = {},
   supabaseClient?: PublicJobsSupabaseClient
@@ -676,6 +758,9 @@ export async function queryPublicJobs(
   const normalizedTab = (filters.tab ?? "").trim().toLowerCase();
   if (normalizedTab === "liked" || normalizedTab === "applied") {
     return queryUserStateTabJobs(normalizedTab, filters, supabase);
+  }
+  if (normalizedTab === "external") {
+    return queryExternalTabJobs(filters, supabase);
   }
 
   const { page, pageSize, limit, offset } = resolvePaginationParams(filters);
@@ -709,6 +794,11 @@ export async function queryPublicJobs(
     .from("job_postings")
     .select("*", { count: "exact" })
     .eq("status", "active");
+
+  // External Jobs live in the External tab (not the general Recommended catalog feed)
+  if (typeof query.is === "function") {
+    query = query.is("submitted_by_user_id", null);
+  }
 
   if (roleRaw) {
     const safeRole = sanitizeFilterToken(roleRaw);

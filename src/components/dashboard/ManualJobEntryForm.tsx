@@ -102,6 +102,45 @@ export function ManualJobEntryForm({
     await captureUrl(url);
   }
 
+  function handleExtensionScanHandoff() {
+    const trimmed = url.trim();
+    if (!trimmed || typeof window === "undefined") return;
+    const requestId = `ext_scan_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    let acknowledged = false;
+
+    const onAck = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      const data = event.data as { type?: string; requestId?: string; handled?: boolean } | null;
+      if (
+        data &&
+        data.type === "FLOWFRU_EXTENSION_SCAN_EXTERNAL_JOB_ACK" &&
+        data.requestId === requestId &&
+        data.handled
+      ) {
+        acknowledged = true;
+        window.removeEventListener("message", onAck);
+      }
+    };
+    window.addEventListener("message", onAck);
+
+    const payload = {
+      type: "FLOWFRU_EXTENSION_SCAN_EXTERNAL_JOB",
+      requestId,
+      url: trimmed,
+    };
+    window.postMessage(payload, window.location.origin);
+    window.dispatchEvent(
+      new CustomEvent("flowfru:extension-scan-external-job", { detail: payload })
+    );
+
+    window.setTimeout(() => {
+      window.removeEventListener("message", onAck);
+      if (!acknowledged) {
+        window.open(trimmed, "_blank", "noopener,noreferrer");
+      }
+    }, 400);
+  }
+
   const isModal = mode === "modal";
 
   return (
@@ -140,6 +179,16 @@ export function ManualJobEntryForm({
               <p className="font-semibold text-amber-900">{notice.title}</p>
             )}
             <p className={notice.title ? "mt-1" : ""}>{notice.text}</p>
+            {url.trim() && (
+              <button
+                type="button"
+                data-testid="external-job-extension-handoff"
+                onClick={handleExtensionScanHandoff}
+                className="mt-2.5 inline-flex items-center gap-1.5 rounded-full bg-amber-900 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-amber-800"
+              >
+                Open page &amp; scan with Extension
+              </button>
+            )}
           </div>
         )}
       </div>

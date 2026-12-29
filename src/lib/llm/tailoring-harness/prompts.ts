@@ -3,7 +3,12 @@
  * Adapted from `srbhr/Resume-Matcher` (`prompts/writing.py`, `prompts/templates.py`).
  */
 
-import type { CareerMemoryRecord } from "@/lib/career-memory-types";
+import {
+  getMemoryExtraNotes,
+  getMemoryMetrics,
+  getMemorySummary,
+  type CareerMemoryRecord,
+} from "@/lib/career-memory-types";
 import type { JobPosting, StructuredResumeContent } from "@/lib/types";
 import {
   TAILORABLE_SECTIONS,
@@ -46,31 +51,24 @@ function formatVerifiedMemoriesBlock(
 
   return verified
     .map((m) => {
+      const metricLines = getMemoryMetrics(m);
       const metrics =
-        m.verifiedMetrics.length > 0
-          ? `Verified Metrics: ${m.verifiedMetrics
-              .map(
-                (metric) =>
-                  `${metric.value} (${metric.label}${metric.timeframe ? `, ${metric.timeframe}` : ""})`
-              )
-              .join("; ")}`
+        metricLines.length > 0
+          ? `Verified Metrics: ${metricLines.join("; ")}`
           : "Verified Metrics: none";
-      const header = `[ID: ${m.id}] ${m.title ?? m.questionPrompt ?? "Career Memory"}${
+      const header = `[ID: ${m.id}] ${m.title ?? m.questionPrompt ?? "Experience Story"}${
         m.linkedCompany || m.linkedRole
           ? ` (${[m.linkedRole, m.linkedCompany].filter(Boolean).join(" @ ")})`
-          : ""
+          : " (Cross-Career)"
       }`;
-      const body =
-        m.kind === "experience_story"
-          ? [
-              m.context ? `Context: ${sanitizePromptInput(m.context)}` : "",
-              m.actionsAndDecisions
-                ? `Actions & Decisions: ${sanitizePromptInput(m.actionsAndDecisions)}`
-                : "",
-            ]
-              .filter(Boolean)
-              .join(" | ")
-          : `Answer: ${sanitizePromptInput(m.answer ?? "")}`;
+      const summary = getMemorySummary(m);
+      const extraNotes = getMemoryExtraNotes(m);
+      const body = [
+        summary ? `Summary: ${sanitizePromptInput(summary)}` : "",
+        extraNotes ? `Extra Notes: ${sanitizePromptInput(extraNotes)}` : "",
+      ]
+        .filter(Boolean)
+        .join(" | ");
       return `- ${header}\n  ${body}\n  ${metrics}\n  Skills: ${m.skills.join(", ") || "none"}`;
     })
     .join("\n");

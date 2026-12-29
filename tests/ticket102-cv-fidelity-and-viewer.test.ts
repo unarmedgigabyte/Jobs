@@ -351,7 +351,11 @@ test("Slice 2: live CV viewer (PaperResumeCanvas & CvSplitEditor) standardizes o
     false,
     "PaperResumeCanvas must replace distorted fixed min-h-[1050px] with exact PDF aspect-ratio sizing"
   );
-  assert.match(letterHtml, /data-testid="cv-single-page-guide"/);
+  assert.equal(
+    letterHtml.includes('data-testid="cv-single-page-guide"'),
+    false,
+    "US Letter badge at top of CV canvas must be removed"
+  );
 
   // 2. Style DNA accent/font propagation standardized on US Letter even if styleProfile.pageSize was a4
   const styledHtml = renderToStaticMarkup(

@@ -329,7 +329,10 @@ test("Slice 4: CvSplitEditor removes 'ATS Vector PDF', duplicate CV title input,
     "Must remove duplicate editable CV title input from right pane"
   );
   assert.ok(html.includes("María Núñez — Analytics CV"), "Must display CV name cleanly");
-  assert.ok(html.includes('id="pdf-template"'), "Must include recommended PDF filename selector");
+  assert.ok(
+    html.includes('data-testid="pdf-filename-presets"'),
+    "Must include inline PDF filename preset buttons"
+  );
 
   const exportButtonMatches = html.match(/>(?:Export PDF|Download PDF)</g) ?? [];
   assert.equal(

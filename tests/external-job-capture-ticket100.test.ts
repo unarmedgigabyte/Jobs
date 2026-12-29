@@ -104,9 +104,10 @@ test("Slice 1: External Job capture coexists with matching public catalog Job Po
   assert.equal(secondBody.job.isExternal, true);
   assert.equal(store.tables.job_postings.length, 2);
 
-  // 3. Verify the saved External Job appears in BOTH the External tab and general feed
+  // 3. Verify the saved External Job appears ONLY in the External tab (NOT Recommended / general catalog feed)
   const dashboard = await loadDashboardData(client);
-  const visibleFeed = filterAndScoreDashboardJobs(dashboard.jobs, {
+  const allCombined = [...dashboard.jobs, ...dashboard.savedJobs];
+  const visibleFeed = filterAndScoreDashboardJobs(allCombined, {
     candidate: dashboard.candidate,
   });
   const recommendedTab = filterJobsByFeedTab(visibleFeed, "recommended");
@@ -117,14 +118,19 @@ test("Slice 1: External Job capture coexists with matching public catalog Job Po
     "Saved External Job must appear in the External tab"
   );
   assert.ok(
-    recommendedTab.some((j) => j.id === firstBody.job.id && j.title === "Lead Data Analyst"),
-    "Saved External Job must appear in the general job feed"
+    !recommendedTab.some((j) => j.id === firstBody.job.id),
+    "Saved External Job must NOT appear in the Recommended job feed"
   );
 
   const feedQuery = await queryPublicJobs({}, client);
   assert.ok(
-    feedQuery.jobs.some((j) => j.id === firstBody.job.id),
-    "Saved External Job must be returned by queryPublicJobs for its owner"
+    !feedQuery.jobs.some((j) => j.id === firstBody.job.id),
+    "Saved External Job must NOT appear in the default Recommended queryPublicJobs catalog"
+  );
+  const externalQuery = await queryPublicJobs({ tab: "external" }, client);
+  assert.ok(
+    externalQuery.jobs.some((j) => j.id === firstBody.job.id),
+    "Saved External Job must be returned by queryPublicJobs({ tab: 'external' }) for its owner"
   );
 });
 
@@ -766,14 +772,15 @@ test("Slice 4: end-to-end URL-only External Job capture on generic non-ATS HTML 
     "extracted readability description must parse into structured Requirements bullets"
   );
 
-  // Visible in both the candidate's External tab and general job feed
+  // Visible in the candidate's External tab and excluded from Recommended
   const dashboard = await loadDashboardData(client);
-  const visible = filterAndScoreDashboardJobs(dashboard.jobs, {
+  const combined = [...dashboard.jobs, ...dashboard.savedJobs];
+  const visible = filterAndScoreDashboardJobs(combined, {
     candidate: dashboard.candidate,
   });
   const externalTab = filterJobsByFeedTab(visible, "external");
   const generalFeed = filterJobsByFeedTab(visible, "recommended");
 
   assert.ok(externalTab.some((j) => j.id === body.job.id));
-  assert.ok(generalFeed.some((j) => j.id === body.job.id));
+  assert.ok(!generalFeed.some((j) => j.id === body.job.id));
 });

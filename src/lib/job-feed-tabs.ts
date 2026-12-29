@@ -53,7 +53,9 @@ export function filterJobsByFeedTab(
 ): JobPosting[] {
   switch (tab) {
     case "recommended":
-      return jobs.filter((job) => !resolveJobState(job, stateMap).isApplied);
+      return jobs.filter(
+        (job) => !isExternalJobPosting(job) && !resolveJobState(job, stateMap).isApplied
+      );
     case "liked":
       return jobs.filter((job) => resolveJobState(job, stateMap).isLiked);
     case "applied":
@@ -76,10 +78,11 @@ export function computeFeedTabCounts(
 
   for (const job of jobs) {
     const state = resolveJobState(job, stateMap);
-    if (!state.isApplied) counts.recommended += 1;
+    const isExternal = isExternalJobPosting(job);
+    if (!isExternal && !state.isApplied) counts.recommended += 1;
     if (state.isLiked) counts.liked += 1;
     if (state.isApplied) counts.applied += 1;
-    if (isExternalJobPosting(job)) counts.external += 1;
+    if (isExternal) counts.external += 1;
   }
 
   return counts;

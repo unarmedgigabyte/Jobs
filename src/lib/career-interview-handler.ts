@@ -106,6 +106,7 @@ export async function handleCreateCareerInterviewSession(
       {
         mode: body.mode,
         focusKind: body.focusKind,
+        baseProfileId: body.baseProfileId,
         jobPostingId: body.jobPostingId,
         targetRoleOrProject: body.targetRoleOrProject,
         linkedCompany: body.linkedCompany,

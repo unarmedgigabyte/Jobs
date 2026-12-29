@@ -58,15 +58,14 @@ test("Ticket #111 Slice 1: Chrome and Firefox MV3 manifests synchronize metadata
     ["firefox", firefoxManifest],
   ] as const) {
     const hostPerms: string[] = manifest.host_permissions ?? [];
-    for (const required of [...expectedFlowFruOrigins, ...expectedWebAiHosts]) {
+    for (const required of ["http://*/*", "https://*/*", ...expectedFlowFruOrigins, ...expectedWebAiHosts]) {
       assert.ok(
         hostPerms.includes(required),
         `${label} host_permissions must include ${required}`
       );
     }
     for (const perm of hostPerms) {
-      assert.ok(!perm.includes("<all_urls>"), `${label} must not request <all_urls>`);
-      assert.ok(!perm.includes("*://*/*"), `${label} must not request *://*/*`);
+      assert.ok(!perm.includes("<all_urls>"), `${label} must use explicit http/https instead of <all_urls>`);
     }
 
     // All-route FlowFRU connect bridge (not limited to /profile or /settings)
@@ -651,14 +650,17 @@ test("Ticket #111 Slice 4: extension UI removes manual URL input in favor of URL
   assert.ok(popupHtml.includes("Sign up"));
   assert.ok(popupHtml.includes('id="btn-close-drawer"'));
 
-  // popup.js wires auth handoff, live auto-connect completion, drawer close, and Firefox-safe messaging
+  // popup.js wires auth handoff, background-proxied tab/scripting/autofill, live auto-connect completion, and drawer close
   assert.ok(popupJs.includes("PREPARE_AUTH_HANDOFF"));
   assert.ok(popupJs.includes("/login"));
   assert.ok(popupJs.includes("/signup"));
   assert.ok(popupJs.includes("FLOWFRU_EXTENSION_CONNECTED"));
   assert.ok(popupJs.includes("CLOSE_DRAWER"));
   assert.ok(popupJs.includes("sendRuntimeMessageSafe"));
-  assert.ok(popupJs.includes("sendTabMessageSafe"));
+  assert.ok(popupJs.includes('sendBackgroundMessage("OPEN_TAB"'));
+  assert.ok(popupJs.includes('sendBackgroundMessage("SCAN_JOB_POSTING"'));
+  assert.ok(popupJs.includes('sendBackgroundMessage("INJECT_AUTOFILL_RUNTIME"'));
+  assert.ok(popupJs.includes('sendBackgroundMessage("SEND_TAB_MESSAGE"'));
 
   // FlowFRU Settings mounts the backup Browser Extension connection status, reconnect, and revoke card
   const settingsConnectedHtml = renderToStaticMarkup(
@@ -703,4 +705,114 @@ test("Ticket #111 Slice 4: extension UI removes manual URL input in favor of URL
   assert.ok(settingsEmptyHtml.includes('id="extension-connection"'));
   assert.match(settingsEmptyHtml, /Not connected/i);
   assert.match(settingsEmptyHtml, /Connect Extension/);
+});
+
+test("Ticket #111 Slice 5: background worker proxies OPEN_TAB, SCAN_JOB_POSTING, INJECT_AUTOFILL_RUNTIME, SEND_TAB_MESSAGE, and CAPTURE_WEB_AI for unprivileged drawer iframes", async () => {
+  const { createBackgroundController } = await import("../extension/lib/background-controller.js");
+
+  const createdTabs: Array<{ url: string; active?: boolean }> = [];
+  const executedScripts: Array<{ target: any; files?: string[]; func?: unknown; world?: string }> = [];
+  const forwardedTabMessages: Array<{ tabId: number; message: any; options?: any }> = [];
+
+  const mockChromeApi = {
+    storage: {
+      local: { get: async () => ({}), set: async () => {}, remove: async () => {} },
+      session: {
+        get: async () => ({}),
+        set: async () => {},
+        remove: async () => {},
+        clear: async () => {},
+        setAccessLevel: async () => {},
+      },
+    },
+    tabs: {
+      create: async (opts: { url: string; active?: boolean }) => {
+        createdTabs.push(opts);
+        return { id: 88, url: opts.url };
+      },
+      sendMessage: async (tabId: number, message: any, options?: any) => {
+        forwardedTabMessages.push({ tabId, message, options });
+        return { ok: true, standardFieldCount: 3, adapterName: "Greenhouse" };
+      },
+    },
+    scripting: {
+      executeScript: async (details: any) => {
+        executedScripts.push(details);
+        if (details.func) {
+          return [
+            {
+              frameId: 0,
+              result: {
+                title: "Senior Analytics Engineer",
+                company: "Nubank",
+                location: "Mexico City",
+                description: "Build dbt and Snowflake models for credit risk.",
+                url: "https://boards.greenhouse.io/nubank/jobs/42",
+                source: "greenhouse",
+                method: "site-dom",
+              },
+            },
+          ];
+        }
+        return [
+          { frameId: 0, result: true },
+          { frameId: 7, result: true },
+        ];
+      },
+    },
+  };
+
+  const controller = createBackgroundController({ chromeApi: mockChromeApi });
+  const drawerSender = {
+    tab: { id: 42, url: "https://boards.greenhouse.io/nubank/jobs/42", windowId: 1 },
+  };
+
+  // 1. OPEN_TAB opens Sign in / Sign up / Settings from embedded drawer iframe
+  const openRes: Record<string, any> = await controller.handleMessage(
+    { type: "OPEN_TAB", payload: { url: "https://flowfru.com/settings" } },
+    drawerSender
+  );
+  assert.equal(openRes.ok, true);
+  assert.equal(createdTabs[0].url, "https://flowfru.com/settings");
+
+  // 2. SCAN_JOB_POSTING executes across all frames in background and returns merged job
+  const scanRes: Record<string, any> = await controller.handleMessage(
+    { type: "SCAN_JOB_POSTING", payload: {} },
+    drawerSender
+  );
+  assert.equal(scanRes.ok, true);
+  assert.equal(scanRes.extracted.title, "Senior Analytics Engineer");
+  assert.equal(scanRes.extracted.company, "Nubank");
+  assert.ok(executedScripts.some((s) => s.target.tabId === 42 && s.target.allFrames === true));
+
+  // 3. INJECT_AUTOFILL_RUNTIME injects MAIN-world bridge + isolated runtime and returns frameIds (incl. ATS iframe)
+  const injectRes: Record<string, any> = await controller.handleMessage(
+    { type: "INJECT_AUTOFILL_RUNTIME", payload: {} },
+    drawerSender
+  );
+  assert.equal(injectRes.ok, true);
+  assert.deepEqual(injectRes.frameIds, [0, 7]);
+  assert.ok(executedScripts.some((s) => s.world === "MAIN" && s.files?.includes("lib/main-world-bridge.js")));
+
+  // 4. SEND_TAB_MESSAGE forwards FLOWFRU_AUTOFILL_* to targeted ATS frameId and rejects non-autofill types
+  const tabMsgRes: Record<string, any> = await controller.handleMessage(
+    {
+      type: "SEND_TAB_MESSAGE",
+      payload: { tabId: 42, frameId: 7, messageType: "FLOWFRU_AUTOFILL_SCAN", messagePayload: {} },
+    },
+    drawerSender
+  );
+  assert.equal(tabMsgRes.ok, true);
+  assert.equal(tabMsgRes.standardFieldCount, 3);
+  assert.equal(forwardedTabMessages[0].options?.frameId, 7);
+
+  const blockedMsgRes: Record<string, any> = await controller.handleMessage(
+    {
+      type: "SEND_TAB_MESSAGE",
+      payload: { tabId: 42, messageType: "ARBITRARY_MSG", messagePayload: {} },
+    },
+    drawerSender
+  );
+  assert.equal(blockedMsgRes.ok, false);
+  assert.equal(blockedMsgRes.code, "FORBIDDEN_TAB_MESSAGE");
 });

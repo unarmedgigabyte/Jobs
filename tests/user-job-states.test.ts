@@ -316,7 +316,7 @@ test("Slice 3: job-feed-tabs filters Recommended (hiding applied), Liked, Applie
 
   const counts = computeFeedTabCounts(allJobs, stateMap);
   assert.deepEqual(counts, {
-    recommended: 3, // pub-1, pub-2, ext-1 (excludes pub-3 and ext-2)
+    recommended: 2, // pub-1, pub-2 (excludes applied pub-3 and all External Jobs ext-1/ext-2)
     liked: 2, // pub-2, pub-3
     applied: 2, // pub-3, ext-2
     external: 2, // ext-1, ext-2
@@ -324,7 +324,7 @@ test("Slice 3: job-feed-tabs filters Recommended (hiding applied), Liked, Applie
 
   assert.deepEqual(
     filterJobsByFeedTab(allJobs, "recommended", stateMap).map((j) => j.id),
-    ["pub-1", "pub-2", "ext-1"]
+    ["pub-1", "pub-2"]
   );
   assert.deepEqual(
     filterJobsByFeedTab(allJobs, "liked", stateMap).map((j) => j.id),
@@ -390,11 +390,21 @@ test("Slice 4: JobBoard renders Recommended, Liked, Applied, External tabs with 
   assert.ok(html.includes("lg:overflow-y-auto"));
   assert.ok(html.includes('data-testid="job-detail-scroll-pane"'));
 
-  // Applied role is hidden from Recommended tab list, while non-applied roles appear
+  // Applied and External roles are hidden from Recommended tab list, while public unapplied roles appear
   assert.ok(html.includes("Data Analyst"));
   assert.ok(html.includes("BI Engineer"));
-  assert.ok(html.includes("External Data Role"));
+  assert.ok(!html.includes("External Data Role"));
   assert.ok(!html.includes("Analytics Lead"));
+
+  // External tab renders the External Job cleanly
+  const externalHtml = renderToStaticMarkup(
+    React.createElement(JobBoard, {
+      jobs,
+      initialFeedTab: "external",
+      isGuest: false,
+    })
+  );
+  assert.ok(externalHtml.includes("External Data Role"));
 });
 
 test("Slice 4: JobBoardCard and JobBoardDetail render Like heart toggles, Mark Applied toggle, and pinned card footer with border", () => {

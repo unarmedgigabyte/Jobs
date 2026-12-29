@@ -11,21 +11,34 @@ import {
 import { FIELD, SELECT_FIELD } from "@/lib/field-styles";
 import { useByokStatus } from "@/lib/llm/byok-client";
 import { LLMSettingsModal } from "@/components/llm/LLMSettingsModal";
-import { WebAiPromptModal } from "@/components/ai/WebAiPromptModal";
-import { GuidedQuestionCardsModal } from "./GuidedQuestionCardsModal";
-import type { WebAiActiveResumeInput } from "@/lib/web-ai-prompt";
-import type {
-  CareerMemoryRecord,
-  LinkedRoleOption,
-  VerifiedMetric,
+import { TechnicalSkillsInput } from "@/components/cv/TechnicalSkillsInput";
+import { launchWebAiPrompt } from "@/lib/extension-connect-handoff";
+import {
+  buildWebAiSingleChatPrompt,
+  DEFAULT_WEB_AI_PROVIDER_ID,
+  parseAndValidateWebAiImport,
+  readSavedWebAiProvider,
+  saveWebAiProvider,
+  WEB_AI_PROVIDER_LINKS,
+  WebAiImportValidationError,
+  type WebAiActiveResumeInput,
+  type WebAiProviderId,
+} from "@/lib/web-ai-prompt";
+import {
+  CROSS_CAREER_GROUP_LABEL,
+  getMemoryExtraNotes,
+  getMemoryMetrics,
+  getMemorySummary,
+  normalizeMemorySkills,
+  type CareerMemoryRecord,
+  type LinkedRoleOption,
 } from "@/lib/career-memory-types";
 import {
   CAREER_INTERVIEW_PHASE_LABELS,
-  COMMON_INTERVIEW_PROMPTS,
-  type CareerInterviewFocusKind,
   type CareerInterviewPhase,
   type CareerInterviewSessionRecord,
 } from "@/lib/career-interview-types";
+import type { CloudResumeProfile } from "@/lib/types";
 
 export interface CareerInterviewJobContext {
   jobPostingId: string;
@@ -39,6 +52,7 @@ export interface CareerInterviewJobContext {
 export interface CareerInterviewModalProps {
   open: boolean;
   onClose: () => void;
+  resumeProfiles?: CloudResumeProfile[];
   roleOptions?: LinkedRoleOption[];
   activeResumeName?: string | null;
   activeResume?: (WebAiActiveResumeInput & { id?: string }) | null;
@@ -52,15 +66,13 @@ export interface CareerInterviewModalProps {
   onMemoriesChanged?: (memories: CareerMemoryRecord[]) => void;
 }
 
-type StandaloneScopeType = "resume_role" | "new_project" | "common_prompt";
-
 const CORE_PHASES: readonly CareerInterviewPhase[] = [
   "scope",
   "technical_decisions",
   "measurable_outcomes",
 ];
 
-const EMPTY_ROLE_OPTIONS: LinkedRoleOption[] = [];
+const EMPTY_PROFILES: CloudResumeProfile[] = [];
 const EMPTY_DRAFT_MEMORIES: CareerMemoryRecord[] = [];
 const EMPTY_SESSIONS: CareerInterviewSessionRecord[] = [];
 
@@ -73,12 +85,10 @@ interface InlineEditDraft {
   title: string;
   linkedRole: string;
   linkedCompany: string;
-  context: string;
-  actionsAndDecisions: string;
-  questionPrompt: string;
-  answer: string;
-  skillsText: string;
-  verifiedMetrics: VerifiedMetric[];
+  summary: string;
+  metrics: string[];
+  extraNotes: string;
+  skills: string[];
 }
 
 function buildEditDraft(memory: CareerMemoryRecord): InlineEditDraft {
@@ -86,19 +96,10 @@ function buildEditDraft(memory: CareerMemoryRecord): InlineEditDraft {
     title: memory.title ?? "",
     linkedRole: memory.linkedRole ?? "",
     linkedCompany: memory.linkedCompany ?? "",
-    context: memory.context ?? "",
-    actionsAndDecisions: memory.actionsAndDecisions ?? "",
-    questionPrompt: memory.questionPrompt ?? "",
-    answer: memory.answer ?? "",
-    skillsText: memory.skills.join(", "),
-    verifiedMetrics:
-      memory.verifiedMetrics.length > 0
-        ? memory.verifiedMetrics.map((m) => ({
-            value: m.value,
-            label: m.label,
-            timeframe: m.timeframe ?? "",
-          }))
-        : [],
+    summary: getMemorySummary(memory),
+    metrics: getMemoryMetrics(memory),
+    extraNotes: getMemoryExtraNotes(memory),
+    skills: [...memory.skills],
   };
 }
 
@@ -124,6 +125,9 @@ function DraftMemoryReviewCard({
   );
 
   const isDraft = memory.status === "draft";
+  const summaryText = getMemorySummary(memory);
+  const metricLines = getMemoryMetrics(memory);
+  const extraNotesText = getMemoryExtraNotes(memory);
 
   const startEdit = () => {
     setDraft(buildEditDraft(memory));
@@ -134,76 +138,53 @@ function DraftMemoryReviewCard({
   const addMetricRow = () => {
     setDraft((prev) => ({
       ...prev,
-      verifiedMetrics: [
-        ...prev.verifiedMetrics,
-        { value: "", label: "", timeframe: "" },
-      ],
+      metrics: [...prev.metrics, ""],
     }));
   };
 
-  const updateMetricRow = (
-    idx: number,
-    field: keyof VerifiedMetric,
-    val: string
-  ) => {
+  const updateMetricRow = (idx: number, val: string) => {
     setDraft((prev) => ({
       ...prev,
-      verifiedMetrics: prev.verifiedMetrics.map((row, i) =>
-        i === idx ? { ...row, [field]: val } : row
-      ),
+      metrics: prev.metrics.map((row, i) => (i === idx ? val : row)),
     }));
   };
 
   const removeMetricRow = (idx: number) => {
     setDraft((prev) => ({
       ...prev,
-      verifiedMetrics: prev.verifiedMetrics.filter((_, i) => i !== idx),
+      metrics: prev.metrics.filter((_, i) => i !== idx),
     }));
   };
 
   const handleSave = async () => {
     setEditError(null);
-    const cleanedMetrics = draft.verifiedMetrics
-      .map((m) => ({
-        value: m.value.trim(),
-        label: m.label.trim(),
-        ...(m.timeframe?.trim() ? { timeframe: m.timeframe.trim() } : {}),
-      }))
-      .filter((m) => m.value || m.label);
-
-    for (const m of cleanedMetrics) {
-      if (!m.value || !m.label) {
-        setEditError("Each metric needs both a value and a label.");
-        return;
-      }
+    const cleanTitle = draft.title.trim();
+    const cleanSummary = draft.summary.trim();
+    const cleanExtraNotes = draft.extraNotes.trim();
+    if (!cleanTitle) {
+      setEditError("Story title is required.");
+      return;
+    }
+    if (!cleanSummary && !cleanExtraNotes) {
+      setEditError("Summary is required.");
+      return;
     }
 
-    const skills = draft.skillsText
-      .split(",")
-      .map((s) => s.trim())
+    const cleanedMetrics = draft.metrics
+      .map((m) => m.trim().replace(/\s+/g, " "))
       .filter(Boolean);
 
-    const payload: Record<string, unknown> =
-      memory.kind === "experience_story"
-        ? {
-            kind: "experience_story",
-            title: draft.title.trim(),
-            linkedRole: draft.linkedRole.trim() || null,
-            linkedCompany: draft.linkedCompany.trim() || null,
-            context: draft.context.trim() || null,
-            actionsAndDecisions: draft.actionsAndDecisions.trim() || null,
-            verifiedMetrics: cleanedMetrics,
-            skills,
-          }
-        : {
-            kind: "reusable_answer",
-            questionPrompt: draft.questionPrompt.trim(),
-            answer: draft.answer.trim(),
-            linkedRole: draft.linkedRole.trim() || null,
-            linkedCompany: draft.linkedCompany.trim() || null,
-            verifiedMetrics: cleanedMetrics,
-            skills,
-          };
+    const payload: Record<string, unknown> = {
+      kind: "experience_story",
+      title: cleanTitle,
+      linkedRole: draft.linkedRole.trim() || null,
+      linkedCompany: draft.linkedCompany.trim() || null,
+      summary: cleanSummary || null,
+      metrics: cleanedMetrics,
+      extraNotes: cleanExtraNotes || null,
+      skills: normalizeMemorySkills(draft.skills),
+      autoExtractSkills: false,
+    };
 
     setSaving(true);
     const ok = await onSaveEdit(memory.id, payload);
@@ -227,9 +208,7 @@ function DraftMemoryReviewCard({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="rounded-full bg-sky-soft px-2 py-0.5 text-[10px] font-semibold text-sky-deep">
-            {memory.kind === "experience_story"
-              ? "Experience Story"
-              : "Reusable Answer"}
+            Experience Story
           </span>
           <span
             className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
@@ -248,124 +227,72 @@ function DraftMemoryReviewCard({
 
       {editing ? (
         <div className="mt-3 space-y-2.5 text-xs">
-          {memory.kind === "experience_story" ? (
-            <>
-              <div>
-                <label className="mb-1 block font-semibold text-ink">
-                  Title
-                </label>
-                <input
-                  type="text"
-                  value={draft.title}
-                  onChange={(e) =>
-                    setDraft((prev) => ({ ...prev, title: e.target.value }))
-                  }
-                  className={FIELD}
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="mb-1 block font-semibold text-ink">
-                    Role
-                  </label>
-                  <input
-                    type="text"
-                    value={draft.linkedRole}
-                    onChange={(e) =>
-                      setDraft((prev) => ({
-                        ...prev,
-                        linkedRole: e.target.value,
-                      }))
-                    }
-                    className={FIELD}
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block font-semibold text-ink">
-                    Company
-                  </label>
-                  <input
-                    type="text"
-                    value={draft.linkedCompany}
-                    onChange={(e) =>
-                      setDraft((prev) => ({
-                        ...prev,
-                        linkedCompany: e.target.value,
-                      }))
-                    }
-                    className={FIELD}
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="mb-1 block font-semibold text-ink">
-                  Context
-                </label>
-                <textarea
-                  rows={2}
-                  value={draft.context}
-                  onChange={(e) =>
-                    setDraft((prev) => ({ ...prev, context: e.target.value }))
-                  }
-                  className={FIELD}
-                />
-              </div>
-              <div>
-                <label className="mb-1 block font-semibold text-ink">
-                  Actions &amp; Decisions
-                </label>
-                <textarea
-                  rows={2}
-                  value={draft.actionsAndDecisions}
-                  onChange={(e) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      actionsAndDecisions: e.target.value,
-                    }))
-                  }
-                  className={FIELD}
-                />
-              </div>
-            </>
-          ) : (
-            <>
-              <div>
-                <label className="mb-1 block font-semibold text-ink">
-                  Question Prompt
-                </label>
-                <input
-                  type="text"
-                  value={draft.questionPrompt}
-                  onChange={(e) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      questionPrompt: e.target.value,
-                    }))
-                  }
-                  className={FIELD}
-                />
-              </div>
-              <div>
-                <label className="mb-1 block font-semibold text-ink">
-                  Answer
-                </label>
-                <textarea
-                  rows={3}
-                  value={draft.answer}
-                  onChange={(e) =>
-                    setDraft((prev) => ({ ...prev, answer: e.target.value }))
-                  }
-                  className={FIELD}
-                />
-              </div>
-            </>
-          )}
+          <div>
+            <label className="mb-1 block font-semibold text-ink">Title</label>
+            <input
+              type="text"
+              value={draft.title}
+              onChange={(e) =>
+                setDraft((prev) => ({ ...prev, title: e.target.value }))
+              }
+              className={FIELD}
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="mb-1 block font-semibold text-ink">
+                Role (optional)
+              </label>
+              <input
+                type="text"
+                value={draft.linkedRole}
+                placeholder={CROSS_CAREER_GROUP_LABEL}
+                onChange={(e) =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    linkedRole: e.target.value,
+                  }))
+                }
+                className={FIELD}
+              />
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold text-ink">
+                Company (optional)
+              </label>
+              <input
+                type="text"
+                value={draft.linkedCompany}
+                placeholder={CROSS_CAREER_GROUP_LABEL}
+                onChange={(e) =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    linkedCompany: e.target.value,
+                  }))
+                }
+                className={FIELD}
+              />
+            </div>
+          </div>
 
-          {/* Inline Verified Metrics Editor */}
+          {/* 1. Summary */}
+          <div>
+            <label className="mb-1 block font-semibold text-ink">Summary</label>
+            <textarea
+              rows={3}
+              value={draft.summary}
+              onChange={(e) =>
+                setDraft((prev) => ({ ...prev, summary: e.target.value }))
+              }
+              className={FIELD}
+            />
+          </div>
+
+          {/* 2. Metrics (1-line strings) */}
           <div className="space-y-1.5 rounded-xl border border-line bg-white p-2.5">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-semibold text-ink">
-                Verified Metrics
+                Metrics
               </span>
               <button
                 type="button"
@@ -375,45 +302,20 @@ function DraftMemoryReviewCard({
                 + Metric
               </button>
             </div>
-            {draft.verifiedMetrics.length === 0 ? (
+            {draft.metrics.length === 0 ? (
               <p className="text-[11px] text-slate">
-                No metrics yet. Add verified numbers only.
+                No metrics yet. Add verified 1-line outcomes only.
               </p>
             ) : (
-              draft.verifiedMetrics.map((m, idx) => (
-                <div
-                  key={idx}
-                  className="grid grid-cols-[72px_1fr_72px_24px] items-center gap-1.5"
-                >
+              draft.metrics.map((line, idx) => (
+                <div key={idx} className="flex items-center gap-1.5">
                   <input
                     type="text"
-                    placeholder="42%"
-                    aria-label={`Metric ${idx + 1} value`}
-                    value={m.value}
-                    onChange={(e) =>
-                      updateMetricRow(idx, "value", e.target.value)
-                    }
-                    className="rounded-lg border border-line bg-white px-2 py-1 text-xs text-ink focus:border-sky-deep focus:outline-none"
-                  />
-                  <input
-                    type="text"
-                    placeholder="cost reduction"
-                    aria-label={`Metric ${idx + 1} label`}
-                    value={m.label}
-                    onChange={(e) =>
-                      updateMetricRow(idx, "label", e.target.value)
-                    }
-                    className="rounded-lg border border-line bg-white px-2 py-1 text-xs text-ink focus:border-sky-deep focus:outline-none"
-                  />
-                  <input
-                    type="text"
-                    placeholder="Q3 2025"
-                    aria-label={`Metric ${idx + 1} timeframe`}
-                    value={m.timeframe ?? ""}
-                    onChange={(e) =>
-                      updateMetricRow(idx, "timeframe", e.target.value)
-                    }
-                    className="rounded-lg border border-line bg-white px-2 py-1 text-xs text-ink focus:border-sky-deep focus:outline-none"
+                    placeholder="e.g. 42% monthly BigQuery spend reduction"
+                    aria-label={`Metric ${idx + 1}`}
+                    value={line}
+                    onChange={(e) => updateMetricRow(idx, e.target.value)}
+                    className="w-full rounded-lg border border-line bg-white px-2 py-1 text-xs text-ink focus:border-sky-deep focus:outline-none"
                   />
                   <button
                     type="button"
@@ -428,18 +330,61 @@ function DraftMemoryReviewCard({
             )}
           </div>
 
+          {/* 3. Extra Notes / Fit Angle */}
           <div>
             <label className="mb-1 block font-semibold text-ink">
-              Skills (comma-separated)
+              Extra Notes / Fit Angle
             </label>
-            <input
-              type="text"
-              value={draft.skillsText}
+            <textarea
+              rows={2}
+              value={draft.extraNotes}
               onChange={(e) =>
-                setDraft((prev) => ({ ...prev, skillsText: e.target.value }))
+                setDraft((prev) => ({
+                  ...prev,
+                  extraNotes: e.target.value,
+                }))
               }
               className={FIELD}
             />
+          </div>
+
+          {/* Skills with autocomplete */}
+          <div className="space-y-1.5">
+            <span className="block font-semibold text-ink">Skills</span>
+            <TechnicalSkillsInput
+              existingSkills={draft.skills}
+              onAddSkills={(nextSkills) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  skills: normalizeMemorySkills(nextSkills),
+                }))
+              }
+              placeholder="Add skill (e.g. BigQuery, dbt, Python)"
+            />
+            {draft.skills.length > 0 && (
+              <div className="flex flex-wrap gap-1">
+                {draft.skills.map((skill) => (
+                  <span
+                    key={skill}
+                    className="inline-flex items-center gap-1 rounded-full bg-sky-soft px-2 py-0.5 text-[10px] font-medium text-sky-deep"
+                  >
+                    {skill}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          skills: prev.skills.filter((s) => s !== skill),
+                        }))
+                      }
+                      aria-label={`Remove skill ${skill}`}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
 
           {editError && (
@@ -469,58 +414,38 @@ function DraftMemoryReviewCard({
         <div className="mt-2.5 space-y-2">
           <div>
             <h4 className="font-display text-sm font-bold text-ink">
-              {memory.kind === "experience_story"
-                ? memory.title
-                : memory.questionPrompt}
+              {memory.title ?? memory.questionPrompt ?? "Experience Story"}
             </h4>
-            {(memory.linkedRole || memory.linkedCompany) && (
-              <p className="mt-0.5 text-[11px] font-medium text-sky-deep">
-                {[memory.linkedRole, memory.linkedCompany]
-                  .filter(Boolean)
-                  .join(" · ")}
-              </p>
-            )}
+            <p className="mt-0.5 text-[11px] font-medium text-sky-deep">
+              {memory.linkedRole || memory.linkedCompany
+                ? [memory.linkedRole, memory.linkedCompany]
+                    .filter(Boolean)
+                    .join(" · ")
+                : CROSS_CAREER_GROUP_LABEL}
+            </p>
           </div>
 
-          {memory.kind === "experience_story" ? (
-            <div className="space-y-1 text-xs leading-relaxed text-slate">
-              {memory.context && (
-                <p>
-                  <span className="font-semibold text-ink">Context: </span>
-                  {memory.context}
-                </p>
-              )}
-              {memory.actionsAndDecisions && (
-                <p>
-                  <span className="font-semibold text-ink">Decisions: </span>
-                  {memory.actionsAndDecisions}
-                </p>
-              )}
+          {summaryText && (
+            <div className="text-xs leading-relaxed text-slate">
+              <span className="font-semibold text-ink">Summary: </span>
+              {summaryText}
             </div>
-          ) : (
-            <p className="whitespace-pre-line text-xs leading-relaxed text-slate">
-              {memory.answer}
-            </p>
           )}
 
-          {memory.verifiedMetrics.length > 0 && (
-            <div className="flex flex-wrap gap-1.5 pt-0.5">
-              {memory.verifiedMetrics.map((metric, idx) => (
-                <span
-                  key={`${metric.value}-${metric.label}-${idx}`}
-                  className="inline-flex items-center gap-1 rounded-lg border border-sky-deep/15 bg-white px-2 py-0.5 text-[11px] text-ink"
-                >
-                  <strong className="font-semibold text-sky-deep">
-                    {metric.value}
-                  </strong>
-                  <span>{metric.label}</span>
-                  {metric.timeframe && (
-                    <span className="text-[10px] text-slate">
-                      ({metric.timeframe})
-                    </span>
-                  )}
-                </span>
+          {metricLines.length > 0 && (
+            <ul className="list-disc space-y-0.5 pl-4 text-xs text-ink">
+              {metricLines.map((line, idx) => (
+                <li key={`${line}-${idx}`}>{line}</li>
               ))}
+            </ul>
+          )}
+
+          {extraNotesText && (
+            <div className="text-xs leading-relaxed text-slate">
+              <span className="font-semibold text-ink">
+                Extra Notes / Fit Angle:{" "}
+              </span>
+              {extraNotesText}
             </div>
           )}
 
@@ -565,10 +490,20 @@ function DraftMemoryReviewCard({
   );
 }
 
+interface SelectableBaseResume {
+  id: string;
+  name: string;
+  targetRole: string;
+  isActive: boolean;
+  content?: string | null;
+  structuredContent?: WebAiActiveResumeInput["structuredContent"];
+  parsedSkills?: string[] | null;
+}
+
 export function CareerInterviewModal({
   open,
   onClose,
-  roleOptions = EMPTY_ROLE_OPTIONS,
+  resumeProfiles = EMPTY_PROFILES,
   activeResumeName = null,
   activeResume = null,
   careerMemories = EMPTY_DRAFT_MEMORIES,
@@ -580,16 +515,90 @@ export function CareerInterviewModal({
   onSessionChanged,
   onMemoriesChanged,
 }: CareerInterviewModalProps) {
-  const {
-    status: byokStatus,
-    isConfigured: isByokConfigured,
-    isLoaded: byokLoaded,
-  } = useByokStatus();
+  const { isConfigured: isByokConfigured } = useByokStatus();
   const [byokModalOpen, setByokModalOpen] = useState(false);
-  const [webAiModalOpen, setWebAiModalOpen] = useState(false);
-  const [guidedCardsModalOpen, setGuidedCardsModalOpen] = useState(false);
 
-  // Active session state
+  // Build selectable Base CV list across saved Resume Profiles
+  const selectableProfiles = useMemo<SelectableBaseResume[]>(() => {
+    if (resumeProfiles.length > 0) {
+      return resumeProfiles.map((p) => ({
+        id: p.id,
+        name: p.name,
+        targetRole: p.targetRole,
+        isActive: p.isActive,
+        content: p.content,
+        structuredContent: p.structuredContent,
+        parsedSkills: p.parsedSkills,
+      }));
+    }
+    if (activeResume) {
+      return [
+        {
+          id: activeResume.id ?? "active-resume",
+          name: activeResume.name || activeResumeName || "Active Resume",
+          targetRole: activeResume.targetRole || "",
+          isActive: true,
+          content: activeResume.content,
+          structuredContent: activeResume.structuredContent,
+          parsedSkills: activeResume.parsedSkills,
+        },
+      ];
+    }
+    if (activeResumeName) {
+      return [
+        {
+          id: "active-resume",
+          name: activeResumeName,
+          targetRole: "",
+          isActive: true,
+        },
+      ];
+    }
+    return [];
+  }, [resumeProfiles, activeResume, activeResumeName]);
+
+  const [selectedBaseProfileId, setSelectedBaseProfileId] = useState<string>(
+    () =>
+      selectableProfiles.find((p) => p.isActive)?.id ??
+      selectableProfiles[0]?.id ??
+      ""
+  );
+
+  useEffect(() => {
+    if (selectableProfiles.length === 0) return;
+    setSelectedBaseProfileId((prev) => {
+      if (prev && selectableProfiles.some((p) => p.id === prev)) return prev;
+      return (
+        selectableProfiles.find((p) => p.isActive)?.id ??
+        selectableProfiles[0].id
+      );
+    });
+  }, [selectableProfiles]);
+
+  const selectedBaseProfile = useMemo(
+    () =>
+      selectableProfiles.find((p) => p.id === selectedBaseProfileId) ??
+      selectableProfiles[0] ??
+      null,
+    [selectableProfiles, selectedBaseProfileId]
+  );
+
+  // Web AI Prompt Your AI launcher + inline JSON paste-back state
+  const [webAiProvider, setWebAiProvider] = useState<WebAiProviderId>(
+    DEFAULT_WEB_AI_PROVIDER_ID
+  );
+  const [isLaunchingPrompt, setIsLaunchingPrompt] = useState(false);
+  const [promptNotice, setPromptNotice] = useState<string | null>(null);
+  const [showInlinePasteBox, setShowInlinePasteBox] = useState(false);
+  const [inlinePasteRaw, setInlinePasteRaw] = useState("");
+  const [inlinePasteError, setInlinePasteError] = useState<string | null>(null);
+  const [isImportingPaste, setIsImportingPaste] = useState(false);
+
+  useEffect(() => {
+    setWebAiProvider(readSavedWebAiProvider());
+  }, []);
+
+  // Active live AI harness session state (Burble is revealed ONLY once session is active)
   const [session, setSession] = useState<CareerInterviewSessionRecord | null>(
     initialSession
   );
@@ -598,29 +607,14 @@ export function CareerInterviewModal({
   const [resumableSessions, setResumableSessions] =
     useState<CareerInterviewSessionRecord[]>(existingSessions);
 
-  // Launcher form state (Standalone mode)
-  const [scopeType, setScopeType] = useState<StandaloneScopeType>(
-    roleOptions.length > 0 ? "resume_role" : "new_project"
-  );
-  const [selectedRoleKey, setSelectedRoleKey] = useState<string>(
-    roleOptions[0]?.label ?? ""
-  );
-  const [customProjectTitle, setCustomProjectTitle] = useState("");
-  const [customCompany, setCustomCompany] = useState("");
-  const [customRole, setCustomRole] = useState("");
-  const [selectedPrompt, setSelectedPrompt] = useState<string>(
-    COMMON_INTERVIEW_PROMPTS[0]
-  );
-  const [customPrompt, setCustomPrompt] = useState("");
-
-  // Chat & loading states
+  // Live chat states
   const [answerDraft, setAnswerDraft] = useState("");
   const [loadingSession, setLoadingSession] = useState(false);
   const [starting, setStarting] = useState(false);
   const [sendingTurn, setSendingTurn] = useState(false);
-  const [optimisticUserMessage, setOptimisticUserMessage] = useState<string | null>(
-    null
-  );
+  const [optimisticUserMessage, setOptimisticUserMessage] = useState<
+    string | null
+  >(null);
   const [streamingAssistantText, setStreamingAssistantText] = useState("");
   const [updatingStatus, setUpdatingStatus] = useState(false);
   const [batchVerifying, setBatchVerifying] = useState(false);
@@ -640,6 +634,8 @@ export function CareerInterviewModal({
     if (!open) return;
     setErrorBanner(null);
     setInfoBanner(null);
+    setPromptNotice(null);
+    setInlinePasteError(null);
     setShowByokCta(false);
 
     if (initialSession) {
@@ -650,7 +646,9 @@ export function CareerInterviewModal({
 
     if (initialSessionId) {
       setLoadingSession(true);
-      fetch(`/api/career-interview/sessions/${encodeURIComponent(initialSessionId)}`)
+      fetch(
+        `/api/career-interview/sessions/${encodeURIComponent(initialSessionId)}`
+      )
         .then(async (res) => {
           const data = await res.json().catch(() => ({}));
           if (!res.ok || !data.session) {
@@ -692,12 +690,7 @@ export function CareerInterviewModal({
       .catch(() => {
         // Keep passed existingSessions on transient failure
       });
-  }, [
-    open,
-    initialSession,
-    initialSessionId,
-    jobContext?.jobPostingId,
-  ]);
+  }, [open, initialSession, initialSessionId, jobContext?.jobPostingId]);
 
   useEffect(() => {
     if (existingSessions.length > 0) {
@@ -721,41 +714,189 @@ export function CareerInterviewModal({
     [resumableSessions]
   );
 
-  const loadSessionById = useCallback(async (id: string) => {
-    setLoadingSession(true);
+  const handleWebAiProviderChange = (nextProvider: WebAiProviderId) => {
+    setWebAiProvider(nextProvider);
+    saveWebAiProvider(undefined, nextProvider);
+  };
+
+  const handlePromptYourAi = async () => {
+    if (isLaunchingPrompt) return;
+
+    setIsLaunchingPrompt(true);
     setErrorBanner(null);
-    setShowByokCta(false);
+    setInlinePasteError(null);
+    setPromptNotice(null);
+
     try {
-      const res = await fetch(
-        `/api/career-interview/sessions/${encodeURIComponent(id)}`
+      const built = buildWebAiSingleChatPrompt({
+        mode: "interview",
+        depth: "deep",
+        activeResume: selectedBaseProfile
+          ? {
+              name: selectedBaseProfile.name,
+              targetRole: selectedBaseProfile.targetRole,
+              content: selectedBaseProfile.content,
+              structuredContent: selectedBaseProfile.structuredContent,
+              parsedSkills: selectedBaseProfile.parsedSkills,
+            }
+          : null,
+        job: jobContext
+          ? {
+              id: jobContext.jobPostingId,
+              title: jobContext.jobTitle,
+              company: jobContext.jobCompany,
+              description: jobContext.jobDescription ?? "",
+              requiredSkills: jobContext.missingKeywords ?? [],
+            }
+          : null,
+        selectedKeywords: jobContext?.missingKeywords ?? [],
+        missingKeywords: jobContext?.missingKeywords ?? [],
+        careerMemories,
+        focusTopic: jobContext
+          ? `${jobContext.jobTitle} — ${jobContext.jobCompany}`
+          : selectedBaseProfile?.name
+            ? `Deepen key Experience Stories from ${selectedBaseProfile.name}`
+            : "Deepen key Experience Stories from my career",
+      });
+
+      const launchResult = await launchWebAiPrompt({
+        targetWindow: window,
+        providerId: webAiProvider,
+        prompt: built.prompt,
+        depth: "deep",
+        baseProfileId:
+          selectedBaseProfile && selectedBaseProfile.id !== "active-resume"
+            ? selectedBaseProfile.id
+            : undefined,
+        job: jobContext
+          ? {
+              id: jobContext.jobPostingId,
+              title: jobContext.jobTitle,
+              company: jobContext.jobCompany,
+            }
+          : undefined,
+      });
+
+      setPromptNotice(
+        launchResult.handledByExtension
+          ? "Prompt sent to your Web AI tab — click Upload in the Browser Extension when finished to save directly into Career Memory."
+          : "Prompt copied to clipboard. When your Web AI outputs the closing JSON block, paste it below to save directly into Career Memory."
       );
+      if (launchResult.showInlinePasteFallback) {
+        setShowInlinePasteBox(true);
+      }
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error ? err.message : "Could not launch Web AI prompt."
+      );
+    } finally {
+      setIsLaunchingPrompt(false);
+    }
+  };
+
+  const handleInlinePasteImport = async () => {
+    setInlinePasteError(null);
+    setErrorBanner(null);
+    setPromptNotice(null);
+
+    try {
+      parseAndValidateWebAiImport(inlinePasteRaw, {
+        verifiedMemories: careerMemories,
+      });
+    } catch (err) {
+      setInlinePasteError(
+        err instanceof WebAiImportValidationError || err instanceof Error
+          ? err.message
+          : "Could not validate the pasted Web AI JSON."
+      );
+      return;
+    }
+
+    setIsImportingPaste(true);
+    try {
+      const res = await fetch("/api/web-ai/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          rawOutput: inlinePasteRaw,
+          baseProfileId:
+            selectedBaseProfile && selectedBaseProfile.id !== "active-resume"
+              ? selectedBaseProfile.id
+              : undefined,
+          saveMemories: true,
+          memoryStatus: "verified",
+          applyResume: { mode: "none" },
+        }),
+      });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.session) {
-        setErrorBanner(
+      if (!res.ok) {
+        throw new Error(
           typeof data.error === "string"
             ? data.error
-            : "Could not load session."
+            : "Could not import Experience Stories."
+        );
+      }
+      const savedMemories = (data.savedMemories ?? []) as CareerMemoryRecord[];
+      if (savedMemories.length === 0) {
+        setInlinePasteError(
+          "No Experience Stories were found in the pasted JSON."
         );
         return;
       }
-      const loaded = data.session as CareerInterviewSessionRecord;
-      const loadedDrafts = (data.draftMemories ?? []) as CareerMemoryRecord[];
-      setSession(loaded);
-      setDraftMemories(loadedDrafts);
-      onSessionChanged?.(loaded);
-    } catch {
-      setErrorBanner("Network error loading Career Interview session.");
+      onMemoriesChanged?.(savedMemories);
+      setInlinePasteRaw("");
+      setShowInlinePasteBox(false);
+      setPromptNotice(
+        `Saved ${savedMemories.length} Experience ${
+          savedMemories.length === 1 ? "Story" : "Stories"
+        } to Career Memory.`
+      );
+    } catch (err) {
+      setInlinePasteError(
+        err instanceof Error
+          ? err.message
+          : "Could not import Experience Stories."
+      );
     } finally {
-      setLoadingSession(false);
+      setIsImportingPaste(false);
     }
-  }, [onSessionChanged]);
+  };
+
+  const loadSessionById = useCallback(
+    async (id: string) => {
+      setLoadingSession(true);
+      setErrorBanner(null);
+      setShowByokCta(false);
+      try {
+        const res = await fetch(
+          `/api/career-interview/sessions/${encodeURIComponent(id)}`
+        );
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.session) {
+          setErrorBanner(
+            typeof data.error === "string"
+              ? data.error
+              : "Could not load session."
+          );
+          return;
+        }
+        const loaded = data.session as CareerInterviewSessionRecord;
+        const loadedDrafts = (data.draftMemories ?? []) as CareerMemoryRecord[];
+        setSession(loaded);
+        setDraftMemories(loadedDrafts);
+        onSessionChanged?.(loaded);
+      } catch {
+        setErrorBanner("Network error loading Career Interview session.");
+      } finally {
+        setLoadingSession(false);
+      }
+    },
+    [onSessionChanged]
+  );
 
   const handleStartSession = async () => {
     if (!isByokConfigured) {
-      setShowByokCta(true);
-      setErrorBanner(
-        "Connect an AI provider before starting a Career Interview."
-      );
+      setByokModalOpen(true);
       return;
     }
 
@@ -764,50 +905,32 @@ export function CareerInterviewModal({
     setShowByokCta(false);
 
     try {
-      let body: Record<string, unknown>;
+      const baseProfileId =
+        selectedBaseProfile && selectedBaseProfile.id !== "active-resume"
+          ? selectedBaseProfile.id
+          : undefined;
 
-      if (jobContext) {
-        body = {
-          mode: "job_contextual",
-          focusKind: "experience_story",
-          jobPostingId: jobContext.jobPostingId,
-          jobTitle: jobContext.jobTitle,
-          jobCompany: jobContext.jobCompany,
-          targetRoleOrProject: `${jobContext.jobTitle} — ${jobContext.jobCompany}`,
-          missingKeywords: jobContext.missingKeywords ?? [],
-          unquantifiedBullets: jobContext.unquantifiedBullets ?? [],
-        };
-      } else if (scopeType === "resume_role") {
-        const chosen =
-          roleOptions.find((r) => r.label === selectedRoleKey) ??
-          roleOptions[0];
-        body = {
-          mode: "standalone",
-          focusKind: "experience_story" as CareerInterviewFocusKind,
-          targetRoleOrProject:
-            customProjectTitle.trim() ||
-            chosen?.label ||
-            "Active Resume Role Deep Dive",
-          linkedCompany: chosen?.company || null,
-          linkedRole: chosen?.role || null,
-        };
-      } else if (scopeType === "new_project") {
-        body = {
-          mode: "standalone",
-          focusKind: "experience_story" as CareerInterviewFocusKind,
-          targetRoleOrProject:
-            customProjectTitle.trim() || "New Project Story",
-          linkedCompany: customCompany.trim() || null,
-          linkedRole: customRole.trim() || null,
-        };
-      } else {
-        const promptText = customPrompt.trim() || selectedPrompt;
-        body = {
-          mode: "standalone",
-          focusKind: "reusable_answer" as CareerInterviewFocusKind,
-          targetRoleOrProject: promptText,
-        };
-      }
+      const body: Record<string, unknown> = jobContext
+        ? {
+            mode: "job_contextual",
+            focusKind: "experience_story",
+            ...(baseProfileId ? { baseProfileId } : {}),
+            jobPostingId: jobContext.jobPostingId,
+            jobTitle: jobContext.jobTitle,
+            jobCompany: jobContext.jobCompany,
+            targetRoleOrProject: `${jobContext.jobTitle} — ${jobContext.jobCompany}`,
+            missingKeywords: jobContext.missingKeywords ?? [],
+            unquantifiedBullets: jobContext.unquantifiedBullets ?? [],
+          }
+        : {
+            mode: "standalone",
+            focusKind: "experience_story",
+            ...(baseProfileId ? { baseProfileId } : {}),
+            targetRoleOrProject:
+              selectedBaseProfile?.targetRole ||
+              selectedBaseProfile?.name ||
+              "Career Experience Deep Dive",
+          };
 
       const res = await fetch("/api/career-interview/sessions", {
         method: "POST",
@@ -871,8 +994,8 @@ export function CareerInterviewModal({
       if (newlyExtracted.length > 0) {
         onMemoriesChanged?.(updatedDrafts);
         setInfoBanner(
-          `Captured ${newlyExtracted.length} new Draft Career ${
-            newlyExtracted.length === 1 ? "Memory" : "Memories"
+          `Captured ${newlyExtracted.length} new Draft Experience ${
+            newlyExtracted.length === 1 ? "Story" : "Stories"
           } for review.`
         );
       }
@@ -896,7 +1019,6 @@ export function CareerInterviewModal({
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
         let buffer = "";
-        let receivedDone = false;
 
         const processBlock = (block: string) => {
           const trimmedBlock = block.trim();
@@ -913,7 +1035,10 @@ export function CareerInterviewModal({
           if (dataLines.length === 0) return;
           let parsed: Record<string, unknown> = {};
           try {
-            parsed = JSON.parse(dataLines.join("\n")) as Record<string, unknown>;
+            parsed = JSON.parse(dataLines.join("\n")) as Record<
+              string,
+              unknown
+            >;
           } catch {
             return;
           }
@@ -921,7 +1046,6 @@ export function CareerInterviewModal({
           if (eventName === "token" && typeof parsed.text === "string") {
             setStreamingAssistantText((prev) => prev + parsed.text);
           } else if (eventName === "done" && parsed.session) {
-            receivedDone = true;
             applyTurnResult(parsed);
           } else if (eventName === "error") {
             if (parsed.status === 422) {
@@ -950,9 +1074,6 @@ export function CareerInterviewModal({
         }
         if (buffer.trim()) {
           processBlock(buffer);
-        }
-        if (!receivedDone && !errorBanner) {
-          // Stream closed without done event; keep any error if already set
         }
         return;
       }
@@ -1051,7 +1172,7 @@ export function CareerInterviewModal({
         setErrorBanner(
           typeof data.error === "string"
             ? data.error
-            : "Could not save Career Memory edits."
+            : "Could not save Experience Story edits."
         );
         return false;
       }
@@ -1063,7 +1184,7 @@ export function CareerInterviewModal({
       onMemoriesChanged?.(nextList);
       return true;
     } catch {
-      setErrorBanner("Network error saving Career Memory edits.");
+      setErrorBanner("Network error saving Experience Story edits.");
       return false;
     } finally {
       setBusyMemoryIds((prev) => {
@@ -1103,7 +1224,7 @@ export function CareerInterviewModal({
       setDraftMemories(nextList);
       onMemoriesChanged?.(nextList);
     } catch {
-      setErrorBanner("Network error verifying Career Memory.");
+      setErrorBanner("Network error verifying Experience Story.");
     } finally {
       setBusyMemoryIds((prev) => {
         const next = new Set(prev);
@@ -1139,10 +1260,10 @@ export function CareerInterviewModal({
       setDraftMemories(nextList);
       onMemoriesChanged?.(nextList);
       setInfoBanner(
-        `Verified ${data.verifiedCount ?? unverifiedDraftIds.length} Career ${
+        `Verified ${data.verifiedCount ?? unverifiedDraftIds.length} Experience ${
           (data.verifiedCount ?? unverifiedDraftIds.length) === 1
-            ? "Memory"
-            : "Memories"
+            ? "Story"
+            : "Stories"
         }.`
       );
     } catch {
@@ -1164,61 +1285,42 @@ export function CareerInterviewModal({
         aria-modal="true"
         aria-label="Career Interview"
       >
-        <div className="flex h-[90vh] w-full max-w-6xl flex-col overflow-hidden rounded-3xl border border-line bg-[#F8FBFE] shadow-2xl">
-          {/* Top Modal Header */}
+        <div
+          className={`flex w-full flex-col overflow-hidden rounded-3xl border border-line bg-[#F8FBFE] shadow-2xl ${
+            session ? "h-[90vh] max-w-6xl" : "max-h-[90vh] max-w-3xl"
+          }`}
+        >
+          {/* Top Modal Header — Burble badge ONLY revealed inside active live AI harness chat */}
           <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-line bg-white px-5 py-3.5 sm:px-6">
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="rounded-full bg-sky-soft px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-sky-deep">
-                  Career Interview · Burble
-                </span>
-                {session && (
+              {session && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="rounded-full bg-sky-soft px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-sky-deep">
+                    Career Interview · Burble
+                  </span>
                   <span className="rounded-full border border-line bg-surface-raised px-2 py-0.5 text-[10px] font-semibold text-slate">
                     {session.mode === "job_contextual"
                       ? "Job-Contextual"
                       : "Standalone"}
                   </span>
-                )}
-                {session && session.tokenUsage.totalTokens > 0 && (
-                  <span className="text-[11px] font-medium text-slate">
-                    {session.tokenUsage.totalTokens} tokens ·{" "}
-                    {session.tokenUsage.turns}{" "}
-                    {session.tokenUsage.turns === 1 ? "turn" : "turns"}
-                  </span>
-                )}
-              </div>
+                  {session.tokenUsage.totalTokens > 0 && (
+                    <span className="text-[11px] font-medium text-slate">
+                      {session.tokenUsage.totalTokens} tokens ·{" "}
+                      {session.tokenUsage.turns}{" "}
+                      {session.tokenUsage.turns === 1 ? "turn" : "turns"}
+                    </span>
+                  )}
+                </div>
+              )}
               <h2 className="mt-0.5 truncate font-display text-base font-bold text-ink sm:text-lg">
                 {session?.targetRoleOrProject ||
                   (jobContext
-                    ? `Deepen for ${jobContext.jobTitle} — ${jobContext.jobCompany}`
-                    : "Start a Structured Career Interview")}
+                    ? `Career Interview · ${jobContext.jobTitle} — ${jobContext.jobCompany}`
+                    : "Start Career Interview")}
               </h2>
             </div>
 
             <div className="flex shrink-0 flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setByokModalOpen(true)}
-                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                  byokStatus.configured
-                    ? "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
-                    : "border-sky-deep/30 bg-sky-soft/60 text-sky-deep hover:bg-sky-soft"
-                }`}
-              >
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    byokStatus.configured ? "bg-emerald-500" : "bg-sky-deep"
-                  }`}
-                />
-                <span>
-                  {isByokConfigured && byokStatus.activeProvider
-                    ? `AI · ${byokStatus.activeProvider}`
-                    : byokLoaded
-                      ? "Connect AI"
-                      : "AI Connection"}
-                </span>
-              </button>
-
               {session && session.status !== "completed" && (
                 <>
                   <button
@@ -1260,10 +1362,13 @@ export function CareerInterviewModal({
             </div>
           ) : !session ? (
             /* ============================================================
-               LAUNCHER / SETUP VIEW (Standalone or Job-Contextual)
+               3-CONTROL LAUNCHER MATCHING TAILOR CV
+               (1) Base CV Selector Dropdown
+               (2) Prompt Your AI + Provider Dropdown + Inline JSON Paste-Back
+               (3) Connect API Key (reveals live interview launch when connected)
                ============================================================ */
             <div className="flex-1 overflow-y-auto p-6">
-              <div className="mx-auto max-w-3xl space-y-6">
+              <div className="space-y-5">
                 {errorBanner && (
                   <div
                     role="alert"
@@ -1276,398 +1381,231 @@ export function CareerInterviewModal({
                         onClick={() => setByokModalOpen(true)}
                         className="rounded-full bg-sky-deep px-3 py-1 text-xs font-semibold text-white hover:bg-sky"
                       >
-                        Connect AI
+                        Connect API Key
                       </button>
                     )}
                   </div>
                 )}
 
-                {/* Dual-Path Choice: Use Web AI Prompt ($0) vs Connect API Key + Guided Question Cards */}
+                {/* Control 1: Base CV Selector Dropdown across saved Resume Profiles */}
+                <section className="rounded-2xl border border-line bg-white p-5 shadow-xs space-y-2">
+                  <label
+                    htmlFor="interview-base-cv"
+                    className="block text-xs font-semibold uppercase tracking-wider text-slate"
+                  >
+                    Base Resume Profile
+                  </label>
+                  {selectableProfiles.length > 0 ? (
+                    <select
+                      id="interview-base-cv"
+                      value={selectedBaseProfile?.id ?? ""}
+                      onChange={(e) => setSelectedBaseProfileId(e.target.value)}
+                      className={SELECT_FIELD}
+                    >
+                      {selectableProfiles.map((profile) => (
+                        <option key={profile.id} value={profile.id}>
+                          {profile.name}
+                          {profile.targetRole ? ` — ${profile.targetRole}` : ""}
+                          {profile.isActive ? " (Active)" : ""}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <p className="rounded-xl border border-line bg-surface-raised/60 px-3.5 py-2.5 text-xs text-slate">
+                      No saved Resume Profiles yet — your interview will focus on
+                      general career stories.
+                    </p>
+                  )}
+                </section>
+
+                {/* Controls 2 & 3: Prompt Your AI + Provider Dropdown vs Connect API Key */}
                 <section
                   aria-label="Choose Career Interview path"
-                  className="rounded-3xl border border-sky-deep/25 bg-white p-5 shadow-xs space-y-3"
+                  className="space-y-3 rounded-2xl border border-sky-deep/25 bg-white p-5 shadow-xs"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-ink">
-                      Choose How to Run Your Career Interview
-                    </h3>
-                    <button
-                      type="button"
-                      onClick={() => setGuidedCardsModalOpen(true)}
-                      className="rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-[11px] font-semibold text-emerald-800 transition-colors hover:bg-emerald-100"
-                    >
-                      $0 Built-In Guided Question Cards →
-                    </button>
-                  </div>
-
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div className="flex flex-col justify-between rounded-2xl border border-emerald-200 bg-emerald-50/45 p-4">
+                    {/* Control 2: Prompt Your AI + Provider Dropdown */}
+                    <div className="flex flex-col justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/45 p-4">
                       <div>
-                        <span className="inline-block rounded-full border border-emerald-200 bg-white px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-700">
-                          Free · Zero API Key
-                        </span>
-                        <p className="mt-1.5 text-sm font-bold text-ink">
-                          Use Web AI Prompt ($0)
+                        <p className="text-sm font-bold text-ink">
+                          Prompt Your AI
                         </p>
                         <p className="mt-1 text-xs leading-relaxed text-slate">
-                          Copy a grounded single-chat prompt for Gemini, ChatGPT, or Claude with your Active Resume and top-K verified Career Memory cards, then paste back structured JSON.
+                          Launch a PII-free Career Interview prompt in your Web AI
+                          chat, then paste the closing JSON back or auto-upload
+                          via the Browser Extension.
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => setWebAiModalOpen(true)}
-                        className="mt-3 w-full rounded-full bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-emerald-700"
-                      >
-                        Use Web AI Prompt ($0)
-                      </button>
+
+                      <div className="space-y-2">
+                        <button
+                          type="button"
+                          disabled={isLaunchingPrompt}
+                          onClick={() => void handlePromptYourAi()}
+                          className="w-full rounded-full bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {isLaunchingPrompt ? "Launching…" : "Prompt Your AI"}
+                        </button>
+
+                        <div>
+                          <label
+                            htmlFor="interview-web-ai-provider"
+                            className="sr-only"
+                          >
+                            Web AI Provider
+                          </label>
+                          <select
+                            id="interview-web-ai-provider"
+                            aria-label="Web AI Provider"
+                            value={webAiProvider}
+                            onChange={(e) =>
+                              handleWebAiProviderChange(
+                                e.target.value as WebAiProviderId
+                              )
+                            }
+                            className="w-full rounded-xl border border-emerald-200 bg-white px-3 py-1.5 text-xs font-semibold text-ink focus:border-sky-deep focus:outline-none focus:ring-2 focus:ring-sky-soft"
+                          >
+                            {WEB_AI_PROVIDER_LINKS.map((provider) => (
+                              <option key={provider.id} value={provider.id}>
+                                {provider.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setShowInlinePasteBox((prev) => !prev)
+                          }
+                          className="w-full rounded-full border border-emerald-200 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-50"
+                        >
+                          {showInlinePasteBox
+                            ? "Hide JSON Paste Box"
+                            : "Paste Web AI JSON"}
+                        </button>
+                      </div>
                     </div>
 
-                    <div className="flex flex-col justify-between rounded-2xl border border-sky-deep/25 bg-sky-soft/35 p-4">
+                    {/* Control 3: Connect API Key */}
+                    <div className="flex flex-col justify-between gap-3 rounded-2xl border border-sky-deep/25 bg-sky-soft/35 p-4">
                       <div>
-                        <span className="inline-block rounded-full border border-sky-deep/20 bg-white px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-sky-deep">
-                          {isByokConfigured ? "Connected · Live Burble" : "Direct API Key"}
-                        </span>
-                        <p className="mt-1.5 text-sm font-bold text-ink">
+                        <p className="text-sm font-bold text-ink">
                           Connect API Key
                         </p>
                         <p className="mt-1 text-xs leading-relaxed text-slate">
                           {isByokConfigured
-                            ? "Your AI Connection is active — start a live in-app Burble Career Interview below with instant Draft Career Memory capture."
-                            : "Connect a direct Google Gemini, Anthropic, or OpenAI API key to run the live interactive Burble Career Interview inside FlowFRU."}
+                            ? "Your encrypted AI Connection is active — start a live in-app Career Interview with instant Draft Experience Story capture."
+                            : "Paste a Google Gemini, Anthropic, or OpenAI API key to run a live in-app Career Interview inside FlowFRU."}
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => setByokModalOpen(true)}
-                        className="mt-3 w-full rounded-full bg-sky-deep px-4 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-sky"
-                      >
-                        {isByokConfigured ? "Connect API Key · Manage" : "Connect API Key"}
-                      </button>
+
+                      <div className="space-y-2">
+                        {isByokConfigured ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => void handleStartSession()}
+                              disabled={starting}
+                              className="w-full rounded-full bg-sky-deep px-4 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-sky disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              {starting
+                                ? "Starting Interview…"
+                                : jobContext
+                                  ? "Start Job-Focused Career Interview"
+                                  : "Start Live Career Interview"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setByokModalOpen(true)}
+                              className="w-full rounded-full border border-sky-deep/30 bg-white px-4 py-1.5 text-xs font-semibold text-sky-deep transition-colors hover:bg-sky-soft/50"
+                            >
+                              Manage API Key
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setByokModalOpen(true)}
+                            className="w-full rounded-full bg-sky-deep px-4 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-sky"
+                          >
+                            Connect API Key
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
+
+                  {promptNotice && (
+                    <div
+                      role="status"
+                      className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-900"
+                    >
+                      {promptNotice}
+                    </div>
+                  )}
+
+                  {/* Inline JSON Paste-Back Importer */}
+                  {showInlinePasteBox && (
+                    <div className="space-y-2.5 rounded-2xl border border-line bg-[#F8FBFE] p-4">
+                      <div>
+                        <label
+                          htmlFor="interview-inline-paste"
+                          className="block text-xs font-bold text-ink"
+                        >
+                          Paste Web AI JSON Output
+                        </label>
+                        <p className="mt-0.5 text-[11px] text-slate">
+                          Paste the closing JSON block from Gemini, ChatGPT, or
+                          Claude to save captured Experience Stories directly
+                          into Career Memory.
+                        </p>
+                      </div>
+                      <textarea
+                        id="interview-inline-paste"
+                        rows={5}
+                        value={inlinePasteRaw}
+                        onChange={(e) => setInlinePasteRaw(e.target.value)}
+                        placeholder='Paste ```json { "newCareerMemories": [...] } ``` here…'
+                        className={`${FIELD} font-mono text-xs`}
+                      />
+                      {inlinePasteError && (
+                        <div
+                          role="alert"
+                          className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800"
+                        >
+                          {inlinePasteError}
+                        </div>
+                      )}
+                      <div className="flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowInlinePasteBox(false);
+                            setInlinePasteError(null);
+                          }}
+                          className="rounded-full border border-line bg-white px-3.5 py-1.5 text-xs font-semibold text-slate hover:text-ink"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isImportingPaste || !inlinePasteRaw.trim()}
+                          onClick={() => void handleInlinePasteImport()}
+                          className="rounded-full bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white shadow-2xs transition-colors hover:bg-emerald-700 disabled:opacity-50"
+                        >
+                          {isImportingPaste
+                            ? "Saving…"
+                            : "Save to Career Memory"}
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </section>
 
-                {byokLoaded && !isByokConfigured && (
-                  <div
-                    role="status"
-                    className="flex flex-col gap-3 rounded-2xl border border-sky-deep/25 bg-sky-soft/35 p-4 sm:flex-row sm:items-center sm:justify-between"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold text-ink">
-                        Connect AI to start a Career Interview
-                      </p>
-                      <p className="mt-0.5 text-xs text-slate">
-                        Paste a direct Google Gemini, Anthropic, or OpenAI API key once to power your interactive Career Interview.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setByokModalOpen(true)}
-                      className="shrink-0 rounded-full bg-sky-deep px-4 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-sky"
-                    >
-                      Connect AI
-                    </button>
-                  </div>
-                )}
-
-                {jobContext ? (
-                  <section className="space-y-4 rounded-3xl border border-line bg-white p-6 shadow-xs">
-                    <div>
-                      <span className="text-xs font-bold uppercase tracking-wider text-sky-deep">
-                        Job-Contextual Career Interview
-                      </span>
-                      <h3 className="mt-1 font-display text-lg font-bold text-ink">
-                        {jobContext.jobTitle} · {jobContext.jobCompany}
-                      </h3>
-                      <p className="mt-1 text-sm text-slate">
-                        Burble asks one focused question per turn with guided
-                        options walking Scope → Technical Decisions → Measurable
-                        Outcomes to capture verified evidence for your tailored
-                        CV.
-                      </p>
-                    </div>
-
-                    {jobContext.missingKeywords &&
-                      jobContext.missingKeywords.length > 0 && (
-                        <div>
-                          <div className="text-xs font-semibold text-ink">
-                            Keyword Checklist Gaps to Probe
-                          </div>
-                          <div className="mt-1.5 flex flex-wrap gap-1.5">
-                            {jobContext.missingKeywords.slice(0, 10).map((kw) => (
-                              <span
-                                key={kw}
-                                className="rounded-full border border-sky-deep/20 bg-sky-soft/60 px-2.5 py-0.5 text-xs font-medium text-sky-deep"
-                              >
-                                {kw}
-                              </span>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-
-                    {jobContext.unquantifiedBullets &&
-                      jobContext.unquantifiedBullets.length > 0 && (
-                        <div>
-                          <div className="text-xs font-semibold text-ink">
-                            Unquantified Active Resume Bullets
-                          </div>
-                          <ul className="mt-1.5 list-disc space-y-1 pl-5 text-xs text-slate">
-                            {jobContext.unquantifiedBullets
-                              .slice(0, 4)
-                              .map((b, i) => (
-                                <li key={i}>{b}</li>
-                              ))}
-                          </ul>
-                        </div>
-                      )}
-
-                    <div className="pt-2">
-                      <button
-                        type="button"
-                        onClick={() => void handleStartSession()}
-                        disabled={starting || !isByokConfigured}
-                        className="rounded-full bg-sky-deep px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-sky disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        {starting
-                          ? "Starting Interview…"
-                          : "Start Job-Focused Career Interview"}
-                      </button>
-                    </div>
-                  </section>
-                ) : (
-                  <section className="space-y-5 rounded-3xl border border-line bg-white p-6 shadow-xs">
-                    <div>
-                      <h3 className="font-display text-lg font-bold text-ink">
-                        Choose what to deepen
-                      </h3>
-                      <p className="mt-1 text-sm text-slate">
-                        Pick a role from your Active Resume, a new project, or a
-                        common application prompt. Burble asks one focused
-                        question at a time with guided options and saves drafts
-                        to review as you go.
-                      </p>
-                    </div>
-
-                    {/* Scope selector tabs */}
-                    <div
-                      role="group"
-                      aria-label="Interview scope mode"
-                      className="flex flex-wrap gap-2"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => setScopeType("resume_role")}
-                        className={`rounded-full px-4 py-2 text-xs font-semibold transition-colors ${
-                          scopeType === "resume_role"
-                            ? "bg-sky-deep text-white"
-                            : "border border-line bg-surface-raised text-ink hover:bg-white"
-                        }`}
-                      >
-                        Role from Active Resume
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setScopeType("new_project")}
-                        className={`rounded-full px-4 py-2 text-xs font-semibold transition-colors ${
-                          scopeType === "new_project"
-                            ? "bg-sky-deep text-white"
-                            : "border border-line bg-surface-raised text-ink hover:bg-white"
-                        }`}
-                      >
-                        New Project
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setScopeType("common_prompt")}
-                        className={`rounded-full px-4 py-2 text-xs font-semibold transition-colors ${
-                          scopeType === "common_prompt"
-                            ? "bg-sky-deep text-white"
-                            : "border border-line bg-surface-raised text-ink hover:bg-white"
-                        }`}
-                      >
-                        Common Application Prompt
-                      </button>
-                    </div>
-
-                    {scopeType === "resume_role" && (
-                      <div className="space-y-3">
-                        {roleOptions.length > 0 ? (
-                          <div>
-                            <label
-                              htmlFor="interview-role-select"
-                              className="mb-1.5 block text-xs font-semibold text-ink"
-                            >
-                              Select Role{" "}
-                              {activeResumeName ? `(${activeResumeName})` : ""}
-                            </label>
-                            <select
-                              id="interview-role-select"
-                              value={selectedRoleKey}
-                              onChange={(e) =>
-                                setSelectedRoleKey(e.target.value)
-                              }
-                              className={SELECT_FIELD}
-                            >
-                              {roleOptions.map((opt) => (
-                                <option key={opt.label} value={opt.label}>
-                                  {opt.label}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        ) : (
-                          <p className="rounded-xl border border-line bg-surface-raised/60 px-3.5 py-2.5 text-xs text-slate">
-                            No roles parsed from an Active Resume yet. Enter a
-                            project or role name below, or switch to New
-                            Project.
-                          </p>
-                        )}
-                        <div>
-                          <label
-                            htmlFor="interview-role-focus"
-                            className="mb-1.5 block text-xs font-semibold text-ink"
-                          >
-                            Specific Project or Initiative (optional)
-                          </label>
-                          <input
-                            id="interview-role-focus"
-                            type="text"
-                            value={customProjectTitle}
-                            onChange={(e) =>
-                              setCustomProjectTitle(e.target.value)
-                            }
-                            placeholder="e.g. Payments Warehouse Migration or Real-Time Fraud Alerts"
-                            className={FIELD}
-                          />
-                        </div>
-                      </div>
-                    )}
-
-                    {scopeType === "new_project" && (
-                      <div className="space-y-3">
-                        <div>
-                          <label
-                            htmlFor="interview-project-title"
-                            className="mb-1.5 block text-xs font-semibold text-ink"
-                          >
-                            Project Name
-                          </label>
-                          <input
-                            id="interview-project-title"
-                            type="text"
-                            value={customProjectTitle}
-                            onChange={(e) =>
-                              setCustomProjectTitle(e.target.value)
-                            }
-                            placeholder="e.g. Self-serve dbt Metrics Layer"
-                            className={FIELD}
-                          />
-                        </div>
-                        <div className="grid gap-3 sm:grid-cols-2">
-                          <div>
-                            <label
-                              htmlFor="interview-project-role"
-                              className="mb-1.5 block text-xs font-semibold text-ink"
-                            >
-                              Role (optional)
-                            </label>
-                            <input
-                              id="interview-project-role"
-                              type="text"
-                              value={customRole}
-                              onChange={(e) => setCustomRole(e.target.value)}
-                              placeholder="e.g. Lead Analytics Engineer"
-                              className={FIELD}
-                            />
-                          </div>
-                          <div>
-                            <label
-                              htmlFor="interview-project-company"
-                              className="mb-1.5 block text-xs font-semibold text-ink"
-                            >
-                              Company (optional)
-                            </label>
-                            <input
-                              id="interview-project-company"
-                              type="text"
-                              value={customCompany}
-                              onChange={(e) => setCustomCompany(e.target.value)}
-                              placeholder="e.g. Kueski"
-                              className={FIELD}
-                            />
-                          </div>
-                        </div>
-                      </div>
-                    )}
-
-                    {scopeType === "common_prompt" && (
-                      <div className="space-y-3">
-                        <div className="space-y-2">
-                          {COMMON_INTERVIEW_PROMPTS.map((promptText) => (
-                            <label
-                              key={promptText}
-                              className={`flex cursor-pointer items-start gap-2.5 rounded-2xl border p-3 text-xs transition-colors ${
-                                selectedPrompt === promptText && !customPrompt
-                                  ? "border-sky-deep bg-sky-soft/40 text-ink"
-                                  : "border-line bg-white text-slate hover:border-sky-deep/40"
-                              }`}
-                            >
-                              <input
-                                type="radio"
-                                name="common-prompt"
-                                checked={
-                                  selectedPrompt === promptText && !customPrompt
-                                }
-                                onChange={() => {
-                                  setSelectedPrompt(promptText);
-                                  setCustomPrompt("");
-                                }}
-                                className="mt-0.5 accent-sky-deep"
-                              />
-                              <span className="font-medium text-ink">
-                                {promptText}
-                              </span>
-                            </label>
-                          ))}
-                        </div>
-                        <div>
-                          <label
-                            htmlFor="interview-custom-prompt"
-                            className="mb-1.5 block text-xs font-semibold text-ink"
-                          >
-                            Or enter a custom application question
-                          </label>
-                          <input
-                            id="interview-custom-prompt"
-                            type="text"
-                            value={customPrompt}
-                            onChange={(e) => setCustomPrompt(e.target.value)}
-                            placeholder="e.g. Why do you want to work on developer infrastructure?"
-                            className={FIELD}
-                          />
-                        </div>
-                      </div>
-                    )}
-
-                    <div className="pt-1">
-                      <button
-                        type="button"
-                        onClick={() => void handleStartSession()}
-                        disabled={starting || !isByokConfigured}
-                        className="rounded-full bg-sky-deep px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-sky disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        {starting
-                          ? "Starting Interview…"
-                          : "Start Career Interview"}
-                      </button>
-                    </div>
-                  </section>
-                )}
-
-                {/* Resumable sessions list */}
-                {openResumableList.length > 0 && (
-                  <section className="space-y-3 rounded-3xl border border-line bg-white p-5 shadow-xs">
+                {/* Resumable live sessions list (shown when AI Connection is active) */}
+                {isByokConfigured && openResumableList.length > 0 && (
+                  <section className="space-y-3 rounded-2xl border border-line bg-white p-5 shadow-xs">
                     <h4 className="font-display text-sm font-bold text-ink">
                       Resume Interview ({openResumableList.length})
                     </h4>
@@ -1693,13 +1631,17 @@ export function CareerInterviewModal({
                               </span>
                               <span>
                                 Phase:{" "}
-                                {CAREER_INTERVIEW_PHASE_LABELS[item.currentPhase]}
+                                {
+                                  CAREER_INTERVIEW_PHASE_LABELS[
+                                    item.currentPhase
+                                  ]
+                                }
                               </span>
                               <span>
                                 {item.draftMemoryIds.length}{" "}
                                 {item.draftMemoryIds.length === 1
-                                  ? "card"
-                                  : "cards"}
+                                  ? "story"
+                                  : "stories"}
                               </span>
                             </div>
                           </div>
@@ -1719,10 +1661,10 @@ export function CareerInterviewModal({
             </div>
           ) : (
             /* ============================================================
-               ACTIVE SPLIT-LAYOUT INTERVIEW + LIVE DRAFT REVIEW PANEL
+               ACTIVE SPLIT-LAYOUT LIVE BURBLE INTERVIEW + DRAFT REVIEW PANEL
                ============================================================ */
             <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[1.15fr_0.85fr]">
-              {/* Left Column: Structured 1-Question Interview Chat */}
+              {/* Left Column: Structured 1-Question Burble Interview Chat */}
               <div className="flex min-h-0 flex-col border-b border-line bg-white lg:border-b-0 lg:border-r">
                 {/* Phase Progress Stepper */}
                 <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line bg-surface-raised/60 px-5 py-2.5 text-xs">
@@ -1737,7 +1679,7 @@ export function CareerInterviewModal({
                               ? "bg-sky-deep text-white"
                               : isDone
                                 ? "bg-emerald-100 text-emerald-800"
-                                : "bg-white text-slate border border-line"
+                                : "border border-line bg-white text-slate"
                           }`}
                         >
                           <span>{idx + 1}.</span>
@@ -1773,8 +1715,8 @@ export function CareerInterviewModal({
                 {session.status === "completed" && (
                   <div className="flex shrink-0 items-center justify-between gap-2 border-b border-emerald-200 bg-emerald-50 px-5 py-2 text-xs text-emerald-900">
                     <span>
-                      Interview completed. Review or verify your Draft Career
-                      Memories on the right.
+                      Interview completed. Review or verify your Draft
+                      Experience Stories on the right.
                     </span>
                     <button
                       type="button"
@@ -1962,7 +1904,7 @@ export function CareerInterviewModal({
                             onClick={() => setByokModalOpen(true)}
                             className="rounded-full bg-sky-deep px-3 py-1 text-[11px] font-semibold text-white hover:bg-sky"
                           >
-                            Connect AI
+                            Connect API Key
                           </button>
                         )}
                       </div>
@@ -1996,7 +1938,7 @@ export function CareerInterviewModal({
                         session.status === "completed"
                           ? "Session completed. Click Reopen above to continue."
                           : !isByokConfigured
-                            ? "Connect AI above to continue this interview."
+                            ? "Connect API Key to continue this interview."
                             : "Answer concisely with concrete scope, decisions, or numbers… (Enter to send)"
                       }
                       className="min-h-[54px] flex-1 resize-none rounded-2xl border border-line bg-surface-raised/50 px-3.5 py-2.5 text-sm text-ink placeholder:text-slate/70 focus:border-sky-deep focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-soft disabled:opacity-60"
@@ -2052,10 +1994,10 @@ export function CareerInterviewModal({
                         Live Draft Review Panel
                       </p>
                       <p className="mt-1.5 text-xs leading-relaxed text-slate">
-                        As you share concrete scope, technical trade-offs, and
-                        metrics, structured Draft Career Memory cards appear
-                        here automatically. Nothing becomes verified ground
-                        truth until you edit or approve it.
+                        As you share concrete scope, decisions, and metrics,
+                        structured Draft Experience Stories appear here
+                        automatically. Nothing becomes verified ground truth
+                        until you edit or approve it.
                       </p>
                     </div>
                   ) : (
@@ -2080,73 +2022,6 @@ export function CareerInterviewModal({
         <LLMSettingsModal
           isOpen={true}
           onClose={() => setByokModalOpen(false)}
-        />
-      )}
-
-      {webAiModalOpen && (
-        <WebAiPromptModal
-          isOpen={true}
-          mode={jobContext ? "tailor" : "interview"}
-          activeResume={
-            activeResume ?? (activeResumeName ? { name: activeResumeName } : null)
-          }
-          job={
-            jobContext
-              ? {
-                  id: jobContext.jobPostingId,
-                  title: jobContext.jobTitle,
-                  company: jobContext.jobCompany,
-                  description: jobContext.jobDescription ?? "",
-                  requiredSkills: jobContext.missingKeywords ?? [],
-                }
-              : null
-          }
-          selectedKeywords={jobContext?.missingKeywords ?? []}
-          missingKeywords={jobContext?.missingKeywords ?? []}
-          careerMemories={careerMemories}
-          focusTopic={
-            jobContext
-              ? `${jobContext.jobTitle} — ${jobContext.jobCompany}`
-              : scopeType === "resume_role"
-                ? customProjectTitle.trim() || selectedRoleKey || "Active Resume Role Deep Dive"
-                : scopeType === "new_project"
-                  ? customProjectTitle.trim() || "New Project Story"
-                  : customPrompt.trim() || selectedPrompt
-          }
-          resumeApplyBehavior="save"
-          onClose={() => setWebAiModalOpen(false)}
-          onOpenGuidedCards={() => {
-            setWebAiModalOpen(false);
-            setGuidedCardsModalOpen(true);
-          }}
-          onMemoriesImported={(saved) => {
-            if (saved.length > 0) {
-              setDraftMemories((prev) => [...saved, ...prev]);
-              onMemoriesChanged?.(saved);
-              setInfoBanner(
-                `Imported ${saved.length} Career ${
-                  saved.length === 1 ? "Memory card" : "Memory cards"
-                } from Web AI.`
-              );
-            }
-          }}
-        />
-      )}
-
-      {guidedCardsModalOpen && (
-        <GuidedQuestionCardsModal
-          open={true}
-          onClose={() => setGuidedCardsModalOpen(false)}
-          roleOptions={roleOptions}
-          onMemoryCreated={(saved) => {
-            setDraftMemories((prev) => [saved, ...prev]);
-            onMemoriesChanged?.([saved]);
-            setInfoBanner(
-              `Saved verified Career Memory card "${
-                saved.title ?? saved.questionPrompt ?? "Card"
-              }".`
-            );
-          }}
         />
       )}
     </>

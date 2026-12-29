@@ -330,27 +330,24 @@ test("Slice 4: CareerInterviewModal split-layout renders phase stepper, chat tra
   assert.ok(html.includes(">Edit<"));
 });
 
-test("Slice 4: CareerInterviewModal standalone launcher renders Active Resume roles, New Project, and Common Application Prompt scopes", () => {
+test("Slice 4: CareerInterviewModal standalone launcher renders strictly the 3 Tailor CV controls (Base CV dropdown, Prompt Your AI + provider dropdown, Connect API Key) with no scope tabs or Burble badge", () => {
   const html = renderToStaticMarkup(
     React.createElement(CareerInterviewModal, {
       open: true,
       onClose: () => {},
-      roleOptions: [
-        {
-          company: "Kueski",
-          role: "Senior Data Engineer",
-          label: "Senior Data Engineer — Kueski",
-        },
-      ],
+      activeResumeName: "Senior Data CV",
       existingSessions: [SAMPLE_SESSION],
     })
   );
 
-  assert.ok(html.includes("Role from Active Resume"));
-  assert.ok(html.includes("Senior Data Engineer — Kueski"));
-  assert.ok(html.includes("New Project"));
-  assert.ok(html.includes("Common Application Prompt"));
-  assert.ok(html.includes("Resume Interview"));
+  assert.ok(html.includes("interview-base-cv"));
+  assert.ok(html.includes("Senior Data CV"));
+  assert.ok(html.includes("Prompt Your AI"));
+  assert.ok(html.includes("Connect API Key"));
+  assert.equal(html.includes("Role from Active Resume"), false);
+  assert.equal(html.includes("New Project"), false);
+  assert.equal(html.includes("Common Application Prompt"), false);
+  assert.equal(html.includes("Burble"), false);
 });
 
 test("Slice 4: CareerMemoryWorkspace renders Start Career Interview CTA and Resume Interview list for paused sessions", () => {
@@ -374,23 +371,15 @@ test("Slice 4: CareerMemoryWorkspace renders Start Career Interview CTA and Resu
   assert.ok(html.includes("Paused"));
 });
 
-test("Slice 4: TailoringSessionDrawer exposes the Deepen with Career Interview entry point wired to CareerInterviewModal with live onMemoriesChanged refresh and no unused onLaunchCareerInterview prop", async () => {
+test("Slice 4: TailoringSessionDrawer removes Deepen with Career Interview clutter (#122) and no unused onLaunchCareerInterview prop while live Career Memory coverage updates immediately", async () => {
   const drawerSource = readFileSync(
     path.resolve("src/components/cv/TailoringSessionDrawer.tsx"),
     "utf8"
   );
-  assert.ok(
+  assert.equal(
     drawerSource.includes("Deepen with Career Interview"),
-    "TailoringSessionDrawer must expose Deepen with Career Interview button"
-  );
-  assert.ok(
-    drawerSource.includes("CareerInterviewModal"),
-    "TailoringSessionDrawer must mount CareerInterviewModal"
-  );
-  assert.match(
-    drawerSource,
-    /<CareerInterviewModal[\s\S]*?onMemoriesChanged=\{/,
-    "TailoringSessionDrawer must wire onMemoriesChanged on CareerInterviewModal for live Career Memory refresh"
+    false,
+    "TailoringSessionDrawer Step 1 must not render Deepen with Career Interview button (#122)"
   );
   assert.equal(
     drawerSource.includes("onLaunchCareerInterview"),
@@ -467,20 +456,19 @@ test("Ticket #74: CareerInterviewModal renders stably without Maximum update dep
 
     const buttonsBefore = dom.document.body.querySelectorAll("button");
     const startBtnBefore = buttonsBefore.find((b) =>
-      b.textContent.includes("Start Career Interview")
+      b.textContent.includes("Start Live Career Interview")
     );
-    assert.ok(startBtnBefore, "Start Career Interview button should render");
     assert.equal(
-      startBtnBefore.disabled,
-      true,
-      "Start Career Interview must be disabled when AI Connection is inactive"
+      startBtnBefore,
+      undefined,
+      "Live Career Interview start button stays hidden when AI Connection is inactive"
     );
     assert.ok(
-      buttonsBefore.some((b) => b.textContent.includes("Connect AI")),
-      "Connect AI CTA button must render when AI Connection is inactive"
+      buttonsBefore.some((b) => b.textContent.includes("Connect API Key")),
+      "Connect API Key button must render when AI Connection is inactive"
     );
 
-    // 2. Connect direct provider via BYOK status event -> must unlock immediately without reload
+    // 2. Connect direct provider via BYOK status event -> must unlock live interview immediately without reload
     await act(async () => {
       const connected = createEmptyByokStatus();
       connected.configured = true;
@@ -493,12 +481,12 @@ test("Ticket #74: CareerInterviewModal renders stably without Maximum update dep
 
     const startBtnAfter = dom.document.body
       .querySelectorAll("button")
-      .find((b) => b.textContent.includes("Start Career Interview"));
+      .find((b) => b.textContent.includes("Start Live Career Interview"));
     assert.ok(startBtnAfter);
     assert.equal(
       startBtnAfter.disabled,
       false,
-      "Start Career Interview must unlock immediately once AI Connection is active"
+      "Start Live Career Interview must unlock immediately once AI Connection is active"
     );
 
     // 3. Mount in jobContext mode (Tailoring Session drawer entry point, optional array props omitted)

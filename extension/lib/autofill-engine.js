@@ -49,7 +49,7 @@
     /\b(remove|delete|replace|clear|eliminar|quitar|reemplazar)\b/i;
 
   const PLACEHOLDER_OPTION_PATTERN =
-    /^(select(\s+one|\s+an?\s+option)?|choose(\s+an?\s+option)?|please\s+select|--\s*select\s*--|--|\.\.\.)$/i;
+    /^(?:select(?:\s+one|\s+an?\s+option)?|choose(?:\s+an?\s+option)?|please\s+select|seleccionar(?:\s+uno)?|seleccione(?:\s+una?\s+opci[oó]n)?|--\s*select\s*--|--|\.\.\.)(?:\s*\*|\s*\.{3})?$/i;
 
   // ─── Hard Never-Submit Guard ──────────────────────────────────────────────
 
@@ -94,6 +94,7 @@
 
   function safeInteractControl(el) {
     if (!el || isSubmitControl(el)) return false;
+    dispatchInputEvents(el, ["pointerdown", "mousedown", "pointerup", "mouseup"]);
     if (typeof el.click === "function") {
       el.click();
       return true;
@@ -101,7 +102,59 @@
     return false;
   }
 
-  // ─── Deep Shadow DOM + Same-Origin Iframe Traversal ───────────────────────
+  // ─── FlowFRU Host Exclusion & Deep Shadow DOM / Iframe Traversal ─────────
+
+  const FLOWFRU_FIELD_STATE_ATTRS = new Set([
+    "data-flowfru-filled",
+    "data-flowfru-review",
+    "data-flowfru-bridge-target",
+  ]);
+
+  function getElementAttributeNames(el) {
+    if (!el || typeof el !== "object") return [];
+    if (typeof el.getAttributeNames === "function") {
+      try {
+        return el.getAttributeNames();
+      } catch {
+        // Fall through
+      }
+    }
+    if (el.attributes) {
+      if (el.attributes instanceof Map) {
+        return Array.from(el.attributes.keys());
+      }
+      try {
+        return Array.from(el.attributes)
+          .map((attr) => (attr && typeof attr.name === "string" ? attr.name : ""))
+          .filter(Boolean);
+      } catch {
+        return [];
+      }
+    }
+    return [];
+  }
+
+  function isFlowFruHostElement(el) {
+    if (!el || typeof el !== "object") return false;
+    const id = String(el.id || (el.getAttribute && el.getAttribute("id")) || "").toLowerCase();
+    if (id.startsWith("flowfru-")) return true;
+    for (const name of getElementAttributeNames(el)) {
+      const lower = String(name).toLowerCase();
+      if (lower.startsWith("data-flowfru-") && !FLOWFRU_FIELD_STATE_ATTRS.has(lower)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function isInsideFlowFruHost(node) {
+    let cur = node;
+    while (cur) {
+      if (isFlowFruHostElement(cur)) return true;
+      cur = cur.parentElement || cur.host || null;
+    }
+    return false;
+  }
 
   function deepQuerySelectorAll(root, selector) {
     const results = [];
@@ -109,8 +162,10 @@
 
     function addMatches(nodeRoot) {
       if (!nodeRoot || typeof nodeRoot.querySelectorAll !== "function") return;
+      if (isInsideFlowFruHost(nodeRoot)) return;
       try {
         for (const match of nodeRoot.querySelectorAll(selector)) {
+          if (isInsideFlowFruHost(match)) continue;
           if (!seen.has(match)) {
             seen.add(match);
             results.push(match);
@@ -123,6 +178,7 @@
 
     function walkRoot(nodeRoot) {
       if (!nodeRoot || typeof nodeRoot.querySelectorAll !== "function") return;
+      if (isInsideFlowFruHost(nodeRoot)) return;
       addMatches(nodeRoot);
 
       let allNodes = [];
@@ -133,10 +189,11 @@
       }
 
       for (const node of allNodes) {
-        if (node && node.shadowRoot) {
+        if (!node || isInsideFlowFruHost(node)) continue;
+        if (node.shadowRoot) {
           walkRoot(node.shadowRoot);
         }
-        if (node && String(node.tagName || "").toUpperCase() === "IFRAME") {
+        if (String(node.tagName || "").toUpperCase() === "IFRAME") {
           try {
             const iframeDoc = node.contentDocument || (node.contentWindow && node.contentWindow.document);
             if (iframeDoc) {
@@ -182,9 +239,9 @@
   function findFieldLabel(el, doc) {
     if (!el) return "";
     try {
-      // 1. Explicit <label for="id">
-      if (el.id && doc && typeof doc.querySelector === "function") {
-        const lbl = doc.querySelector(`label[for="${el.id}"]`);
+      // 1. Explicit <label for="id"> (supports same-origin iframes & Shadow DOM)
+      if (el.id) {
+        const lbl = findCheckboxLabel(el, doc);
         if (lbl) {
           const txt = readElementText(lbl);
           if (txt) return txt;
@@ -237,9 +294,29 @@
         ancestor = ancestor.parentElement;
       }
 
-      // 7. Placeholder / data-automation-id / name fallback
+      // 7. Ancestor Workday formField-* / Placeholder / data-automation-id / name fallback
       if (el.placeholder) return String(el.placeholder).trim();
       const autoId = el.getAttribute && el.getAttribute("data-automation-id");
+      const isDatePart =
+        autoId && /^dateSection(Month|Day|Year)-input$/i.test(autoId);
+      const isGenericAutoId =
+        !autoId || /^(searchBox|selectWidget|promptIcon|input|dropdown)$/i.test(autoId);
+      if ((isGenericAutoId || isDatePart) && typeof el.closest === "function") {
+        const ffHost = el.closest('[data-automation-id^="formField-"]');
+        const ffId = ffHost && ffHost.getAttribute && ffHost.getAttribute("data-automation-id");
+        if (ffId) {
+          const ffLabel = ffId
+            .replace(/^formField-/i, "")
+            .replace(/([A-Z])/g, " $1")
+            .replace(/[_-]+/g, " ")
+            .trim();
+          if (isDatePart) {
+            const part = autoId.replace(/^dateSection/i, "").replace(/-input$/i, "");
+            return `${ffLabel} ${part}`.trim();
+          }
+          return ffLabel;
+        }
+      }
       if (autoId) {
         return autoId
           .replace(/([A-Z])/g, " $1")
@@ -258,17 +335,34 @@
       const role = String(ancestor.getAttribute?.("role") || "").toLowerCase();
       const tag = String(ancestor.tagName || "").toUpperCase();
       const autoId = String(ancestor.getAttribute?.("data-automation-id") || "").toLowerCase();
-      if (role === "row" || tag === "TR" || tag === "FIELDSET" || autoId.includes("language")) {
+      if (autoId.endsWith("section")) break;
+      if (
+        role === "row" ||
+        tag === "TR" ||
+        tag === "FIELDSET" ||
+        (autoId.includes("language") && !autoId.includes("section"))
+      ) {
         if (typeof ancestor.querySelectorAll === "function") {
           const parts = [];
           for (const child of Array.from(ancestor.children || [])) {
             if (child === el) continue;
             const cTag = String(child.tagName || "").toUpperCase();
             if (["SPAN", "LABEL", "DIV", "P", "TD", "TH", "LEGEND", "H3", "H4"].includes(cTag)) {
+              // Skip wrapper containers that hold form controls (such as <select> option lists)
+              if (
+                typeof child.querySelector === "function" &&
+                child.querySelector("select, input, textarea, button")
+              ) {
+                continue;
+              }
               const txt = readElementText(child);
               if (txt && txt.length < 120) parts.push(txt);
             } else if (cTag === "SELECT" && child.value) {
-              parts.push(String(child.value));
+              const selectedOpt = Array.from(child.options || []).find(
+                (o) => String(o.value || "") === String(child.value)
+              );
+              const txt = selectedOpt ? readElementText(selectedOpt) : String(child.value);
+              if (txt && !PLACEHOLDER_OPTION_PATTERN.test(txt)) parts.push(txt);
             } else if (cTag === "BUTTON") {
               const txt = readElementText(child);
               if (txt && !PLACEHOLDER_OPTION_PATTERN.test(txt)) parts.push(txt);
@@ -276,6 +370,7 @@
           }
           if (parts.length > 0) return parts.join(" ");
         }
+        break;
       }
       ancestor = ancestor.parentElement;
     }
@@ -361,6 +456,10 @@
   function setNativeValue(el, value) {
     const strVal = String(value ?? "");
     const tag = String(el.tagName || "").toUpperCase();
+    const previousValue =
+      el.isContentEditable && tag !== "INPUT" && tag !== "TEXTAREA"
+        ? String(el.textContent || "")
+        : String(el.value || "");
 
     if (el.isContentEditable && tag !== "INPUT" && tag !== "TEXTAREA") {
       el.textContent = strVal;
@@ -394,6 +493,15 @@
     } else {
       el.value = strVal;
     }
+
+    // Reset React's _valueTracker to previousValue (never strVal) so React detects a diff on input
+    if (el._valueTracker && typeof el._valueTracker.setValue === "function") {
+      try {
+        el._valueTracker.setValue(previousValue);
+      } catch {
+        // Ignore readonly tracker
+      }
+    }
   }
 
   function createDomEvent(name, options = {}) {
@@ -403,11 +511,12 @@
         return new KeyboardEvent(name, {
           bubbles: true,
           cancelable: true,
+          composed: true,
           key: key || "Unidentified",
         });
       }
       if (typeof Event === "function") {
-        const evt = new Event(name, { bubbles: true, cancelable: true });
+        const evt = new Event(name, { bubbles: true, cancelable: true, composed: true });
         try {
           Object.defineProperty(evt, "key", {
             value: key || "Unidentified",
@@ -422,20 +531,32 @@
         type: name,
         bubbles: true,
         cancelable: true,
+        composed: true,
         key: key || "Unidentified",
       };
     }
 
     if (typeof Event === "function") {
       if (name === "input" && typeof InputEvent === "function") {
-        return new InputEvent("input", { bubbles: true, cancelable: true, inputType: "insertText" });
+        return new InputEvent("input", {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          inputType: "insertText",
+        });
+      }
+      if ((name === "pointerdown" || name === "pointerup") && typeof PointerEvent === "function") {
+        return new PointerEvent(name, { bubbles: true, cancelable: true, composed: true });
+      }
+      if ((name === "mousedown" || name === "mouseup" || name === "click") && typeof MouseEvent === "function") {
+        return new MouseEvent(name, { bubbles: true, cancelable: true, composed: true });
       }
       if ((name === "focus" || name === "blur") && typeof FocusEvent === "function") {
-        return new FocusEvent(name, { bubbles: true });
+        return new FocusEvent(name, { bubbles: true, composed: true });
       }
-      return new Event(name, { bubbles: true, cancelable: true });
+      return new Event(name, { bubbles: true, cancelable: true, composed: true });
     }
-    return { type: name, bubbles: true, cancelable: true };
+    return { type: name, bubbles: true, cancelable: true, composed: true };
   }
 
   function dispatchInputEvents(el, eventNames = ["keydown", "input", "keyup", "change", "blur"], options = {}) {
@@ -543,6 +664,83 @@
       return { category: "standard", semantic: adapterHint };
     }
 
+    // 4b. Section-scoped repeatable fields (Certifications, Experience/Education dates & current flag)
+    if (field.sectionType === "certifications") {
+      if (/\b(expir\w*|end\s*date|valid\s*until|fecha\s*de\s*vencimiento)\b/i.test(combined)) {
+        if (/\b(month|mes)\b/i.test(combined)) return { category: "standard", semantic: "certification_expiration_month" };
+        if (/\b(year|ano|anio)\b/i.test(combined)) return { category: "standard", semantic: "certification_expiration_year" };
+        return { category: "standard", semantic: "certification_expiration_date" };
+      }
+      if (/\b(issue\w*|effective\s*date|start\s*date|date\s*obtained|fecha\s*de\s*emision)\b/i.test(combined)) {
+        if (/\b(month|mes)\b/i.test(combined)) return { category: "standard", semantic: "certification_issue_month" };
+        if (/\b(year|ano|anio)\b/i.test(combined)) return { category: "standard", semantic: "certification_issue_year" };
+        return { category: "standard", semantic: "certification_issue_date" };
+      }
+      if (/\b(credential\s*id|certification\s*number|license\s*number|certificate\s*number|numero|id)\b/i.test(combined)) {
+        return { category: "standard", semantic: "certification_id" };
+      }
+      if (/\b(url|link|website)\b/i.test(combined)) {
+        return { category: "standard", semantic: "certification_url" };
+      }
+      if (/\b(issu\w*|organization|org|authority|body|provider|specialty|emisor)\b/i.test(combined)) {
+        return { category: "standard", semantic: "certification_issuer" };
+      }
+      if (/\b(certif\w*|license|credential|name|title|nombre)\b/i.test(combined)) {
+        return { category: "standard", semantic: "certification_name" };
+      }
+    }
+
+    if (field.sectionType === "experience") {
+      if (/\b(currently\s*work|current\s*role|i\s*currently\s*work|trabajo\s*actualmente)\b/i.test(combined)) {
+        return { category: "standard", semantic: "experience_current" };
+      }
+      if (/\b(start\s*date|from\s*date|\bfrom\b|fecha\s*de\s*inicio)\b/i.test(combined)) {
+        if (/\b(month|mes)\b/i.test(combined)) return { category: "standard", semantic: "experience_start_month" };
+        if (/\b(year|ano|anio)\b/i.test(combined)) return { category: "standard", semantic: "experience_start_year" };
+        return { category: "standard", semantic: "experience_start_date" };
+      }
+      if (/\b(end\s*date|to\s*date|\bto\b|fecha\s*de\s*fin)\b/i.test(combined)) {
+        if (/\b(month|mes)\b/i.test(combined)) return { category: "standard", semantic: "experience_end_month" };
+        if (/\b(year|ano|anio)\b/i.test(combined)) return { category: "standard", semantic: "experience_end_year" };
+        return { category: "standard", semantic: "experience_end_date" };
+      }
+    }
+
+    if (field.sectionType === "education") {
+      if (/\b(gpa|grade\s*point|promedio)\b/i.test(combined)) {
+        return { category: "standard", semantic: "education_gpa" };
+      }
+      if (/\b(start\s*date|from\s*date|\bfrom\b|fecha\s*de\s*inicio)\b/i.test(combined)) {
+        if (/\b(month|mes)\b/i.test(combined)) return { category: "standard", semantic: "education_start_month" };
+        if (/\b(year|ano|anio)\b/i.test(combined)) return { category: "standard", semantic: "education_start_year" };
+        return { category: "standard", semantic: "education_start_date" };
+      }
+      if (/\b(end\s*date|to\s*date|\bto\b|graduat\w*|fecha\s*de\s*fin)\b/i.test(combined)) {
+        if (/\b(month|mes)\b/i.test(combined)) return { category: "standard", semantic: "education_end_month" };
+        if (/\b(year|ano|anio)\b/i.test(combined)) return { category: "standard", semantic: "education_end_year" };
+        return { category: "standard", semantic: "education_end_date" };
+      }
+    }
+
+    if (field.sectionType === "languages") {
+      if (
+        field.kind === "checkbox" &&
+        /\b(fluent|native|fluido|nativo|i\s*am\s*fluent)\b/i.test(combined)
+      ) {
+        return { category: "standard", semantic: "language_fluent" };
+      }
+      if (
+        /\b(proficiency|level|fluency|reading|speaking|writing|comprehension|overall|listening|cefr|nivel|lectura|escritura|oral)\b/i.test(
+          combined
+        )
+      ) {
+        return { category: "standard", semantic: "language_proficiency" };
+      }
+      if (field.kind !== "checkbox" && /\b(language|idioma)\b/i.test(combined)) {
+        return { category: "standard", semantic: "language_name" };
+      }
+    }
+
     // 5. Generic Heuristic standard field matching
     if (/\b(first\s*name|given.?name|nombre\b(?!.*completo))\b/i.test(combined)) {
       return { category: "standard", semantic: "first_name" };
@@ -577,9 +775,18 @@
     if (/\b(website|portfolio|personal\s*site|blog|sitio\s*web)\b/i.test(combined)) {
       return { category: "standard", semantic: "website" };
     }
+    if (
+      field.kind === "checkbox" &&
+      /\b(i\s*am\s*fluent\s*in\s*this\s*language|fluent\s*in\s*this\s*language)\b/i.test(combined)
+    ) {
+      return { category: "standard", semantic: "language_fluent" };
+    }
     if (/\b(english|spanish|portuguese|french|german|language|idioma|ingles|espanol)\b/i.test(combined) &&
         /\b(proficiency|level|fluency|reading|speaking|writing|comprehension|overall|listening|cefr|nivel)\b/i.test(combined)) {
       return { category: "standard", semantic: "language_proficiency" };
+    }
+    if (field.kind !== "checkbox" && /^\s*(?:language|idioma)\s*$/i.test(normalize.cleanKey(field.label || ""))) {
+      return { category: "standard", semantic: "language_name" };
     }
     if (/\b(skills?|technical\s*skills|habilidades|competencias)\b/i.test(combined)) {
       return { category: "standard", semantic: "skills" };
@@ -599,10 +806,26 @@
     if (/\b(basic\s*qualifications|minimum\s*qualifications|meet\s*all\s*(?:the\s*)?(?:basic|minimum)\s*requirements|requisitos\s*m[ií]nimos)\b/i.test(combined)) {
       return { category: "standard", semantic: "screening_basic_qualifications" };
     }
-    if (/\b(privacy\s*notice|privacy\s*policy|sensitive\s*personal\s*info|data\s*processing|aviso\s*de\s*privacidad|datos\s*personales)\b/i.test(combined)) {
+    if (
+      field.kind === "checkbox" &&
+      /\b(marketing|promotional|newsletter|sms\s*(?:alert|message|update|opt|notification)|job\s*alerts?|special\s*offers?|communications?\s*about\s*future)\b/i.test(
+        combined
+      )
+    ) {
+      return { category: "ignored", semantic: "marketing_opt_in" };
+    }
+    if (
+      /\b(privacy\s*(?:notice|policy|statement|agreement)|terms\s*(?:and\s*conditions|of\s*use|of\s*service)|applicant\s*agreement|candidate\s*(?:consent|agreement|acknowledg\w*)|sensitive\s*personal\s*info|data\s*(?:privacy|processing)|aviso\s*de\s*privacidad|datos\s*personales|t[eé]rminos\s*y\s*condiciones|agreement\s*checkbox|consent\s*checkbox)\b/i.test(
+        combined
+      ) ||
+      (field.kind === "checkbox" &&
+        /\b(i\s*(?:agree|accept|acknowledge|certify|confirm)|certify\s+that\s+all\s+information|true\s+and\s+(?:accurate|complete)|consent|acknowledg\w*)\b/i.test(
+          combined
+        ))
+    ) {
       return { category: "standard", semantic: "screening_privacy_notice" };
     }
-    if (/\b(worked\s*(?:here|for\s*(?:this|us))\s*before|previously\s*employed|prior\s*employment|former\s*employee|trabajado\s*antes)\b/i.test(combined)) {
+    if (/\b(worked\s*(?:here|for\s*(?:this|us))\s*before|previously\s*(?:been\s*)?employed|prior\s*employment|former\s*employee|trabajado\s*antes)\b/i.test(combined)) {
       return { category: "standard", semantic: "screening_worked_here_before" };
     }
     if (/\b(relatives?|family\s*members?|intimate\s*relationship|close\s*personal\s*relationship|familiares)\b/i.test(combined)) {
@@ -642,12 +865,25 @@
       return { category: "standard", semantic: "country" };
     }
     if (/\b(location|ubicacion)\b/i.test(combined)) {
+      if (field.sectionType === "experience") {
+        return { category: "standard", semantic: "experience_location" };
+      }
       return { category: "standard", semantic: "location" };
     }
-    if (/\b(current\s*company|employer|organization|empresa)\b/i.test(combined) || field.autocomplete === "organization") {
+    if (/\b(current\s*company|company|employer|organization|empresa)\b/i.test(combined) || field.autocomplete === "organization") {
+      if (field.sectionType === "experience") {
+        return { category: "standard", semantic: "experience_company" };
+      }
       return { category: "standard", semantic: "current_company" };
     }
-    if (/\b(current\s*title|job\s*title|headline|role|puesto)\b/i.test(combined) || field.autocomplete === "organization-title") {
+    if (
+      /\b(job\s*title|current\s*title|position\s*title|role\s*title|puesto)\b/i.test(combined) ||
+      field.autocomplete === "organization-title" ||
+      (field.sectionType === "experience" && /\b(title|role|position)\b/i.test(combined))
+    ) {
+      return { category: "standard", semantic: "experience_job_title" };
+    }
+    if (/\b(headline|professional\s*headline|profile\s*headline|titular)\b/i.test(combined)) {
       return { category: "standard", semantic: "headline" };
     }
     if (/\b(school|university|college|institution|universidad)\b/i.test(combined)) {
@@ -658,6 +894,15 @@
     }
     if (/\b(major|field\s*of\s*study|discipline|carrera)\b/i.test(combined)) {
       return { category: "standard", semantic: "field_of_study" };
+    }
+    if (/\b(issuing\s*organization|issued\s*by|certifying\s*body)\b/i.test(combined)) {
+      return { category: "standard", semantic: "certification_issuer" };
+    }
+    if (/\b(credential\s*id|certification\s*number|license\s*number)\b/i.test(combined)) {
+      return { category: "standard", semantic: "certification_id" };
+    }
+    if (/\b(certification\s*name|license\s*or\s*certification|certification)\b/i.test(combined) && field.kind !== "checkbox") {
+      return { category: "standard", semantic: "certification_name" };
     }
 
     // Long-form custom text prompt questions -> treat as open_ended if asking a question
@@ -677,16 +922,18 @@
 
   function detectLanguageAndDimension(hintsText) {
     const cleaned = normalize.cleanKey(hintsText);
-    let language = "English";
+    let language = null;
     for (const group of normalize.LANGUAGES) {
       for (const variant of group) {
         const v = normalize.cleanKey(variant);
         if (v.length < 3) continue;
-        if (cleaned.includes(v)) {
+        const escaped = v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        if (new RegExp(`(^|[^a-z])${escaped}([^a-z]|$)`).test(cleaned)) {
           language = group[0];
           break;
         }
       }
+      if (language) break;
     }
 
     let dimension = "general";
@@ -711,8 +958,14 @@
   function resolveStandardValue(field, profilePayload, context) {
     const profile = (profilePayload && profilePayload.profile) || profilePayload || {};
     const career = profile.syncedCareer || {};
-    const primaryExp = Array.isArray(career.experience) ? career.experience[0] || {} : {};
-    const primaryEdu = Array.isArray(career.education) ? career.education[0] || {} : {};
+    const entryIndex =
+      typeof field.entryIndex === "number" && field.entryIndex >= 0 ? field.entryIndex : 0;
+    const expList = Array.isArray(career.experience) ? career.experience : [];
+    const eduList = Array.isArray(career.education) ? career.education : [];
+    const certList = Array.isArray(career.certifications) ? career.certifications : [];
+    const primaryExp = expList[entryIndex] || {};
+    const primaryEdu = eduList[entryIndex] || {};
+    const primaryCert = certList[entryIndex] || {};
     const { firstName, lastName } = normalize.splitFullName(profile.fullName || "");
 
     switch (field.semantic) {
@@ -776,25 +1029,115 @@
         return profile.website || "";
       case "github_url":
         return /github\.com/i.test(profile.website || "") ? profile.website : "";
+      case "experience_company":
       case "current_company":
-        return primaryExp.company || "";
+        return String(primaryExp.company || "").trim();
+      case "experience_job_title":
+        return String(primaryExp.title || "").trim();
+      case "experience_location":
+        return String(primaryExp.location || "").trim();
+      case "experience_current":
+        return primaryExp.current ? "Yes" : "No";
+      case "experience_start_date":
+        return String(primaryExp.startDate || "").trim();
+      case "experience_start_month":
+        return normalize.parseMonthYear(primaryExp.startDate || "").month;
+      case "experience_start_year":
+        return normalize.parseMonthYear(primaryExp.startDate || "").year;
+      case "experience_end_date":
+        return primaryExp.current ? "" : String(primaryExp.endDate || "").trim();
+      case "experience_end_month":
+        return primaryExp.current ? "" : normalize.parseMonthYear(primaryExp.endDate || "").month;
+      case "experience_end_year":
+        return primaryExp.current ? "" : normalize.parseMonthYear(primaryExp.endDate || "").year;
       case "headline":
-        return profile.headline || primaryExp.title || career.headline || "";
+        return profile.headline || career.headline || (expList[0] && expList[0].title) || "";
       case "school":
         return primaryEdu.school || primaryEdu.institution || "";
       case "degree":
         return primaryEdu.degree || "";
       case "field_of_study":
         return primaryEdu.field || primaryEdu.fieldOfStudy || "";
+      case "education_gpa":
+        return String(primaryEdu.gpa || "").trim();
+      case "education_start_date":
+        return String(primaryEdu.startDate || "").trim();
+      case "education_start_month":
+        return normalize.parseMonthYear(primaryEdu.startDate || "").month;
+      case "education_start_year":
+        return normalize.parseMonthYear(primaryEdu.startDate || "").year;
+      case "education_end_date":
+        return String(primaryEdu.endDate || "").trim();
+      case "education_end_month":
+        return normalize.parseMonthYear(primaryEdu.endDate || "").month;
+      case "education_end_year":
+        return normalize.parseMonthYear(primaryEdu.endDate || "").year;
+      case "certification_name":
+        return String(primaryCert.name || "").trim();
+      case "certification_issuer":
+        return String(primaryCert.issuer || "").trim();
+      case "certification_id":
+        return String(primaryCert.credentialId || "").trim();
+      case "certification_url":
+        return String(primaryCert.url || "").trim();
+      case "certification_issue_date":
+        return String(primaryCert.issueDate || "").trim();
+      case "certification_issue_month":
+        return normalize.parseMonthYear(primaryCert.issueDate || "").month;
+      case "certification_issue_year":
+        return normalize.parseMonthYear(primaryCert.issueDate || "").year;
+      case "certification_expiration_date":
+        return String(primaryCert.expirationDate || "").trim();
+      case "certification_expiration_month":
+        return normalize.parseMonthYear(primaryCert.expirationDate || "").month;
+      case "certification_expiration_year":
+        return normalize.parseMonthYear(primaryCert.expirationDate || "").year;
+      case "language_name": {
+        const langList = Array.isArray(profile.languageProficiencies)
+          ? profile.languageProficiencies
+          : [];
+        const entry = langList[entryIndex];
+        return entry && entry.language ? String(entry.language).trim() : "";
+      }
+      case "language_fluent": {
+        const langList = Array.isArray(profile.languageProficiencies)
+          ? profile.languageProficiencies
+          : [];
+        const { language } = detectLanguageAndDimension(
+          [field.label, field.groupLabel, field.name, field.id].filter(Boolean).join(" ")
+        );
+        let entry = null;
+        if (language) {
+          entry =
+            langList.find(
+              (item) => item && item.language && normalize.areEquivalent(item.language, language)
+            ) || null;
+        }
+        if (!entry) {
+          entry = langList[entryIndex] || null;
+        }
+        if (!entry) return "";
+        const level = entry.general || entry.speaking || entry.reading || entry.writing || "";
+        return normalize.isFluentLanguageLevel(level) ? "Yes" : "No";
+      }
       case "language_proficiency": {
+        const langList = Array.isArray(profile.languageProficiencies)
+          ? profile.languageProficiencies
+          : [];
         const { language, dimension } = detectLanguageAndDimension(
           [field.label, field.groupLabel, field.name, field.id].filter(Boolean).join(" ")
         );
-        return normalize.resolveLanguageLevel(
-          profile.languageProficiencies || [],
-          language,
-          dimension
-        );
+        if (language) {
+          return normalize.resolveLanguageLevel(langList, language, dimension);
+        }
+        if (field.sectionType === "languages" && langList[entryIndex]) {
+          return normalize.resolveLanguageLevel(
+            [langList[entryIndex]],
+            langList[entryIndex].language,
+            dimension
+          );
+        }
+        return normalize.resolveLanguageLevel(langList, "English", dimension);
       }
       case "citizenship_work_auth":
         return normalize.resolveCitizenshipAnswer(
@@ -893,13 +1236,112 @@
 
   // ─── Control Filling & Undo Snapshot ──────────────────────────────────────
 
+  function isCheckboxChecked(el) {
+    if (!el) return false;
+    const tag = String(el.tagName || "").toUpperCase();
+    const type = String(el.type || (el.getAttribute && el.getAttribute("type")) || "").toLowerCase();
+    if (tag === "INPUT" && type === "checkbox") {
+      return Boolean(el.checked);
+    }
+    return String(el.getAttribute?.("aria-checked") || "").toLowerCase() === "true";
+  }
+
+  function findCheckboxLabel(el, doc) {
+    if (!el) return null;
+    if (el.id) {
+      const sel = `label[for="${el.id}"]`;
+      if (doc && typeof doc.querySelector === "function") {
+        const byFor = doc.querySelector(sel);
+        if (byFor) return byFor;
+      }
+      // Search element's local root (same-origin iframe or Shadow DOM)
+      let root = el;
+      while (root.parentElement) root = root.parentElement;
+      if (root && typeof root.querySelector === "function") {
+        const localFor = root.querySelector(sel);
+        if (localFor) return localFor;
+      }
+      if (doc) {
+        const deepFor = deepQuerySelectorAll(doc, sel)[0];
+        if (deepFor) return deepFor;
+      }
+    }
+    if (typeof el.closest === "function") {
+      return el.closest("label");
+    }
+    return null;
+  }
+
+  function setCheckboxState(el, desired, doc) {
+    if (!el || isSubmitControl(el)) return false;
+    const want = Boolean(desired);
+    if (isCheckboxChecked(el) === want) return true;
+
+    const tag = String(el.tagName || "").toUpperCase();
+    const type = String(el.type || (el.getAttribute && el.getAttribute("type")) || "").toLowerCase();
+    const isNativeCheckbox = tag === "INPUT" && type === "checkbox";
+
+    if (typeof el.focus === "function") {
+      el.focus();
+    }
+    safeInteractControl(el);
+    if (isCheckboxChecked(el) === want) {
+      dispatchInputEvents(el, ["input", "change", "blur"]);
+      return true;
+    }
+
+    if (isNativeCheckbox) {
+      // Fallback 1: click associated <label> (handles visually hidden React/styled checkboxes)
+      const label = findCheckboxLabel(el, doc);
+      if (label && !isSubmitControl(label)) {
+        safeInteractControl(label);
+        if (isCheckboxChecked(el) === want) {
+          dispatchInputEvents(el, ["input", "change", "blur"]);
+          return true;
+        }
+      }
+
+      // Fallback 2: native prototype checked setter + React _valueTracker reset to prev + bubbling events
+      const prev = Boolean(el.checked);
+      const proto = Object.getPrototypeOf(el);
+      const protoDesc = proto ? Object.getOwnPropertyDescriptor(proto, "checked") : null;
+      const htmlInputDesc =
+        typeof HTMLInputElement !== "undefined"
+          ? Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "checked")
+          : null;
+      const nativeCheckedSetter =
+        (protoDesc && protoDesc.set) || (htmlInputDesc && htmlInputDesc.set) || null;
+
+      if (nativeCheckedSetter) {
+        nativeCheckedSetter.call(el, want);
+      } else {
+        el.checked = want;
+      }
+
+      if (el._valueTracker && typeof el._valueTracker.setValue === "function") {
+        try {
+          el._valueTracker.setValue(String(prev));
+        } catch {
+          // Ignore readonly tracker
+        }
+      }
+
+      dispatchInputEvents(el, ["click", "input", "change", "blur"]);
+      return isCheckboxChecked(el) === want;
+    }
+
+    // Fallback for ARIA [role="checkbox"]: Space key activation (never fake via setAttribute alone)
+    dispatchInputEvents(el, ["keydown", "keyup"], { key: " " });
+    return isCheckboxChecked(el) === want;
+  }
+
   function readFieldCurrentValue(field) {
     if (field.kind === "radio_group") {
       const checked = field.elements.find((r) => Boolean(r.checked));
       return checked ? String(checked.value || "") : "";
     }
     if (field.kind === "checkbox") {
-      return field.el.checked ? "checked" : "";
+      return isCheckboxChecked(field.el) ? "checked" : "";
     }
     if (field.tag === "select") {
       return String(field.el.value || "");
@@ -926,7 +1368,7 @@
       return {
         field,
         kind: "checkbox",
-        checked: Boolean(field.el.checked),
+        checked: isCheckboxChecked(field.el),
       };
     }
     if (field.tag === "button") {
@@ -952,35 +1394,54 @@
     }
   }
 
-  function markOpenEndedReviewHighlight(el) {
-    if (!el || typeof el.setAttribute !== "function") return;
-    el.setAttribute("data-flowfru-filled", "true");
-    el.setAttribute("data-flowfru-review", "true");
-    if (el.style) {
-      el.style.outline = "2px solid #d97706";
-      el.style.backgroundColor = "#fffbeb";
-    }
-  }
-
   function clearFieldHighlight(el) {
     if (!el || typeof el.removeAttribute !== "function") return;
     el.removeAttribute("data-flowfru-filled");
-    el.removeAttribute("data-flowfru-review");
     if (el.style) {
       el.style.outline = "";
       el.style.backgroundColor = "";
     }
   }
 
+  function isWorkdaySearchBox(el) {
+    if (!el || typeof el.getAttribute !== "function") return false;
+    const autoId = String(el.getAttribute("data-automation-id") || "");
+    if (/^searchBox$/i.test(autoId)) return true;
+    if (typeof el.closest === "function" && el.closest('[data-automation-id="multiSelectContainer"]')) {
+      return true;
+    }
+    return false;
+  }
+
+  function getComboboxSelectionContainer(el) {
+    if (!el || typeof el.closest !== "function") return null;
+    return (
+      el.closest('[data-automation-id="multiSelectContainer"]') ||
+      el.closest(".select__control") ||
+      null
+    );
+  }
+
+  function readContainerSelections(container) {
+    if (!container || typeof container.querySelectorAll !== "function") return [];
+    const pills = container.querySelectorAll(
+      '[data-automation-id="selectedItem"], .select__single-value, .select__multi-value__label'
+    );
+    return Array.from(pills)
+      .map((node) => readElementText(node))
+      .filter(Boolean);
+  }
+
   function isCustomCombobox(el, doc) {
     if (!el || typeof el.getAttribute !== "function") return false;
-    if (isSubmitControl(el)) return false;
+    if (isSubmitControl(el) || isNextStepButton(el) || isSectionAddButton(el)) return false;
     const tag = String(el.tagName || "").toLowerCase();
     if (tag === "select") return false;
     const role = String(el.getAttribute("role") || "").toLowerCase();
     if (role === "combobox" || role === "listbox") return true;
     const hasPopup = String(el.getAttribute("aria-haspopup") || "").toLowerCase();
     if (hasPopup === "listbox" || hasPopup === "menu") return true;
+    if (tag === "button" && el.getAttribute("aria-expanded") !== null) return true;
     const cls = String(el.className || "");
     if (
       /\b(?:oj-select-single|oj-combobox-one|oj-select|sapMSelect|sapMComboBox)\b/.test(cls) ||
@@ -989,9 +1450,10 @@
       return true;
     }
     const autoId = String(el.getAttribute("data-automation-id") || "");
-    if (autoId && /(?:dropdown|select|prompt|listbox)/i.test(autoId) && tag !== "li") {
+    if (autoId && /(?:dropdown|select|prompt|listbox|searchBox)/i.test(autoId) && tag !== "li") {
       return true;
     }
+    if (isWorkdaySearchBox(el)) return true;
     const controls = String(el.getAttribute("aria-controls") || "").trim();
     if (controls && doc && typeof doc.getElementById === "function") {
       for (const id of controls.split(/\s+/)) {
@@ -1022,15 +1484,46 @@
     return { handled: false, bridgeAttempted: Boolean(bridgeRes) };
   }
 
-  const CUSTOM_OPTION_SELECTOR =
-    '[role="option"], [role="menuitem"], .oj-listbox-result, .sapMSelectListItem, [data-automation-id*="promptOption"]';
+  const CUSTOM_OPTION_SELECTOR = [
+    '[role="option"]',
+    '[role="menuitem"]',
+    '[role="menuitemradio"]',
+    '[data-automation-id="promptOption"]',
+    '[data-automation-id="promptLeafNode"]',
+    '[data-automation-id="menuItem"]',
+    '[data-automation-id*="promptOption"]',
+    ".select__option",
+    ".oj-listbox-result",
+    ".oj-select-choice",
+    ".sapMSelectListItem",
+    ".sapMSLI",
+    "spl-select-option",
+    "spl-dropdown-item",
+    "spl-custom-option",
+  ].join(", ");
+
+  const LOADING_INDICATOR_SELECTOR =
+    '[data-automation-id*="loading"], .select__menu-notice--loading, [aria-busy="true"]';
+
+  function hasVisibleLoadingIndicator(doc) {
+    if (!doc) return false;
+    return deepQuerySelectorAll(doc, LOADING_INDICATOR_SELECTOR).some((node) =>
+      isElementVisible(node)
+    );
+  }
 
   function collectComboboxOptions(el, doc) {
     const options = [];
     const seen = new Set();
     const addOption = (opt) => {
       if (!opt || seen.has(opt)) return;
-      if (opt.disabled || opt.getAttribute?.("aria-disabled") === "true") return;
+      if (
+        opt.disabled ||
+        opt.getAttribute?.("aria-disabled") === "true" ||
+        (opt.classList && opt.classList.contains("select__option--is-disabled"))
+      ) {
+        return;
+      }
       if (isSubmitControl(opt)) return;
       if (!isElementVisible(opt)) return;
       seen.add(opt);
@@ -1062,7 +1555,9 @@
   }
 
   function selectMatchedComboboxOption(field, targetVal, options, hintTables) {
-    if (!Array.isArray(options) || options.length === 0) return false;
+    if (!Array.isArray(options) || options.length === 0) {
+      return { matched: false, committed: false };
+    }
     const optTexts = options.map(
       (o) =>
         readElementText(o) ||
@@ -1075,6 +1570,19 @@
     let matchIdx = -1;
     if (targetVal === "__FIRST_VALID_OPTION__") {
       matchIdx = optTexts.findIndex((t) => t && !PLACEHOLDER_OPTION_PATTERN.test(t));
+    } else if (field.semantic === "degree" && typeof normalize.matchDegreeOption === "function") {
+      matchIdx = normalize.matchDegreeOption(optTexts, targetVal);
+      if (matchIdx < 0) {
+        matchIdx = normalize.matchDegreeOption(optValues, targetVal);
+      }
+    } else if (
+      field.semantic === "field_of_study" &&
+      typeof normalize.matchFieldOfStudyOption === "function"
+    ) {
+      matchIdx = normalize.matchFieldOfStudyOption(optTexts, targetVal);
+      if (matchIdx < 0) {
+        matchIdx = normalize.matchFieldOfStudyOption(optValues, targetVal);
+      }
     } else {
       matchIdx = normalize.normalizedMatch(optTexts, targetVal, hintTables);
       if (matchIdx < 0) {
@@ -1085,17 +1593,34 @@
         matchIdx = optTexts.findIndex((t) => t.toLowerCase() === targetLower);
       }
     }
-    if (matchIdx < 0) return false;
+    if (matchIdx < 0) return { matched: false, committed: false };
 
     const chosenOption = options[matchIdx];
     const chosenText = optTexts[matchIdx] || targetVal;
+    const container = getComboboxSelectionContainer(field.el);
+    const beforeSelections = readContainerSelections(container);
+
     safeInteractControl(chosenOption);
-    if (field.tag === "input" && String(field.el.value || "").trim() !== chosenText) {
+
+    const afterSelections = readContainerSelections(container);
+    const committedViaContainer =
+      afterSelections.length > beforeSelections.length ||
+      afterSelections.some((s) => normalize.cleanKey(s) === normalize.cleanKey(chosenText));
+
+    if (
+      field.tag === "input" &&
+      !committedViaContainer &&
+      !container &&
+      String(field.el.value || "").trim() !== chosenText
+    ) {
       setNativeValue(field.el, chosenText);
     }
-    dispatchInputEvents(field.el, ["change", "blur"]);
-    markFieldHighlighted(field.el);
-    return true;
+    const committed = container ? committedViaContainer : true;
+    if (committed) {
+      dispatchInputEvents(field.el, ["change", "blur"]);
+      markFieldHighlighted(field.el);
+    }
+    return { matched: true, committed, chosenOption, chosenText };
   }
 
   function prepareCustomComboboxInteraction(field, targetVal) {
@@ -1106,25 +1631,40 @@
     safeInteractControl(field.el);
     if (field.tag === "input") {
       setNativeValue(field.el, targetVal);
-      dispatchInputEvents(field.el, ["keydown", "input", "keyup"], { key: targetVal.slice(-1) || "Unidentified" });
+      dispatchInputEvents(field.el, ["keydown", "input", "keyup"], {
+        key: targetVal.slice(-1) || "Unidentified",
+      });
+      // Workday searchBox prompts require Enter to issue their async backend search RPC
+      if (isWorkdaySearchBox(field.el)) {
+        dispatchInputEvents(field.el, ["keydown", "keyup"], { key: "Enter" });
+      }
     }
     return true;
   }
 
-  function finalizeComboboxFallback(field, targetVal) {
-    if (field.tag === "button") return false;
+  function dismissUnmatchedCombobox(field, previousValue = "") {
     if (field.tag === "input" || field.isContentEditable) {
-      setNativeValue(field.el, targetVal);
+      setNativeValue(field.el, previousValue);
+      dispatchInputEvents(field.el, ["input"]);
     }
-    dispatchInputEvents(field.el, ["keydown", "input", "keyup"], { key: "Enter" });
-    dispatchInputEvents(field.el, ["change", "blur"]);
-    markFieldHighlighted(field.el);
-    return true;
+    dispatchInputEvents(field.el, ["keydown", "keyup"], { key: "Escape" });
+    dispatchInputEvents(field.el, ["blur"]);
+    clearFieldHighlight(field.el);
+    return false;
   }
 
-  function waitForComboboxOptions(el, doc, { timeoutMs = 450, pollIntervalMs = 15 } = {}) {
-    const immediate = collectComboboxOptions(el, doc);
-    if (immediate.length > 0) return Promise.resolve(immediate);
+  function waitForComboboxOptions(
+    el,
+    doc,
+    { timeoutMs = 2000, pollIntervalMs = 20, excludeElements = null } = {}
+  ) {
+    const filterFound = (list) =>
+      excludeElements ? list.filter((opt) => !excludeElements.has(opt)) : list;
+
+    const immediate = filterFound(collectComboboxOptions(el, doc));
+    if (immediate.length > 0 && !hasVisibleLoadingIndicator(doc)) {
+      return Promise.resolve(immediate);
+    }
 
     return new Promise((resolve) => {
       const startedAt = Date.now();
@@ -1147,24 +1687,27 @@
       };
 
       const check = () => {
-        const found = collectComboboxOptions(el, doc);
-        if (found.length > 0) {
+        const loading = hasVisibleLoadingIndicator(doc);
+        const found = filterFound(collectComboboxOptions(el, doc));
+        if (found.length > 0 && !loading) {
           finish(found);
           return;
         }
         if (Date.now() - startedAt >= timeoutMs) {
-          finish([]);
+          finish(found);
           return;
         }
         timer = setTimeout(check, pollIntervalMs);
       };
 
-      const ObserverCtor = (doc && doc.defaultView && doc.defaultView.MutationObserver) ||
+      const ObserverCtor =
+        (doc && doc.defaultView && doc.defaultView.MutationObserver) ||
         (typeof MutationObserver !== "undefined" ? MutationObserver : null);
       if (ObserverCtor && doc && doc.body) {
         try {
           observer = new ObserverCtor(() => {
-            const found = collectComboboxOptions(el, doc);
+            if (hasVisibleLoadingIndicator(doc)) return;
+            const found = filterFound(collectComboboxOptions(el, doc));
             if (found.length > 0) finish(found);
           });
           observer.observe(doc.body, { childList: true, subtree: true });
@@ -1175,6 +1718,11 @@
 
       timer = setTimeout(check, pollIntervalMs);
     });
+  }
+
+  function sleepMs(ms) {
+    if (!ms || ms <= 0) return Promise.resolve();
+    return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
   function applySimpleFieldValue(field, targetVal, hintTables, activeDoc) {
@@ -1200,11 +1748,12 @@
 
     if (field.kind === "checkbox") {
       const wantsChecked = normalize.areEquivalent(targetVal, "yes");
-      if (field.el.checked === wantsChecked) return false;
-      field.el.checked = wantsChecked;
-      dispatchInputEvents(field.el, ["input", "change", "blur"]);
-      markFieldHighlighted(field.el);
-      return true;
+      if (isCheckboxChecked(field.el) === wantsChecked) return false;
+      const toggled = setCheckboxState(field.el, wantsChecked, activeDoc || field._doc);
+      if (toggled) {
+        markFieldHighlighted(field.el);
+      }
+      return toggled;
     }
 
     if (field.tag === "select") {
@@ -1243,7 +1792,7 @@
     return true;
   }
 
-  function applyArrayChipValues(field, items, docOverride, asyncMode) {
+  function applyArrayChipValues(field, items, docOverride, asyncMode, options = {}) {
     const cleanItems = items.map((s) => String(s || "").trim()).filter(Boolean);
     if (cleanItems.length === 0) return asyncMode ? Promise.resolve(false) : false;
 
@@ -1257,38 +1806,62 @@
         markFieldHighlighted(field.el);
         return true;
       }
-      return applyValueToField(field, cleanItems.join(", "), docOverride);
+      return applyValueToField(field, cleanItems.join(", "), docOverride, options);
     }
+
+    const chipDelayMs =
+      typeof options.chipDelayMs === "number" && options.chipDelayMs >= 0
+        ? options.chipDelayMs
+        : 60;
+    const comboboxTimeoutMs =
+      typeof options.comboboxTimeoutMs === "number" && options.comboboxTimeoutMs > 0
+        ? options.comboboxTimeoutMs
+        : 1000;
 
     return (async () => {
       if (field.tag === "input") {
-        for (const item of cleanItems) {
-          if (isCustomCombobox(field.el, docOverride)) {
+        let addedCount = 0;
+        const isCombo = isCustomCombobox(field.el, docOverride);
+        for (let i = 0; i < cleanItems.length; i++) {
+          const item = cleanItems[i];
+          if (i > 0 && chipDelayMs > 0) {
+            await sleepMs(chipDelayMs);
+          }
+          if (isCombo) {
             if (!prepareCustomComboboxInteraction(field, item)) continue;
-            const opts = await waitForComboboxOptions(field.el, docOverride, { timeoutMs: 120 });
-            if (!selectMatchedComboboxOption(field, item, opts, [])) {
-              dispatchInputEvents(field.el, ["keydown", "input", "keyup"], { key: "Enter" });
+            const opts = await waitForComboboxOptions(field.el, docOverride, {
+              timeoutMs: comboboxTimeoutMs,
+            });
+            if (selectMatchedComboboxOption(field, item, opts, []).matched) {
+              addedCount += 1;
+            } else {
+              dismissUnmatchedCombobox(field, "");
             }
           } else {
             setNativeValue(field.el, item);
             dispatchInputEvents(field.el, ["keydown", "input", "keyup"], { key: "Enter" });
+            addedCount += 1;
           }
         }
-        dispatchInputEvents(field.el, ["change", "blur"]);
-        markFieldHighlighted(field.el);
-        return true;
+        if (addedCount > 0) {
+          dispatchInputEvents(field.el, ["change", "blur"]);
+          markFieldHighlighted(field.el);
+          return true;
+        }
+        return false;
       }
-      return applyValueToFieldAsync(field, cleanItems.join(", "), docOverride);
+      return applyValueToFieldAsync(field, cleanItems.join(", "), docOverride, options);
     })();
   }
 
-  function applyValueToField(field, rawValue, docOverride) {
+  function applyValueToField(field, rawValue, docOverride, options = {}) {
     if (Array.isArray(rawValue)) {
       return applyArrayChipValues(
         field,
         rawValue,
         docOverride || field._doc || (typeof document !== "undefined" ? document : null),
-        false
+        false,
+        options
       );
     }
     const targetVal = String(rawValue ?? "").trim();
@@ -1304,28 +1877,33 @@
     ]);
 
     if (isCustomCombobox(field.el, activeDoc)) {
+      const previousValue =
+        field.tag === "input" || field.isContentEditable
+          ? String(field.isContentEditable ? field.el.textContent || "" : field.el.value || "")
+          : "";
       const bridgeAttempt = tryMainWorldDropdownSelect(field, targetVal, activeDoc);
       if (bridgeAttempt.handled) return true;
       if (!bridgeAttempt.bridgeAttempted && !prepareCustomComboboxInteraction(field, targetVal)) {
         return false;
       }
-      const options = collectComboboxOptions(field.el, activeDoc);
-      if (selectMatchedComboboxOption(field, targetVal, options, hintTables)) {
+      const optionsFound = collectComboboxOptions(field.el, activeDoc);
+      if (selectMatchedComboboxOption(field, targetVal, optionsFound, hintTables).matched) {
         return true;
       }
-      return finalizeComboboxFallback(field, targetVal);
+      return dismissUnmatchedCombobox(field, previousValue);
     }
 
     return applySimpleFieldValue(field, targetVal, hintTables, activeDoc);
   }
 
-  async function applyValueToFieldAsync(field, rawValue, docOverride) {
+  async function applyValueToFieldAsync(field, rawValue, docOverride, options = {}) {
     if (Array.isArray(rawValue)) {
       return applyArrayChipValues(
         field,
         rawValue,
         docOverride || field._doc || (typeof document !== "undefined" ? document : null),
-        true
+        true,
+        options
       );
     }
     const targetVal = String(rawValue ?? "").trim();
@@ -1341,19 +1919,186 @@
     ]);
 
     if (isCustomCombobox(field.el, activeDoc)) {
-      const bridgeAttempt = tryMainWorldDropdownSelect(field, targetVal, activeDoc);
-      if (bridgeAttempt.handled) return true;
-      if (!bridgeAttempt.bridgeAttempted && !prepareCustomComboboxInteraction(field, targetVal)) {
-        return false;
+      const previousValue =
+        field.tag === "input" || field.isContentEditable
+          ? String(field.isContentEditable ? field.el.textContent || "" : field.el.value || "")
+          : "";
+      const timeoutMs =
+        typeof options.comboboxTimeoutMs === "number" && options.comboboxTimeoutMs > 0
+          ? options.comboboxTimeoutMs
+          : 2000;
+
+      const queries =
+        field.tag === "input" &&
+        field.semantic === "field_of_study" &&
+        typeof normalize.buildFieldOfStudyQueries === "function"
+          ? normalize.buildFieldOfStudyQueries(targetVal)
+          : [targetVal];
+
+      for (let qi = 0; qi < queries.length; qi++) {
+        const query = queries[qi];
+        if (qi === 0) {
+          const bridgeAttempt = tryMainWorldDropdownSelect(field, query, activeDoc);
+          if (bridgeAttempt.handled) return true;
+          if (!bridgeAttempt.bridgeAttempted) {
+            if (!prepareCustomComboboxInteraction(field, query)) {
+              return false;
+            }
+          } else if (field.tag === "input" && isWorkdaySearchBox(field.el)) {
+            dispatchInputEvents(field.el, ["keydown", "keyup"], { key: "Enter" });
+          }
+        } else {
+          if (!prepareCustomComboboxInteraction(field, query)) {
+            break;
+          }
+        }
+
+        const optionsFound = await waitForComboboxOptions(field.el, activeDoc, { timeoutMs });
+        const picked = selectMatchedComboboxOption(field, targetVal, optionsFound, hintTables);
+        if (picked.matched) {
+          if (picked.committed) return true;
+          // Workday hierarchical prompt: clicking a category node may expand child promptLeafNode items
+          const leafTimeout = Math.min(timeoutMs, 350);
+          const leafOptions = await waitForComboboxOptions(field.el, activeDoc, {
+            timeoutMs: leafTimeout,
+            excludeElements: new Set([picked.chosenOption]),
+          });
+          const leafNodes = leafOptions.filter(
+            (opt) =>
+              String(opt.getAttribute?.("data-automation-id") || "").toLowerCase() === "promptleafnode"
+          );
+          const nextCandidates = leafNodes.length > 0 ? leafNodes : leafOptions;
+          if (nextCandidates.length > 0) {
+            const leafPick = selectMatchedComboboxOption(field, targetVal, nextCandidates, hintTables);
+            if (leafPick.matched && leafPick.committed) return true;
+            // Fallback to first leaf node under the already-matched category
+            if (!leafPick.matched && leafNodes.length > 0) {
+              const container = getComboboxSelectionContainer(field.el);
+              const before = readContainerSelections(container);
+              safeInteractControl(leafNodes[0]);
+              const after = readContainerSelections(container);
+              if (after.length > before.length) {
+                dispatchInputEvents(field.el, ["change", "blur"]);
+                markFieldHighlighted(field.el);
+                return true;
+              }
+            }
+          }
+          const container = getComboboxSelectionContainer(field.el);
+          if (readContainerSelections(container).length > 0) {
+            dispatchInputEvents(field.el, ["change", "blur"]);
+            markFieldHighlighted(field.el);
+            return true;
+          }
+        }
       }
-      const options = await waitForComboboxOptions(field.el, activeDoc);
-      if (selectMatchedComboboxOption(field, targetVal, options, hintTables)) {
-        return true;
-      }
-      return finalizeComboboxFallback(field, targetVal);
+
+      return dismissUnmatchedCombobox(field, previousValue);
     }
 
     return applySimpleFieldValue(field, targetVal, hintTables, activeDoc);
+  }
+
+  const ATS_ERROR_BANNER_SELECTOR = [
+    '[data-automation-id="errorBanner"]',
+    '[data-automation-id="errorMessage"]',
+    '[data-automation-id="pageError"]',
+    '[data-automation-id="validationErrorMessage"]',
+    '[role="alert"]',
+    ".error-banner",
+    ".alert-danger",
+    ".alert-error",
+  ].join(", ");
+
+  const WORKDAY_VPS_CODE_PATTERN = /\bVPS\|[A-Za-z0-9._-]+/i;
+
+  const ATS_ALERT_ERROR_TEXT_PATTERN =
+    /\b(vps\||something\s+went\s+wrong|error\s+code|error\b|failed|unable\s+to|invalid|required|unexpected|please\s+select\s+a\s+valid|cannot\s+be\s+empty|could\s+not)\b/i;
+
+  function detectAtsErrorBanners(doc) {
+    if (!doc) return [];
+    const nodes = deepQuerySelectorAll(doc, ATS_ERROR_BANNER_SELECTOR);
+    const errors = [];
+    const seen = new Set();
+
+    for (const node of nodes) {
+      if (!node || !isElementVisible(node)) continue;
+      const text = readElementText(node);
+      if (!text) continue;
+      const autoId = String(node.getAttribute?.("data-automation-id") || "").toLowerCase();
+      const isExplicitBanner =
+        autoId === "errorbanner" ||
+        autoId === "errormessage" ||
+        autoId === "pageerror" ||
+        autoId === "validationerrormessage";
+      const vpsMatch = text.match(WORKDAY_VPS_CODE_PATTERN);
+      if (!isExplicitBanner && !vpsMatch && !ATS_ALERT_ERROR_TEXT_PATTERN.test(text)) {
+        continue;
+      }
+      const key = normalize.cleanKey(text);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      errors.push({
+        code: vpsMatch ? vpsMatch[0] : null,
+        message: text,
+        isWorkdayVps: Boolean(vpsMatch),
+      });
+    }
+
+    return errors;
+  }
+
+  function verifyFieldPersisted(field, targetVal, snapshot, activeDoc) {
+    if (Array.isArray(targetVal)) {
+      return true;
+    }
+    if (field.kind === "radio_group") {
+      return field.elements.some((r) => Boolean(r.checked));
+    }
+    if (field.kind === "checkbox") {
+      const wantsChecked = normalize.areEquivalent(targetVal, "yes");
+      return isCheckboxChecked(field.el) === wantsChecked;
+    }
+    if (field.tag === "select") {
+      return String(field.el.value || "").trim().length > 0;
+    }
+    if (field.tag === "button") {
+      const text = readElementText(field.el);
+      return Boolean(text) && !PLACEHOLDER_OPTION_PATTERN.test(text);
+    }
+    if (isCustomCombobox(field.el, activeDoc)) {
+      const container = getComboboxSelectionContainer(field.el);
+      if (readContainerSelections(container).length > 0) return true;
+      return readFieldCurrentValue(field).trim().length > 0;
+    }
+    const actual = readFieldCurrentValue(field).trim();
+    if (!actual) return false;
+    if (
+      snapshot &&
+      snapshot.kind === "value" &&
+      snapshot.value &&
+      normalize.cleanKey(snapshot.value) !== normalize.cleanKey(targetVal) &&
+      actual === String(snapshot.value).trim()
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  function collectActiveAtsErrors(doc, baselineMessages) {
+    const current = detectAtsErrorBanners(doc);
+    return current.filter(
+      (err) => err.isWorkdayVps || !baselineMessages.has(normalize.cleanKey(err.message))
+    );
+  }
+
+  function formatAtsErrorSummary(atsErrors) {
+    if (!Array.isArray(atsErrors) || atsErrors.length === 0) return undefined;
+    const vps = atsErrors.find((e) => e.isWorkdayVps);
+    if (vps) {
+      return `Workday error detected (${vps.code}): ${vps.message}`;
+    }
+    return `ATS error detected: ${atsErrors[0].message}`;
   }
 
   function restoreFieldSnapshot(snapshot) {
@@ -1366,9 +2111,8 @@
       return;
     }
     if (snapshot.kind === "checkbox") {
-      snapshot.field.el.checked = Boolean(snapshot.checked);
+      setCheckboxState(snapshot.field.el, Boolean(snapshot.checked), snapshot.field._doc);
       clearFieldHighlight(snapshot.field.el);
-      dispatchInputEvents(snapshot.field.el, ["input", "change", "blur"]);
       return;
     }
     if (snapshot.kind === "button_text") {
@@ -1575,19 +2319,258 @@
     }
   }
 
+  // ─── Repeatable Section & Entry-Block Context Detection ───────────────────
+
+  const SECTION_CONFIGS = [
+    {
+      type: "experience",
+      sectionSelector:
+        '[data-automation-id="workExperienceSection"], [data-automation-id*="workExperienceSection"], [data-section="experience"], oc-experience',
+      blockSelector:
+        '[data-automation-id^="workExperience-"], [data-automation-id="workExperiencePanel"], [data-automation-id="panelSetRow"], oc-experience-entry, [data-entry-index], .work-experience-entry, .experience-entry, .repeatable-entry',
+      headingPattern: /\b(work\s*experience|employment\s*history|professional\s*experience|experiencia\s*laboral)\b/i,
+    },
+    {
+      type: "education",
+      sectionSelector:
+        '[data-automation-id="educationSection"], [data-automation-id*="educationSection"], [data-section="education"], oc-education',
+      blockSelector:
+        '[data-automation-id^="education-"], [data-automation-id="educationPanel"], [data-automation-id="panelSetRow"], oc-education-entry, [data-entry-index], .education-entry, .repeatable-entry',
+      headingPattern: /\b(education|academic\s*background|educaci[oó]n|formaci[oó]n)\b/i,
+    },
+    {
+      type: "certifications",
+      sectionSelector:
+        '[data-automation-id="certificationSection"], [data-automation-id="licenseSection"], [data-automation-id*="certificationSection"], [data-section="certifications"], [data-section="certification"]',
+      blockSelector:
+        '[data-automation-id^="certification-"], [data-automation-id^="license-"], [data-automation-id="certificationPanel"], [data-automation-id="panelSetRow"], [data-entry-index], .certification-entry, .license-entry, .repeatable-entry',
+      headingPattern: /\b(certifications?|licenses?(?:\s*(?:&|and)\s*certifications?)?|certificaciones?)\b/i,
+    },
+    {
+      type: "languages",
+      sectionSelector:
+        '[data-automation-id="languageSection"], [data-automation-id*="languageSection"], [data-section="languages"], [data-section="language"]',
+      blockSelector:
+        '[data-automation-id^="language-"], [data-automation-id="languageRow"], [data-automation-id="languagePanel"], [data-automation-id="panelSetRow"], [role="row"], [data-entry-index], .language-entry, .repeatable-entry',
+      headingPattern: /\b(languages?|idiomas?)\b/i,
+    },
+  ];
+
+  function getDirectHeadingText(container) {
+    if (!container || typeof container.querySelector !== "function") return "";
+    const heading = container.querySelector('h1, h2, h3, h4, legend, [role="heading"]');
+    return heading ? readElementText(heading) : "";
+  }
+
+  function findSectionEntryBlocks(sectionRoot, config) {
+    if (!sectionRoot || !config) return [];
+    const matched = deepQuerySelectorAll(sectionRoot, config.blockSelector).filter(
+      (node) => node !== sectionRoot && isElementVisible(node)
+    );
+    // Keep only outermost blocks (avoid nested matches inside a block)
+    return matched.filter(
+      (candidate) => !matched.some((other) => other !== candidate && isAncestorOf(other, candidate))
+    );
+  }
+
+  function isAncestorOf(potentialAncestor, node) {
+    let cur = node && node.parentElement;
+    while (cur) {
+      if (cur === potentialAncestor) return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
+  function detectSectionEntryContext(el) {
+    if (!el) return { sectionType: null, entryIndex: 0, sectionRoot: null, entryBlock: null };
+
+    for (const config of SECTION_CONFIGS) {
+      let sectionRoot = null;
+      if (typeof el.closest === "function") {
+        try {
+          sectionRoot = el.closest(config.sectionSelector);
+        } catch {
+          sectionRoot = null;
+        }
+      }
+      if (!sectionRoot) {
+        let cur = el.parentElement;
+        while (cur) {
+          const tag = String(cur.tagName || "").toUpperCase();
+          if (tag === "SECTION" || tag === "FIELDSET") {
+            const heading = getDirectHeadingText(cur);
+            if (heading && config.headingPattern.test(heading)) {
+              sectionRoot = cur;
+              break;
+            }
+          }
+          cur = cur.parentElement;
+        }
+      }
+      if (!sectionRoot) continue;
+
+      const blocks = findSectionEntryBlocks(sectionRoot, config);
+      let entryBlock = null;
+      let entryIndex = 0;
+      for (let i = 0; i < blocks.length; i++) {
+        if (blocks[i] === el || isAncestorOf(blocks[i], el)) {
+          entryBlock = blocks[i];
+          entryIndex = i;
+          break;
+        }
+      }
+      return {
+        sectionType: config.type,
+        entryIndex,
+        sectionRoot,
+        entryBlock,
+      };
+    }
+
+    return { sectionType: null, entryIndex: 0, sectionRoot: null, entryBlock: null };
+  }
+
+  const ADD_ANOTHER_TEXT_PATTERN =
+    /^(?:\+\s*)?(?:add(?:\s+another)?(?:\s+(?:work\s+experience|experience|education|language|certification|license|entry|row|position|item))?|agregar(?:\s+otro)?(?:\s+(?:experiencia|educaci[oó]n|idioma|certificaci[oó]n))?)$/i;
+
+  const ADD_BUTTON_AUTOID_PATTERN =
+    /^(?:add-button|add\s*another|add|panelsetaddbutton|addexperience|addeducation|addlanguage|addcertification)$/i;
+
+  function isSectionAddButton(el) {
+    if (!el || el.disabled || !isElementVisible(el)) return false;
+    if (isSubmitControl(el) || isNextStepButton(el)) return false;
+    const tag = String(el.tagName || "").toUpperCase();
+    const role = String(el.getAttribute?.("role") || "").toLowerCase();
+    if (tag !== "BUTTON" && tag !== "A" && role !== "button") return false;
+    const autoId = String(el.getAttribute?.("data-automation-id") || "").trim();
+    if (autoId && ADD_BUTTON_AUTOID_PATTERN.test(autoId)) return true;
+    const text = String(
+      readElementText(el) || el.getAttribute?.("aria-label") || ""
+    ).trim();
+    return Boolean(text) && ADD_ANOTHER_TEXT_PATTERN.test(text);
+  }
+
+  function findSectionRoots(doc, config) {
+    if (!doc || !config) return [];
+    const roots = [];
+    const seen = new Set();
+    const addRoot = (node) => {
+      if (!node || seen.has(node) || !isElementVisible(node)) return;
+      seen.add(node);
+      roots.push(node);
+    };
+
+    for (const match of deepQuerySelectorAll(doc, config.sectionSelector)) {
+      addRoot(match);
+    }
+    if (roots.length === 0) {
+      for (const candidate of deepQuerySelectorAll(doc, "section, fieldset")) {
+        const heading = getDirectHeadingText(candidate);
+        if (heading && config.headingPattern.test(heading)) {
+          addRoot(candidate);
+        }
+      }
+    }
+    return roots;
+  }
+
+  function findSectionAddButton(sectionRoot) {
+    if (!sectionRoot) return null;
+    const buttons = deepQuerySelectorAll(sectionRoot, 'button, a, [role="button"]');
+    return buttons.find((btn) => isSectionAddButton(btn)) || null;
+  }
+
+  function getRepeatableSectionItemCount(sectionType, profilePayload) {
+    const profile = (profilePayload && profilePayload.profile) || profilePayload || {};
+    const career = profile.syncedCareer || {};
+    let count = 0;
+    if (sectionType === "experience") {
+      count = Array.isArray(career.experience) ? career.experience.length : 0;
+    } else if (sectionType === "education") {
+      count = Array.isArray(career.education) ? career.education.length : 0;
+    } else if (sectionType === "certifications") {
+      count = Array.isArray(career.certifications) ? career.certifications.length : 0;
+    } else if (sectionType === "languages") {
+      count = Array.isArray(profile.languageProficiencies)
+        ? profile.languageProficiencies.length
+        : 0;
+    }
+    return Math.min(count, 15);
+  }
+
+  function blockHasInteractiveControl(block) {
+    if (!block) return false;
+    return deepQuerySelectorAll(block, FIELD_SELECTORS).some(
+      (ctrl) => !ctrl.disabled && !isSubmitControl(ctrl)
+    );
+  }
+
+  function waitForNewSectionBlock(
+    sectionRoot,
+    config,
+    beforeBlocks,
+    { timeoutMs = 2500, pollIntervalMs = 20 } = {}
+  ) {
+    const findNew = () => {
+      const current = findSectionEntryBlocks(sectionRoot, config);
+      return (
+        current.find(
+          (block) => !beforeBlocks.has(block) && blockHasInteractiveControl(block)
+        ) || null
+      );
+    };
+
+    const immediate = findNew();
+    if (immediate) return Promise.resolve(immediate);
+
+    return new Promise((resolve) => {
+      const startedAt = Date.now();
+      let settled = false;
+      let timer = null;
+
+      const finish = (block) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        resolve(block);
+      };
+
+      const check = () => {
+        const found = findNew();
+        if (found) {
+          finish(found);
+          return;
+        }
+        if (Date.now() - startedAt >= timeoutMs) {
+          finish(null);
+          return;
+        }
+        timer = setTimeout(check, pollIntervalMs);
+      };
+
+      timer = setTimeout(check, pollIntervalMs);
+    });
+  }
+
   // ─── Form Scanning ────────────────────────────────────────────────────────
 
   const FIELD_SELECTORS =
-    'input, select, textarea, [contenteditable="true"], [role="combobox"], [role="textbox"], [aria-haspopup="listbox"], [aria-haspopup="menu"], .oj-select-single, .oj-combobox-one, .sapMSelect, .sapMComboBox';
+    'input, select, textarea, [contenteditable="true"], [role="combobox"], [role="textbox"], [role="checkbox"], [aria-haspopup="listbox"], [aria-haspopup="menu"], button[aria-expanded], button[data-automation-id*="select"], button[data-automation-id*="dropdown"], .oj-select-single, .oj-combobox-one, .sapMSelect, .sapMComboBox';
 
   function scanFormFields(doc, url, options = {}) {
     const effectiveUrl = url || (doc && doc.location && doc.location.href) || "";
     const adapter = options.adapter || atsAdapters.detectAtsAdapter(effectiveUrl, doc);
-    const formRoot = (adapter && typeof adapter.getFormRoot === "function" && adapter.getFormRoot(doc)) || doc;
+    const scopeRoot = options.scopeRoot || null;
+    const sectionOverride = options.sectionOverride || null;
+    const formRoot =
+      scopeRoot ||
+      (adapter && typeof adapter.getFormRoot === "function" && adapter.getFormRoot(doc)) ||
+      doc;
 
     const elements = deepQuerySelectorAll(formRoot, FIELD_SELECTORS);
-    // Also scan full doc if formRoot missed shadow/iframe siblings (e.g. embedded frames)
-    if (formRoot !== doc && doc) {
+    // Also scan full doc if formRoot missed shadow/iframe siblings (only when not block-scoped)
+    if (!scopeRoot && formRoot !== doc && doc) {
       for (const extra of deepQuerySelectorAll(doc, FIELD_SELECTORS)) {
         if (!elements.includes(extra)) elements.push(extra);
       }
@@ -1615,9 +2598,16 @@
       }
 
       // ATS platforms (Workday, Greenhouse, Lever, Ashby) routinely hide <input type="file">
-      // visually behind custom dropzones/buttons — always keep non-disabled file inputs discoverable.
+      // and styled <input type="checkbox"> visually behind custom dropzones or <label> elements.
       const isFileInput = tag === "input" && type === "file";
-      if (!isFileInput && !isElementVisible(el)) continue;
+      const isRoleCheckbox =
+        String((el.getAttribute && el.getAttribute("role")) || "").toLowerCase() === "checkbox";
+      const hasVisibleCheckboxLabel =
+        tag === "input" &&
+        type === "checkbox" &&
+        Boolean(findCheckboxLabel(el, doc)) &&
+        isElementVisible(findCheckboxLabel(el, doc));
+      if (!isFileInput && !hasVisibleCheckboxLabel && !isElementVisible(el)) continue;
 
       if (type === "radio") {
         const groupName = el.name || el.id || `radio_${fieldCounter}`;
@@ -1664,9 +2654,15 @@
         continue;
       }
 
+      const sectionCtx = sectionOverride || detectSectionEntryContext(el);
       const field = {
         fieldId: `ff_${++fieldCounter}`,
-        kind: type === "checkbox" ? "checkbox" : tag === "select" ? "select" : "input",
+        kind:
+          type === "checkbox" || isRoleCheckbox
+            ? "checkbox"
+            : tag === "select"
+              ? "select"
+              : "input",
         el,
         elements: [el],
         tag,
@@ -1677,6 +2673,8 @@
         autocomplete: el.autocomplete || (el.getAttribute && el.getAttribute("autocomplete")) || "",
         label: findFieldLabel(el, doc),
         groupLabel: findRowContextLabel(el),
+        sectionType: sectionCtx.sectionType,
+        entryIndex: sectionCtx.entryIndex,
         optionLabels:
           tag === "select"
             ? Array.from(el.options || []).map((o) => readElementText(o) || String(o.value || ""))
@@ -1929,14 +2927,24 @@
     }
 
     function fillStandardFields(profilePayload, options = {}) {
-      const { onlyEmpty = true, respectUserEdits = true, company = "" } = options;
+      const {
+        onlyEmpty = true,
+        respectUserEdits = true,
+        company = "",
+        comboboxTimeoutMs,
+        chipDelayMs,
+      } = options;
       const scan = scanStep();
       const standardFields = scan._fields.filter((f) => f.category === "standard");
       const hasPhoneCountryCodeField = standardFields.some(
         (f) => f.semantic === "phone_country_code"
       );
+      const baselineErrorMessages = new Set(
+        detectAtsErrorBanners(doc).map((e) => normalize.cleanKey(e.message))
+      );
 
       const batch = [];
+      const failedFields = [];
       let filledCount = 0;
       let skippedUserEditedCount = 0;
       let skippedAlreadyFilledCount = 0;
@@ -1961,11 +2969,31 @@
           });
           if (!targetVal || (Array.isArray(targetVal) && targetVal.length === 0)) continue;
 
+          if (field.kind === "checkbox") {
+            const wantsChecked = normalize.areEquivalent(targetVal, "yes");
+            if (isCheckboxChecked(field.el) === wantsChecked) continue;
+          }
+
           const snapshot = captureFieldSnapshot(field);
-          const applied = applyValueToField(field, targetVal, doc);
-          if (applied) {
+          const applied = applyValueToField(field, targetVal, doc, {
+            comboboxTimeoutMs,
+            chipDelayMs,
+          });
+          if (applied && verifyFieldPersisted(field, targetVal, snapshot, doc)) {
             batch.push(snapshot);
             filledCount += 1;
+          } else {
+            clearFieldHighlight(field.el);
+            failedFields.push({
+              fieldId: field.fieldId,
+              semantic: field.semantic,
+              label: field.label || field.name || field.id,
+              reason: applied ? "value_not_persisted" : "unmatched_or_rejected",
+            });
+          }
+
+          if (detectAtsErrorBanners(doc).some((e) => e.isWorkdayVps)) {
+            break;
           }
         }
       } finally {
@@ -1976,12 +3004,22 @@
         lastUndoBatch = batch;
       }
 
+      const atsErrors = collectActiveAtsErrors(doc, baselineErrorMessages);
+      const hasWorkdayVpsError = atsErrors.some((e) => e.isWorkdayVps);
+      const ok = atsErrors.length === 0;
+
       return {
-        ok: true,
+        ok,
         adapterName: scan.adapterName,
         filledCount,
+        verifiedCount: filledCount,
+        failedCount: failedFields.length,
+        failedFields,
         skippedUserEditedCount,
         skippedAlreadyFilledCount,
+        atsErrors,
+        hasWorkdayVpsError,
+        ...(ok ? {} : { error: formatAtsErrorSummary(atsErrors) }),
         canUndo: lastUndoBatch.length > 0,
         openEndedCount: scan.openEndedQuestions.length,
         eeoFieldCount: scan.eeoFieldCount,
@@ -1990,21 +3028,31 @@
     }
 
     async function fillStandardFieldsAsync(profilePayload, options = {}) {
-      const { onlyEmpty = true, respectUserEdits = true, company = "" } = options;
+      const {
+        onlyEmpty = true,
+        respectUserEdits = true,
+        company = "",
+        comboboxTimeoutMs,
+        chipDelayMs,
+        sectionExpandTimeoutMs = 2500,
+      } = options;
       const scan = scanStep();
       const standardFields = scan._fields.filter((f) => f.category === "standard");
       const hasPhoneCountryCodeField = standardFields.some(
         (f) => f.semantic === "phone_country_code"
       );
+      const baselineErrorMessages = new Set(
+        detectAtsErrorBanners(doc).map((e) => normalize.cleanKey(e.message))
+      );
 
       const batch = [];
+      const failedFields = [];
       let filledCount = 0;
       let skippedUserEditedCount = 0;
       let skippedAlreadyFilledCount = 0;
 
-      isApplyingProgrammatic = true;
-      try {
-        for (const field of standardFields) {
+      async function fillFieldListAsync(fieldsToFill) {
+        for (const field of fieldsToFill) {
           if (respectUserEdits && isFieldUserEdited(field)) {
             skippedUserEditedCount += 1;
             continue;
@@ -2022,11 +3070,86 @@
           });
           if (!targetVal || (Array.isArray(targetVal) && targetVal.length === 0)) continue;
 
+          if (field.kind === "checkbox") {
+            const wantsChecked = normalize.areEquivalent(targetVal, "yes");
+            if (isCheckboxChecked(field.el) === wantsChecked) continue;
+          }
+
           const snapshot = captureFieldSnapshot(field);
-          const applied = await applyValueToFieldAsync(field, targetVal, doc);
-          if (applied) {
+          const applied = await applyValueToFieldAsync(field, targetVal, doc, {
+            comboboxTimeoutMs,
+            chipDelayMs,
+          });
+          if (applied && verifyFieldPersisted(field, targetVal, snapshot, doc)) {
             batch.push(snapshot);
             filledCount += 1;
+          } else {
+            clearFieldHighlight(field.el);
+            failedFields.push({
+              fieldId: field.fieldId,
+              semantic: field.semantic,
+              label: field.label || field.name || field.id,
+              reason: applied ? "value_not_persisted" : "unmatched_or_rejected",
+            });
+          }
+
+          if (detectAtsErrorBanners(doc).some((e) => e.isWorkdayVps)) {
+            return false;
+          }
+        }
+        return true;
+      }
+
+      isApplyingProgrammatic = true;
+      try {
+        const okAfterInitial = await fillFieldListAsync(standardFields);
+
+        // Sequential repeatable section expansion & block-scoped filling (Work Experience, Education, Certifications, Languages)
+        if (okAfterInitial && !detectAtsErrorBanners(doc).some((e) => e.isWorkdayVps)) {
+          for (const config of SECTION_CONFIGS) {
+            if (detectAtsErrorBanners(doc).some((e) => e.isWorkdayVps)) break;
+            const desiredCount = getRepeatableSectionItemCount(config.type, profilePayload);
+            if (desiredCount <= 0) continue;
+
+            const sectionRoots = findSectionRoots(doc, config);
+            for (const sectionRoot of sectionRoots) {
+              if (detectAtsErrorBanners(doc).some((e) => e.isWorkdayVps)) break;
+              let existingBlocks = findSectionEntryBlocks(sectionRoot, config);
+              while (existingBlocks.length < desiredCount) {
+                if (detectAtsErrorBanners(doc).some((e) => e.isWorkdayVps)) break;
+                const addBtn = findSectionAddButton(sectionRoot);
+                if (!addBtn) break;
+
+                const beforeBlocks = new Set(existingBlocks);
+                safeInteractControl(addBtn);
+
+                const newBlock = await waitForNewSectionBlock(sectionRoot, config, beforeBlocks, {
+                  timeoutMs: sectionExpandTimeoutMs,
+                });
+                if (!newBlock) break;
+
+                existingBlocks = findSectionEntryBlocks(sectionRoot, config);
+                const newBlockIndex = existingBlocks.indexOf(newBlock);
+                const effectiveIndex = newBlockIndex >= 0 ? newBlockIndex : existingBlocks.length - 1;
+
+                // Scan strictly inside the newly mounted block and assign section context
+                const blockScan = scanFormFields(doc, (doc && doc.location && doc.location.href) || url || "", {
+                  adapter: lastAdapter || explicitAdapter,
+                  scopeRoot: newBlock,
+                  sectionOverride: { sectionType: config.type, entryIndex: effectiveIndex },
+                });
+                const blockStandardFields = blockScan.fields.filter(
+                  (f) => f.category === "standard"
+                );
+                for (const bf of blockStandardFields) {
+                  trackUserEdits(bf);
+                  lastFieldsById.set(bf.fieldId, bf);
+                }
+
+                const cont = await fillFieldListAsync(blockStandardFields);
+                if (!cont) break;
+              }
+            }
           }
         }
       } finally {
@@ -2037,12 +3160,22 @@
         lastUndoBatch = batch;
       }
 
+      const atsErrors = collectActiveAtsErrors(doc, baselineErrorMessages);
+      const hasWorkdayVpsError = atsErrors.some((e) => e.isWorkdayVps);
+      const ok = atsErrors.length === 0;
+
       return {
-        ok: true,
+        ok,
         adapterName: scan.adapterName,
         filledCount,
+        verifiedCount: filledCount,
+        failedCount: failedFields.length,
+        failedFields,
         skippedUserEditedCount,
         skippedAlreadyFilledCount,
+        atsErrors,
+        hasWorkdayVpsError,
+        ...(ok ? {} : { error: formatAtsErrorSummary(atsErrors) }),
         canUndo: lastUndoBatch.length > 0,
         openEndedCount: scan.openEndedQuestions.length,
         eeoFieldCount: scan.eeoFieldCount,
@@ -2141,119 +3274,6 @@
       };
     }
 
-    /**
-     * Explicit-click-only insertion for a reviewed open-ended answer.
-     */
-    function insertOpenEndedAnswer(fieldId, answerText, options = {}) {
-      const text = String(answerText ?? "").trim();
-      if (!text) {
-        return { ok: false, error: "Answer text cannot be empty." };
-      }
-
-      let field = lastFieldsById.get(fieldId);
-      if (!field) {
-        scanStep();
-        field = lastFieldsById.get(fieldId);
-      }
-      if (!field || field.category !== "open_ended") {
-        return { ok: false, error: "Target open-ended question field was not found on this step." };
-      }
-
-      const snapshot = captureFieldSnapshot(field);
-      isApplyingProgrammatic = true;
-      let applied = false;
-      try {
-        applied = applyValueToField(field, text, doc);
-      } finally {
-        isApplyingProgrammatic = false;
-      }
-
-      if (!applied) {
-        return { ok: false, error: "Could not insert answer into the target field." };
-      }
-
-      markOpenEndedReviewHighlight(field.el);
-      lastUndoBatch = options.appendToUndoBatch ? [...lastUndoBatch, snapshot] : [snapshot];
-      return {
-        ok: true,
-        fieldId,
-        canUndo: lastUndoBatch.length > 0,
-      };
-    }
-
-    /**
-     * Batch-fills drafted open-ended answers for human review (never clicks Submit).
-     */
-    function fillOpenEndedAnswers(answers = [], options = {}) {
-      const onlyEmpty = options.onlyEmpty !== false;
-      const respectUserEdits = options.respectUserEdits !== false;
-      const appendToUndoBatch = options.appendToUndoBatch === true;
-
-      if (!Array.isArray(answers) || answers.length === 0) {
-        return {
-          ok: true,
-          filledCount: 0,
-          skippedUserEditedCount: 0,
-          filledFieldIds: [],
-          canUndo: lastUndoBatch.length > 0,
-        };
-      }
-
-      if (lastFieldsById.size === 0) {
-        scanStep();
-      }
-
-      const batch = [];
-      const filledFieldIds = [];
-      let filledCount = 0;
-      let skippedUserEditedCount = 0;
-
-      for (const item of answers) {
-        const fieldId = item && typeof item.fieldId === "string" ? item.fieldId : "";
-        const text = item && typeof item.answer === "string" ? item.answer.trim() : "";
-        if (!fieldId || !text) continue;
-
-        let field = lastFieldsById.get(fieldId);
-        if (!field) {
-          scanStep();
-          field = lastFieldsById.get(fieldId);
-        }
-        if (!field || field.category !== "open_ended") continue;
-
-        if (respectUserEdits && isFieldUserEdited(field)) {
-          skippedUserEditedCount++;
-          continue;
-        }
-        if (onlyEmpty && readFieldCurrentValue(field)) {
-          continue;
-        }
-
-        const snapshot = captureFieldSnapshot(field);
-        isApplyingProgrammatic = true;
-        let applied = false;
-        try {
-          applied = applyValueToField(field, text, doc);
-        } finally {
-          isApplyingProgrammatic = false;
-        }
-        if (applied) {
-          markOpenEndedReviewHighlight(field.el);
-          batch.push(snapshot);
-          filledFieldIds.push(fieldId);
-          filledCount++;
-        }
-      }
-
-      lastUndoBatch = appendToUndoBatch ? [...lastUndoBatch, ...batch] : batch;
-      return {
-        ok: true,
-        filledCount,
-        skippedUserEditedCount,
-        filledFieldIds,
-        canUndo: lastUndoBatch.length > 0,
-      };
-    }
-
     function attachResumePdf(pdfBytes, filename, options = {}) {
       if (!lastFileInput) {
         scanStep();
@@ -2303,8 +3323,6 @@
       fillStandardFieldsAsync,
       fillEeoFields,
       fillEeoFieldsAsync,
-      insertOpenEndedAnswer,
-      fillOpenEndedAnswers,
       attachResumePdf,
       undoLastFill,
       getFieldElement,
@@ -2350,10 +3368,37 @@
       }, debounceMs);
     }
 
-    // 1. Observe DOM mutations (newly revealed wizard steps)
+    function isFlowFruOnlyMutation(records) {
+      if (!Array.isArray(records) || records.length === 0) return false;
+      return records.every((record) => {
+        if (!record || typeof record !== "object") return true;
+        if (isInsideFlowFruHost(record.target)) return true;
+        if (
+          record.type === "attributes" &&
+          typeof record.attributeName === "string" &&
+          record.attributeName.toLowerCase().startsWith("data-flowfru-")
+        ) {
+          return true;
+        }
+        if (record.type === "childList") {
+          const added = Array.from(record.addedNodes || []);
+          const removed = Array.from(record.removedNodes || []);
+          const touched = [...added, ...removed];
+          if (touched.length > 0 && touched.every((n) => isInsideFlowFruHost(n))) {
+            return true;
+          }
+        }
+        return false;
+      });
+    }
+
+    // 1. Observe DOM mutations (newly revealed wizard steps; ignore FlowFRU-owned hosts)
     let observer = null;
     if (MutationObserverCtor && doc && doc.body) {
-      observer = new MutationObserverCtor(() => scheduleCheck());
+      observer = new MutationObserverCtor((records) => {
+        if (isFlowFruOnlyMutation(records)) return;
+        scheduleCheck();
+      });
       try {
         observer.observe(doc.body, {
           childList: true,

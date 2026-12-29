@@ -3,6 +3,7 @@ import { serializeStructuredResumeToMarkdown } from "@/lib/structured-resume";
 import {
   createSkillMatcher,
   hasSkillToken,
+  pruneSubsumedSkills,
   stripDiacritics,
   type SkillTextMatcher,
 } from "@/lib/skill-match";
@@ -732,12 +733,23 @@ for (const [canonical, aliases] of Object.entries(BILINGUAL_SKILL_ALIASES)) {
 
 const DYNAMIC_TECH_STOPWORDS = new Set([
   "and", "or", "the", "with", "in", "on", "for", "of", "to", "a", "an", "as",
+  "at", "by", "be", "is", "are", "was", "were", "have", "has", "had", "do",
   "such", "including", "using", "via", "from", "years", "year", "experience",
   "knowledge", "skills", "skill", "strong", "solid", "proven", "ability",
+  "good", "excellent", "great", "deep", "high", "low", "new", "other", "all",
+  "any", "our", "your", "their", "this", "that", "these", "those", "various",
+  "multiple", "ongoing", "related", "relevant", "similar", "general", "basic",
+  "advanced", "hands-on", "end-to-end", "cross-functional", "day-to-day",
+  "fast-paced", "detail-oriented", "best", "practices", "high-quality",
   "team", "teams", "data", "software", "engineering", "analytics", "business",
   "degree", "bachelor", "master", "english", "spanish", "fluency", "fluent",
   "required", "preferred", "plus", "bonus", "tools", "technologies", "systems",
   "design", "production", "modern", "scalable", "workflows", "authentication",
+  "activities", "tasks", "procedures", "standards", "dictionaries", "processes",
+  "environment", "environments", "communication", "collaboration", "leadership",
+  "problem", "solving", "attention", "detail", "time", "work",
+  "working", "building", "creating", "leading", "supporting", "delivering",
+  "maintaining", "operating", "managing", "ensuring", "developing", "driving",
   "y", "o", "en", "con", "de", "del", "la", "el", "los", "las", "para", "por",
   "como", "anos", "años", "experiencia", "conocimientos", "habilidades",
   "dominio", "herramientas", "tecnologias", "sistemas", "equipo", "ingles",
@@ -748,33 +760,124 @@ const DYNAMIC_TECH_STOPWORDS = new Set([
   "roi", "b2b", "b2c", "saas", "latam", "usa", "mexico",
 ]);
 
+const SINGLE_ONLY_STOPWORDS = new Set(["management"]);
+
+const ACRONYM_STOPWORDS = new Set([
+  "US", "USA", "UK", "EU", "MX", "CDMX", "LATAM", "EMEA", "APAC", "NAM", "CA",
+  "USD", "MXN", "EUR", "GBP", "CAD", "BRL", "HR", "CEO", "CFO", "CTO", "COO",
+  "CIO", "CPO", "VP", "SVP", "EVP", "AVP", "PM", "AM", "ET", "PT", "MT", "CT",
+  "EST", "PST", "CST", "MST", "UTC", "GMT", "PDF", "URL", "FAQ", "EEO", "AA",
+  "ADA", "ID", "CV", "PHD", "BS", "BA", "MS", "MA", "MBA", "LLC", "INC", "LTD",
+  "SA", "RL", "SRL", "CV", "PTO", "WFH", "OT", "TBD", "TBA", "ASAP", "FYI",
+  "ETC", "EG", "IE", "VS", "NA", "FY", "Q1", "Q2", "Q3", "Q4", "YOY", "MOM",
+  "QOQ", "NDA", "LOI", "PO", "PR", "REQ", "JOB", "REF", "NO", "YES", "OR",
+  "AND", "THE", "FOR", "ALL", "NEW", "TOP", "NOW", "DAY", "MON", "TUE", "WED",
+  "THU", "FRI", "SAT", "SUN", "IT", "IS", "IN", "ON", "AT", "BY", "TO", "OF",
+  "AS", "WE", "HE", "ME", "MY", "UP", "DO", "GO", "SO", "IF", "AN", "BE",
+  "II", "III", "IV", "VI", "VII", "VIII", "IX", "XI", "XII",
+  "API", "REST", "ORM", "SDK", "CLI", "KPI", "KPIS", "SLA", "OKR", "OKRS",
+  "ROI", "B2B", "B2C", "SAAS", "SME", "SMB", "DEI", "DEIB", "ESG", "CSR",
+]);
+
+const ROMAN_NUMERAL_RANGE_RE = /^(?:I|II|III|IV|V|VI)(?:-(?:I|II|III|IV|V|VI))?$/;
+
 const REQUIREMENT_CUE_LIST_RE =
-  /(?:experience\s+(?:with|in|using)|knowledge\s+of|proficiency\s+in|proficient\s+in|familiarity\s+with|working\s+with|built\s+with|powered\s+by|tools?\s+(?:such\s+as|like)|skills?\s+(?:in|with)|experiencia\s+(?:con|en)|dominio\s+de|conocimientos?\s+(?:en|de)|herramientas?\s+(?:como|tales\s+como)|trabajando\s+con)\s+([^.;\n]+)/gi;
+  /(?:experience\s+(?:with|in|using)|knowledge\s+of|proficiency\s+in|proficient\s+in|familiarity\s+with|working\s+with|expertise\s+in|background\s+in|understanding\s+of|built\s+with|powered\s+by|tools?\s+(?:such\s+as|like)|skills?\s+(?:in|with)|design\s+and\s+(?:test|validate|build|maintain)|coordinate|perform(?:\s+ongoing)?|experiencia\s+(?:con|en)|dominio\s+de|conocimientos?\s+(?:en|de)|herramientas?\s+(?:como|tales\s+como)|trabajando\s+con)\s+([^.;\n]+)/gi;
 
 const CAMEL_OR_DOTTED_TECH_RE =
   /\b(?:[A-Z][a-z]+[A-Z][A-Za-z0-9]*|[A-Za-z][A-Za-z0-9]*(?:\.[jJ][sS]|\.[pP][yY]|\+\+|#))\b/g;
 
-function cleanDynamicCandidate(raw: string): string | null {
-  const trimmed = raw
+const DOMAIN_ACRONYM_RE =
+  /\b(?:[A-Z]{2,7}(?:-[A-Z0-9]{1,5})?|e[A-Z]{2,5}|[A-Z][a-z]{1,4}[A-Z]{2,5}[A-Za-z0-9]*|GxP)\b/g;
+
+const TRAILING_CLAUSE_TAIL_RE =
+  /\s+(?:in|for|across|with|using|following|alongside|within|during|under|via|through|to|on|at|from|is|are)\b[\s\S]*$/i;
+
+const TRAILING_FILLER_NOUN_RE =
+  /\s+(?:procedures?|systems?|standards?|dictionaries|design|workflows?|activities|tasks?|processes?|skills?|experience|tools?|technologies|platforms?|frameworks?|environments?|initiatives?|programs?|projects?|capabilities|efforts?)$/i;
+
+const LEADING_FILLER_MODIFIER_RE =
+  /^(?:ongoing|strong|solid|proven|deep|hands-on|practical|relevant|related|advanced|basic|general|full|overall|comprehensive|effective|efficient|timely|accurate|our|your|their|the|a|an|other|various|multiple)\s+/i;
+
+const BANNED_LOWERCASE_PHRASE_RE =
+  /\b(?:fast-paced|team\s+player|written\s+communication|verbal\s+communication|interpersonal|attention\s+to\s+detail|time\s+management|problem\s+solving|work\s+independently|equal\s+opportunity|competitive\s+salary|remote\s+work|years?\s+of|ability\s+to|related\s+field|bachelor|master|degree|phase\s+[ivx]+|stakeholder\s+alignment|customer\s+tickets?)\b/i;
+
+function formatDynamicKeywordDisplay(raw: string): string {
+  // Preserve casing when the candidate already contains uppercase letters or tech punctuation
+  if (/[A-Z+#.]/.test(raw)) {
+    return raw;
+  }
+  return raw
+    .split(/\s+/)
+    .map((word) => (word.length > 0 ? word[0].toUpperCase() + word.slice(1) : word))
+    .join(" ");
+}
+
+function cleanDynamicCandidate(raw: string, allowLowercaseMultiWord = false): string | null {
+  let trimmed = raw
     .replace(/^[\s•\-*]+/, "")
     .replace(/[\s.,;:!?()[\]"']+$/g, "")
     .replace(/^[\s.,;:!?()[\]"']+/g, "")
     .replace(/\s+/g, " ")
     .trim();
+  if (!trimmed) return null;
+
+  // Strip trailing prepositional clauses & filler nouns (e.g. "database lock across Phase II-III studies" -> "database lock")
+  if (allowLowercaseMultiWord || trimmed.split(/\s+/).length > 2) {
+    trimmed = trimmed
+      .replace(TRAILING_CLAUSE_TAIL_RE, "")
+      .replace(TRAILING_FILLER_NOUN_RE, "")
+      .replace(LEADING_FILLER_MODIFIER_RE, "")
+      .replace(/[\s.,;:!?()[\]"']+$/g, "")
+      .trim();
+  }
+
   if (!trimmed || trimmed.length < 2 || trimmed.length > 36) return null;
   if (/^\d+$/.test(trimmed)) return null;
+  if (ROMAN_NUMERAL_RANGE_RE.test(trimmed)) return null;
+
   const words = trimmed.split(/\s+/);
   if (words.length > 3) return null;
   if (words.every((w) => DYNAMIC_TECH_STOPWORDS.has(w.toLowerCase()))) return null;
-  if (DYNAMIC_TECH_STOPWORDS.has(trimmed.toLowerCase())) return null;
+  if (
+    DYNAMIC_TECH_STOPWORDS.has(trimmed.toLowerCase()) ||
+    SINGLE_ONLY_STOPWORDS.has(trimmed.toLowerCase())
+  ) {
+    return null;
+  }
+
+  // Reject candidates starting with pure grammatical stopwords (allow "data ..." domain phrases)
+  if (
+    words.length >= 2 &&
+    DYNAMIC_TECH_STOPWORDS.has(words[0].toLowerCase()) &&
+    words[0].toLowerCase() !== "data"
+  ) {
+    return null;
+  }
+
   // Drop trailing filler nouns like "workflows" or "design" when stripping leaves a real tech name
   if (words.length === 2 && DYNAMIC_TECH_STOPWORDS.has(words[1].toLowerCase())) {
     const first = words[0];
-    if (first.length >= 2 && !DYNAMIC_TECH_STOPWORDS.has(first.toLowerCase())) {
+    if (
+      first.length >= 2 &&
+      !DYNAMIC_TECH_STOPWORDS.has(first.toLowerCase()) &&
+      (/[A-Z+#.]/.test(first) || !allowLowercaseMultiWord)
+    ) {
       return first;
     }
     return null;
   }
+
+  if (!/[A-Z+#.]/.test(trimmed)) {
+    // Allow lowercase multi-word domain skills (2-3 words) beyond the tech catalog,
+    // while rejecting single generic lowercase words and soft-skill clichés.
+    if (!allowLowercaseMultiWord || words.length < 2) return null;
+    if (BANNED_LOWERCASE_PHRASE_RE.test(trimmed)) return null;
+    if (words.some((w) => w.length < 3)) return null;
+    if (DYNAMIC_TECH_STOPWORDS.has(words[words.length - 1].toLowerCase())) return null;
+    return formatDynamicKeywordDisplay(trimmed);
+  }
+
   return trimmed;
 }
 
@@ -808,7 +911,18 @@ function isRedundantDynamicKeyword(
   return false;
 }
 
-const DEFAULT_MAX_AUTO_KEYWORDS = 20;
+const DEFAULT_MAX_AUTO_KEYWORDS = 40;
+
+const INLINE_PREFERRED_CUE_RE =
+  /\b(?:nice[\s-]+to[\s-]+have|preferred|is\s+a\s+plus|a\s+plus|bonus\s+(?:if|points?|skills?)|desirable|deseables?|valorable|idealmente|ser[ií]a\s+un\s+plus)\b/i;
+
+export type KeywordPriorityGroup = "required" | "preferred";
+
+export interface ClassifiedJobKeywords {
+  allKeywords: string[];
+  requiredKeywords: string[];
+  preferredKeywords: string[];
+}
 
 interface JobKeywordSegments {
   primarySegments: string[];
@@ -832,12 +946,17 @@ function extractNonBoilerplateJobSegments(job: Partial<JobPosting>): JobKeywordS
   }
 
   const summary = extractStructuredJobSections(rawSource);
-  if (summary.hasStructuredBullets) {
+  if (summary.sections.length > 0) {
     const primarySegments = summary.sections
       .filter((s) => s.key === "requirements")
       .flatMap((s) => s.bullets);
     const secondarySegments = summary.sections
-      .filter((s) => s.key === "responsibilities" || s.key === "overview")
+      .filter(
+        (s) =>
+          s.key === "responsibilities" ||
+          s.key === "overview" ||
+          s.key === "other"
+      )
       .flatMap((s) => s.bullets);
     const niceSegments = summary.sections
       .filter((s) => s.key === "niceToHave")
@@ -854,7 +973,32 @@ function extractNonBoilerplateJobSegments(job: Partial<JobPosting>): JobKeywordS
     .map((line) => line.replace(/^[•\-*]\s+/, "").trim())
     .filter((line) => line.length >= 4 && !BOILERPLATE_SENTENCE_RE.test(line));
 
-  return { primarySegments: lines, secondarySegments: [], niceSegments: [] };
+  const primarySegments: string[] = [];
+  const niceSegments: string[] = [];
+  for (const line of lines) {
+    if (INLINE_PREFERRED_CUE_RE.test(line)) {
+      niceSegments.push(line);
+    } else {
+      primarySegments.push(line);
+    }
+  }
+
+  return { primarySegments, secondarySegments: [], niceSegments };
+}
+
+function countKeywordOccurrences(text: string, keyword: string): number {
+  if (!text || !keyword.trim()) return 0;
+  const escaped = keyword
+    .trim()
+    .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+    .replace(/\s+/g, "\\s+");
+  const re = new RegExp(`(?<![\\p{L}\\p{N}_+#])${escaped}(?![\\p{L}\\p{N}_+#])`, "giu");
+  let count = 0;
+  while (re.exec(text) !== null) {
+    count += 1;
+    if (count >= 8) break;
+  }
+  return count;
 }
 
 function pruneSubsumedKeywords(
@@ -862,29 +1006,24 @@ function pruneSubsumedKeywords(
   sourceText: string,
   protectedLower: Set<string>
 ): string[] {
-  if (candidates.length <= 1 || !sourceText) return candidates;
-
-  const multiWordLonger = candidates.filter((kw) => kw.includes(" "));
-  if (multiWordLonger.length === 0) return candidates;
-
-  return candidates.filter((kw) => {
-    if (protectedLower.has(kw.toLowerCase())) return true;
-
-    const containers = multiWordLonger.filter(
-      (longer) => longer.length > kw.length && hasSkillToken(longer, kw)
-    );
-    if (containers.length === 0) return true;
-
-    // Keep shorter keyword only if it still appears outside the longer phrase(s)
-    let stripped = sourceText;
-    for (const longer of containers) {
-      const escaped = longer.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
-      stripped = stripped.replace(new RegExp(escaped, "gi"), " ");
-    }
-    const strippedMatcher = createSkillMatcher(stripped);
-    return matcherHasSkillOrAlias(strippedMatcher, kw);
+  return pruneSubsumedSkills(candidates, sourceText, {
+    multiWordContainersOnly: true,
+    protectedLower,
+    stillPresent: (stripped, kw, src) => {
+      const strippedMatcher = createSkillMatcher(stripped, { contextText: src });
+      return matcherHasSkillOrAlias(strippedMatcher, kw);
+    },
   });
 }
+
+const UNIFIED_KEYWORD_CATALOG: readonly string[] = [
+  ...TECHNICAL_SKILLS_CATALOG,
+  ...DOMAIN_STANDARDS,
+];
+
+const UNIFIED_CATALOG_LOWER_SET = new Set(
+  UNIFIED_KEYWORD_CATALOG.map((skill) => skill.toLowerCase())
+);
 
 function extractDynamicJobKeywords(
   segments: readonly string[],
@@ -897,11 +1036,13 @@ function extractDynamicJobKeywords(
   const localSeen = new Set<string>(seenLower);
   const combinedExisting = [...existingKeywords];
 
-  const pushCandidate = (raw: string) => {
-    const clean = cleanDynamicCandidate(raw);
+  const pushCandidate = (raw: string, allowLowercaseMultiWord = false) => {
+    const clean = cleanDynamicCandidate(raw, allowLowercaseMultiWord);
     if (!clean) return;
-    if (isRedundantDynamicKeyword(clean, localSeen, combinedExisting)) return;
     const key = clean.toLowerCase();
+    // Never bypass guarded catalog matching by re-introducing a rejected catalog term (e.g. prose "SOAP", "ARIA", "Less")
+    if (UNIFIED_CATALOG_LOWER_SET.has(key)) return;
+    if (isRedundantDynamicKeyword(clean, localSeen, combinedExisting)) return;
     localSeen.add(key);
     combinedExisting.push(clean);
     extracted.push(clean);
@@ -914,141 +1055,247 @@ function extractDynamicJobKeywords(
       const clause = cueMatch[1];
       const parts = clause.split(/,|\/|\band\b|\bor\b|\by\b|\bo\b/i);
       for (const part of parts) {
-        const cleaned = cleanDynamicCandidate(part);
-        if (cleaned && (/^[A-Z]/.test(cleaned) || /[+#.]/.test(cleaned))) {
-          pushCandidate(cleaned);
-        }
+        pushCandidate(part, true);
       }
     }
 
     CAMEL_OR_DOTTED_TECH_RE.lastIndex = 0;
     let tokenMatch: RegExpExecArray | null;
     while ((tokenMatch = CAMEL_OR_DOTTED_TECH_RE.exec(segment)) !== null) {
-      pushCandidate(tokenMatch[0]);
+      pushCandidate(tokenMatch[0], false);
+    }
+
+    DOMAIN_ACRONYM_RE.lastIndex = 0;
+    let acronymMatch: RegExpExecArray | null;
+    while ((acronymMatch = DOMAIN_ACRONYM_RE.exec(segment)) !== null) {
+      const candidate = acronymMatch[0];
+      const upper = candidate.toUpperCase();
+      if (ACRONYM_STOPWORDS.has(upper)) continue;
+      if (ROMAN_NUMERAL_RANGE_RE.test(upper)) continue;
+      // Avoid 2-letter uppercase tokens unless they contain a hyphen or mixed case or appear in a parenthesized/list/requirement context
+      if (candidate.length === 2 && /^[A-Z]{2}$/.test(candidate)) {
+        const escaped = candidate.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const inTechnicalContext = new RegExp(
+          `(?:\\(${escaped}\\)|(?:,|\\/|\\band\\b|\\bwith\\b)\\s*${escaped}\\b|\\b${escaped}\\s*(?:,|\\/|\\band\\b))`
+        ).test(segment);
+        if (!inTechnicalContext) continue;
+      }
+      pushCandidate(candidate, false);
     }
   }
 
   return extracted;
 }
 
-const UNIFIED_KEYWORD_CATALOG: readonly string[] = [
-  ...TECHNICAL_SKILLS_CATALOG,
-  ...DOMAIN_STANDARDS,
-];
-
 /**
- * Single unified Job Posting keyword extractor shared by 4-axis Match Score,
- * dashboard detail view, Tailoring Sessions, and ATS diagnostics.
- *
- * Combines explicit job skills, the 500+ bilingual canonical skill taxonomy
- * prioritized by section (Requirements -> Responsibilities/Overview -> Nice-to-Have),
- * domain standards, full-JD non-boilerplate dynamic noun-phrase extraction,
- * and optional AI-enriched keywords.
+ * Extracts and classifies Job Posting keywords into `requiredKeywords`
+ * (Required / Core) and `preferredKeywords` (Preferred / Nice-to-Have),
+ * scanning all non-boilerplate sections, capturing specialized domain acronyms
+ * and lowercase multi-word phrases, and ranking up to 40 high-signal terms
+ * by requirement weight and frequency.
  */
-export function extractJobKeywords(
+export function extractClassifiedJobKeywords(
   job: Partial<JobPosting>,
   options?: { extraKeywords?: readonly string[]; maxKeywords?: number }
-): string[] {
+): ClassifiedJobKeywords {
   const maxAutoKeywords = options?.maxKeywords ?? DEFAULT_MAX_AUTO_KEYWORDS;
   const explicitList: string[] = [];
   const seenLower = new Set<string>();
   const protectedLower = new Set<string>();
+  const priorityByLower = new Map<string, KeywordPriorityGroup>();
 
-  const addTo = (target: string[], raw: string, protect = false) => {
+  const addExplicit = (raw: string) => {
     const trimmed = raw.trim();
     if (!trimmed) return;
     const key = trimmed.toLowerCase();
     if (seenLower.has(key)) return;
     seenLower.add(key);
-    if (protect) protectedLower.add(key);
-    target.push(trimmed);
+    protectedLower.add(key);
+    priorityByLower.set(key, "required");
+    explicitList.push(trimmed);
   };
 
-  // 1. Explicit Job Posting skill fields (always preserved)
+  // 1. Explicit Job Posting skill fields (always preserved as Required / Core)
   for (const list of [job.requiredSkills, job.keySkillsMatched, job.keySkillsMissing]) {
     if (!Array.isArray(list)) continue;
     for (const s of list) {
-      if (typeof s === "string") addTo(explicitList, s, true);
+      if (typeof s === "string") addExplicit(s);
     }
   }
 
-  // 2. Full-JD non-boilerplate text prioritized by section (Requirements > Responsibilities/Overview > Nice-to-Have)
+  // 2. Full-JD non-boilerplate text prioritized by section (Requirements > Responsibilities/Overview/Other > Nice-to-Have)
   const { primarySegments, secondarySegments, niceSegments } =
     extractNonBoilerplateJobSegments(job);
   const jobTitle = job.title || "";
-  const allSegments = [...primarySegments, ...secondarySegments, ...niceSegments];
+  const requiredAndCoreSegments = [...primarySegments, ...secondarySegments];
+  const allSegments = [...requiredAndCoreSegments, ...niceSegments];
   const fullScanText =
     allSegments.length > 0
       ? `${jobTitle}\n${allSegments.join("\n")}`
       : `${jobTitle}\n${sanitizeJobDescription(job.descriptionHtml || job.description || "")}`;
 
-  const autoCandidates: string[] = [];
+  interface RankedCandidate {
+    keyword: string;
+    priority: KeywordPriorityGroup;
+    score: number;
+    order: number;
+  }
+
+  const autoCandidates: RankedCandidate[] = [];
+  let orderCounter = 0;
 
   if (fullScanText.trim()) {
     const hasSectionSplit =
       secondarySegments.length > 0 || niceSegments.length > 0;
     const primaryMatcher = createSkillMatcher(
-      `${jobTitle}\n${primarySegments.join("\n")}`
+      `${jobTitle}\n${primarySegments.join("\n")}`,
+      { contextText: fullScanText }
     );
     const secondaryMatcher =
       secondarySegments.length > 0
-        ? createSkillMatcher(secondarySegments.join("\n"))
+        ? createSkillMatcher(secondarySegments.join("\n"), { contextText: fullScanText })
         : null;
     const niceMatcher =
       niceSegments.length > 0
-        ? createSkillMatcher(niceSegments.join("\n"))
+        ? createSkillMatcher(niceSegments.join("\n"), { contextText: fullScanText })
         : null;
     const fallbackMatcher =
-      !hasSectionSplit ? createSkillMatcher(fullScanText) : null;
-
-    const primaryMatches: string[] = [];
-    const secondaryMatches: string[] = [];
-    const niceMatches: string[] = [];
+      !hasSectionSplit ? createSkillMatcher(fullScanText, { contextText: fullScanText }) : null;
 
     for (const skill of UNIFIED_KEYWORD_CATALOG) {
-      if (seenLower.has(skill.toLowerCase())) continue;
+      const lower = skill.toLowerCase();
+      if (seenLower.has(lower)) continue;
+
+      let baseWeight = 0;
+      let priority: KeywordPriorityGroup = "required";
       if (fallbackMatcher) {
         if (matcherHasSkillOrAlias(fallbackMatcher, skill)) {
-          primaryMatches.push(skill);
+          baseWeight = 30;
+          priority = "required";
         }
       } else if (matcherHasSkillOrAlias(primaryMatcher, skill)) {
-        primaryMatches.push(skill);
+        baseWeight = 30;
+        priority = "required";
       } else if (secondaryMatcher && matcherHasSkillOrAlias(secondaryMatcher, skill)) {
-        secondaryMatches.push(skill);
+        baseWeight = 20;
+        priority = "required";
       } else if (niceMatcher && matcherHasSkillOrAlias(niceMatcher, skill)) {
-        niceMatches.push(skill);
+        baseWeight = 10;
+        priority = "preferred";
       }
-    }
 
-    for (const skill of [...primaryMatches, ...secondaryMatches, ...niceMatches]) {
-      addTo(autoCandidates, skill);
+      if (baseWeight > 0) {
+        seenLower.add(lower);
+        priorityByLower.set(lower, priority);
+        const freq = countKeywordOccurrences(fullScanText, skill);
+        autoCandidates.push({
+          keyword: skill,
+          priority,
+          score: baseWeight + 8 + Math.min(freq, 8) * 3,
+          order: orderCounter++,
+        });
+      }
     }
   }
 
   // Prune redundant catalog sub-phrase matches (e.g. "GitHub" when only "GitHub Actions" appeared)
+  const prePruned = [
+    ...explicitList,
+    ...autoCandidates.map((c) => c.keyword),
+  ];
   const prunedCatalog = pruneSubsumedKeywords(
-    [...explicitList, ...autoCandidates],
+    prePruned,
     fullScanText,
     protectedLower
   );
-
-  // 3. Full-JD dynamic technical phrase extraction (all non-boilerplate sections)
-  const prunedSeen = new Set(prunedCatalog.map((k) => k.toLowerCase()));
-  const dynamicKeywords = extractDynamicJobKeywords(
-    allSegments,
-    prunedSeen,
-    prunedCatalog
+  const keptCatalogLower = new Set(prunedCatalog.map((k) => k.toLowerCase()));
+  const rankedAuto: RankedCandidate[] = autoCandidates.filter((c) =>
+    keptCatalogLower.has(c.keyword.toLowerCase())
   );
 
-  // Enforce clean 10-20 keyword ceiling for auto-extracted skills while keeping all explicit skills
-  const combined = [...prunedCatalog, ...dynamicKeywords];
+  // 3. Full-JD dynamic domain acronym & multi-word phrase extraction across all non-boilerplate sections
+  const prunedSeen = new Set(prunedCatalog.map((k) => k.toLowerCase()));
+  const existingForDedupe = [...prunedCatalog];
+
+  const primaryDynamic = extractDynamicJobKeywords(
+    primarySegments,
+    prunedSeen,
+    existingForDedupe
+  );
+  for (const kw of primaryDynamic) {
+    const key = kw.toLowerCase();
+    prunedSeen.add(key);
+    existingForDedupe.push(kw);
+    priorityByLower.set(key, "required");
+    const freq = countKeywordOccurrences(fullScanText, kw);
+    rankedAuto.push({
+      keyword: kw,
+      priority: "required",
+      score: 26 + Math.min(freq, 8) * 3,
+      order: orderCounter++,
+    });
+  }
+
+  const secondaryDynamic = extractDynamicJobKeywords(
+    secondarySegments,
+    prunedSeen,
+    existingForDedupe
+  );
+  for (const kw of secondaryDynamic) {
+    const key = kw.toLowerCase();
+    prunedSeen.add(key);
+    existingForDedupe.push(kw);
+    priorityByLower.set(key, "required");
+    const freq = countKeywordOccurrences(fullScanText, kw);
+    rankedAuto.push({
+      keyword: kw,
+      priority: "required",
+      score: 18 + Math.min(freq, 8) * 3,
+      order: orderCounter++,
+    });
+  }
+
+  const niceDynamic = extractDynamicJobKeywords(
+    niceSegments,
+    prunedSeen,
+    existingForDedupe
+  );
+  for (const kw of niceDynamic) {
+    const key = kw.toLowerCase();
+    prunedSeen.add(key);
+    existingForDedupe.push(kw);
+    priorityByLower.set(key, "preferred");
+    const freq = countKeywordOccurrences(fullScanText, kw);
+    rankedAuto.push({
+      keyword: kw,
+      priority: "preferred",
+      score: 10 + Math.min(freq, 8) * 3,
+      order: orderCounter++,
+    });
+  }
+
+  // Rank auto-extracted candidates by requirement weight + frequency (preserving stability on ties)
+  rankedAuto.sort((a, b) => b.score - a.score || a.order - b.order);
+
+  // Enforce up to 40 high-signal auto keywords while always retaining explicit job skills
   const explicitCount = explicitList.length;
   const effectiveCap = Math.max(maxAutoKeywords, explicitCount);
-  const finalResult = combined.slice(0, effectiveCap);
+  const autoSlots = Math.max(0, effectiveCap - explicitCount);
+  const selectedAuto = rankedAuto.slice(0, autoSlots).map((c) => c.keyword);
+  const finalResult = [...explicitList, ...selectedAuto];
 
   // 4. Optional grounded AI-enriched keywords (always included on top of deterministic baseline)
   if (Array.isArray(options?.extraKeywords)) {
     const finalSeen = new Set(finalResult.map((k) => k.toLowerCase()));
+    const requiredTextMatcher = createSkillMatcher(
+      `${jobTitle}\n${requiredAndCoreSegments.join("\n")}`,
+      { contextText: fullScanText }
+    );
+    const niceTextMatcher =
+      niceSegments.length > 0
+        ? createSkillMatcher(niceSegments.join("\n"), { contextText: fullScanText })
+        : null;
+
     for (const extra of options.extraKeywords) {
       if (typeof extra !== "string") continue;
       const trimmed = extra.trim();
@@ -1056,12 +1303,47 @@ export function extractJobKeywords(
       const key = trimmed.toLowerCase();
       if (!finalSeen.has(key)) {
         finalSeen.add(key);
+        const isPreferredOnly =
+          Boolean(niceTextMatcher && matcherHasSkillOrAlias(niceTextMatcher, trimmed)) &&
+          !matcherHasSkillOrAlias(requiredTextMatcher, trimmed);
+        priorityByLower.set(key, isPreferredOnly ? "preferred" : "required");
         finalResult.push(trimmed);
       }
     }
   }
 
-  return finalResult;
+  const requiredKeywords: string[] = [];
+  const preferredKeywords: string[] = [];
+  for (const kw of finalResult) {
+    const group = priorityByLower.get(kw.toLowerCase()) ?? "required";
+    if (group === "preferred") {
+      preferredKeywords.push(kw);
+    } else {
+      requiredKeywords.push(kw);
+    }
+  }
+
+  return {
+    allKeywords: finalResult,
+    requiredKeywords,
+    preferredKeywords,
+  };
+}
+
+/**
+ * Single unified Job Posting keyword extractor shared by 4-axis Match Score,
+ * dashboard detail view, Tailoring Sessions, and ATS diagnostics.
+ *
+ * Combines explicit job skills, the 500+ bilingual canonical skill taxonomy
+ * prioritized by section (Requirements -> Responsibilities/Overview/Other -> Nice-to-Have),
+ * domain standards, full-JD non-boilerplate dynamic acronym & noun-phrase extraction,
+ * and optional AI-enriched keywords up to 40 high-signal terms.
+ */
+export function extractJobKeywords(
+  job: Partial<JobPosting>,
+  options?: { extraKeywords?: readonly string[]; maxKeywords?: number }
+): string[] {
+  return extractClassifiedJobKeywords(job, options).allKeywords;
 }
 
 export function matcherHasSkillOrAlias(matcher: SkillTextMatcher, skill: string): boolean {
@@ -1087,6 +1369,10 @@ export interface UnifiedKeywordChecklist {
   allKeywords: string[];
   presentKeywords: string[];
   missingKeywords: string[];
+  requiredPresentKeywords: string[];
+  requiredMissingKeywords: string[];
+  preferredPresentKeywords: string[];
+  preferredMissingKeywords: string[];
   coverageScore: number;
 }
 
@@ -1105,6 +1391,13 @@ export function evaluateUnifiedJobMatch(
   job: Partial<JobPosting>,
   options?: ScoringOptions
 ): UnifiedJobMatchResult {
+  const classified = extractClassifiedJobKeywords(job, {
+    extraKeywords: options?.extraKeywords,
+  });
+  const preferredLower = new Set(
+    classified.preferredKeywords.map((kw) => kw.toLowerCase())
+  );
+
   const breakdown = computeMultidimensionalMatchScore(profile, job, options);
   const presentKeywords = breakdown.technicalSkills.matched;
   const missingKeywords = breakdown.technicalSkills.missing;
@@ -1114,6 +1407,26 @@ export function evaluateUnifiedJobMatch(
       ? 100
       : Math.round((presentKeywords.length / allKeywords.length) * 100);
 
+  const requiredPresentKeywords: string[] = [];
+  const preferredPresentKeywords: string[] = [];
+  for (const kw of presentKeywords) {
+    if (preferredLower.has(kw.toLowerCase())) {
+      preferredPresentKeywords.push(kw);
+    } else {
+      requiredPresentKeywords.push(kw);
+    }
+  }
+
+  const requiredMissingKeywords: string[] = [];
+  const preferredMissingKeywords: string[] = [];
+  for (const kw of missingKeywords) {
+    if (preferredLower.has(kw.toLowerCase())) {
+      preferredMissingKeywords.push(kw);
+    } else {
+      requiredMissingKeywords.push(kw);
+    }
+  }
+
   return {
     matchScore: breakdown.overall,
     breakdown,
@@ -1121,6 +1434,10 @@ export function evaluateUnifiedJobMatch(
       allKeywords,
       presentKeywords,
       missingKeywords,
+      requiredPresentKeywords,
+      requiredMissingKeywords,
+      preferredPresentKeywords,
+      preferredMissingKeywords,
       coverageScore: Math.min(100, Math.max(0, coverageScore)),
     },
   };
