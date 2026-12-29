@@ -437,7 +437,7 @@ export async function createResumeProfileRecord(
   deps: ResumeProfilesDeps = {}
 ): Promise<CloudResumeProfile> {
   const supabase = await resolveResumeProfilesSupabase(deps);
-  const user = await requireResumeProfilesUser(supabase);
+  const user = await requireResumeProfilesUser(supabase, deps.user);
 
   const name = typeof input.name === "string" ? input.name.trim() : "";
   if (!name) {
@@ -548,7 +548,7 @@ export async function overrideResumeProfileRecord(
   deps: ResumeProfilesDeps = {}
 ): Promise<CloudResumeProfile> {
   const supabase = await resolveResumeProfilesSupabase(deps);
-  const user = await requireResumeProfilesUser(supabase);
+  const user = await requireResumeProfilesUser(supabase, deps.user);
 
   const trimmedId = overrideId.trim();
   if (!trimmedId) {

@@ -412,6 +412,10 @@ function sanitizeWebAiSessionRecord(tabId, session, nowMs) {
         ...(typeof rawJob.company === "string" && rawJob.company.trim()
           ? { company: rawJob.company.trim().slice(0, 150) }
           : {}),
+        ...(typeof rawJob.url === "string" &&
+        /^https?:\/\//i.test(rawJob.url.trim())
+          ? { url: rawJob.url.trim().slice(0, 1000) }
+          : {}),
       }
     : null;
 

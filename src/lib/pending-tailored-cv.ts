@@ -117,6 +117,8 @@ export interface PendingTailoredCvDeps {
 export interface LatestPendingTailoredCvResult {
   pending: PendingTailoredCvRecord | null;
   pendingCount: number;
+  profiles?: CloudResumeProfile[];
+  activeProfileId?: string | null;
 }
 
 export interface AcceptPendingTailoredCvInput {
@@ -136,6 +138,75 @@ export interface AcceptPendingTailoredCvResult {
   profileSynced: true;
   syncedCareer: SyncedCareerSnapshot;
   savedMemories: CareerMemoryRecord[];
+  reviewUrl: string;
+}
+
+export interface ExtensionDirectSavedTailoredCvResult {
+  status: "saved";
+  savedProfile: CloudResumeProfile;
+  overriddenProfileId?: string;
+  profiles: CloudResumeProfile[];
+  activeProfileId: string | null;
+  maxProfiles: number;
+  profileSynced: true;
+  syncedCareer: SyncedCareerSnapshot;
+  savedMemories: CareerMemoryRecord[];
+  memoryCount: number;
+  resumeChanges: WebAiResumeChange[];
+  assistantReply: string | null;
+  warnings: string[];
+  lockedFieldViolations: string[];
+  jobPostingId: string | null;
+  jobTitle: string | null;
+  jobCompany: string | null;
+  jobUrl: string | null;
+}
+
+export interface ExtensionSlotSelectionRequiredResult {
+  status: "slot_selection_required";
+  pending: PendingTailoredCvRecord;
+  profiles: CloudResumeProfile[];
+  activeProfileId: string | null;
+  maxProfiles: number;
+  memoryCount: number;
+  warnings: string[];
+  lockedFieldViolations: string[];
+  jobPostingId: string | null;
+  jobTitle: string | null;
+  jobCompany: string | null;
+  jobUrl: string | null;
+}
+
+export type UploadExtensionTailoredCvResult =
+  | ExtensionDirectSavedTailoredCvResult
+  | ExtensionSlotSelectionRequiredResult;
+
+export function buildTailoredReviewUrl(params: {
+  origin?: string | null;
+  profileId: string;
+  jobPostingId?: string | null;
+  jobTitle?: string | null;
+  jobCompany?: string | null;
+  jobUrl?: string | null;
+}): string {
+  const qs = new URLSearchParams();
+  qs.set("profileId", params.profileId);
+  qs.set("review", "tailored");
+  if (params.jobPostingId?.trim()) {
+    qs.set("jobId", params.jobPostingId.trim());
+  }
+  if (params.jobTitle?.trim()) {
+    qs.set("jobTitle", params.jobTitle.trim().slice(0, 160));
+  }
+  if (params.jobCompany?.trim()) {
+    qs.set("jobCompany", params.jobCompany.trim().slice(0, 120));
+  }
+  if (params.jobUrl?.trim() && /^https?:\/\//i.test(params.jobUrl.trim())) {
+    qs.set("jobUrl", params.jobUrl.trim().slice(0, 1000));
+  }
+  const path = `/cv-customizer?${qs.toString()}`;
+  const origin = params.origin?.trim().replace(/\/+$/, "");
+  return origin ? `${origin}${path}` : path;
 }
 
 export interface DismissPendingTailoredCvResult {
@@ -414,6 +485,291 @@ async function resolveBaseResumeRowForUser(
   return fallbackRows?.[0] ?? null;
 }
 
+/**
+ * Direct automatic Web AI upload from the Browser Extension (ADR-0009, Ticket #122):
+ * - Validates Web AI JSON and preserves locked contact/education/certifications/languages/employer/title.
+ * - When fewer than 5 Resume Profile slots exist (or `overrideProfileId` is provided), saves the tailored
+ *   Resume Profile, syncs career fields to Candidate Profile, and persists verified Experience Stories
+ *   straight into Career Memory without leaving a pending Yes/No banner.
+ * - ONLY when all 5 Resume Profile slots are full (and no `overrideProfileId` is given) does it store
+ *   a pending record so FlowFRU can prompt the candidate which slot to overwrite.
+ */
+export async function uploadExtensionTailoredCvForUser(
+  userId: string,
+  input: CreatePendingTailoredCvInput,
+  deps: { supabase: ExtensionAuthSupabaseClient }
+): Promise<UploadExtensionTailoredCvResult> {
+  const { body } = input;
+  const { supabase } = deps;
+
+  const sourceProvider = parseProvider(body.sourceProvider);
+  const requestedBaseProfileId = readOptionalTrimmedString(body.baseProfileId, 128);
+  const explicitOverrideProfileId = readOptionalTrimmedString(body.overrideProfileId, 128);
+
+  const jobObj =
+    body.job && typeof body.job === "object" && !Array.isArray(body.job)
+      ? (body.job as Record<string, unknown>)
+      : null;
+
+  const jobPostingId =
+    readOptionalTrimmedString(jobObj?.id ?? body.jobPostingId, 200) ?? null;
+  const jobTitle =
+    readOptionalTrimmedString(jobObj?.title ?? body.jobTitle, 200) ?? null;
+  const jobCompany =
+    readOptionalTrimmedString(jobObj?.company ?? body.jobCompany, 150) ?? null;
+  const rawJobUrl = readOptionalTrimmedString(jobObj?.url ?? body.jobUrl, 1000);
+  const jobUrl = rawJobUrl && /^https?:\/\//i.test(rawJobUrl) ? rawJobUrl : null;
+  const explicitName = readOptionalTrimmedString(body.name, 120);
+
+  const resumeSupabase = supabase as unknown as ResumeProfilesSupabaseClient;
+  const memorySupabase = supabase as unknown as CareerMemorySupabaseClient;
+  const userRef = { id: userId, email: null };
+
+  const [baseResumeRow, existingList, memoriesRes] = await Promise.all([
+    resolveBaseResumeRowForUser(supabase, userId, requestedBaseProfileId),
+    listResumeProfiles({ supabase: resumeSupabase, user: userRef }),
+    supabase
+      .from("career_memories")
+      .select("*")
+      .eq("user_id", userId)
+      .eq("status", "verified") as Promise<{
+      data: TableRow<"career_memories">[] | null;
+      error: { message: string } | null;
+    }>,
+  ]);
+
+  const baseStructured = baseResumeRow
+    ? resolveStructuredResumeContent({
+        content: baseResumeRow.content,
+        structuredContent: baseResumeRow.structured_content,
+        parsedSkills: baseResumeRow.parsed_skills,
+      })
+    : null;
+
+  const verifiedMemories: CareerMemoryRecord[] =
+    !memoriesRes.error && Array.isArray(memoriesRes.data)
+      ? memoriesRes.data.map(mapCareerMemoryRow).filter((m) => m.status === "verified")
+      : [];
+
+  const jobContext: Partial<JobPosting> | undefined =
+    jobTitle || jobCompany || jobUrl
+      ? {
+          ...(jobPostingId ? { id: jobPostingId } : {}),
+          ...(jobTitle ? { title: jobTitle } : {}),
+          ...(jobCompany ? { company: jobCompany } : {}),
+          ...(jobUrl ? { url: jobUrl } : {}),
+        }
+      : undefined;
+
+  const selectedKeywords: string[] = [];
+  if (Array.isArray(body.selectedKeywords)) {
+    const seenKeywords = new Set<string>();
+    for (const raw of body.selectedKeywords) {
+      if (typeof raw !== "string") continue;
+      const trimmed = raw.trim().slice(0, 80);
+      if (!trimmed) continue;
+      const key = trimmed.toLowerCase();
+      if (seenKeywords.has(key)) continue;
+      seenKeywords.add(key);
+      selectedKeywords.push(trimmed);
+      if (selectedKeywords.length >= 60) break;
+    }
+  }
+
+  const rawInput = extractRawWebAiImportInput(body);
+
+  let validated;
+  try {
+    validated = parseAndValidateWebAiImport(rawInput, {
+      baseStructured,
+      selectedKeywords,
+      verifiedMemories,
+      job: jobContext,
+      onePageTarget: true,
+    });
+  } catch (err) {
+    if (
+      err instanceof WebAiImportValidationError ||
+      err instanceof CareerMemoryValidationError
+    ) {
+      throw new PendingTailoredCvValidationError(err.message);
+    }
+    throw new PendingTailoredCvValidationError(
+      "Invalid Web AI tailored CV payload."
+    );
+  }
+
+  if (!validated.tailoredResume) {
+    throw new PendingTailoredCvValidationError(
+      'Web AI output must include a valid "tailoredResume" object to upload a tailored CV.'
+    );
+  }
+
+  const finalStructured = validated.tailoredResume;
+  const finalMarkdown =
+    validated.tailoredMarkdown || serializeStructuredResumeToMarkdown(finalStructured);
+  const suggestedName = buildSuggestedPendingName({
+    explicitName,
+    jobTitle,
+    jobCompany,
+    sourceProvider,
+  });
+  const targetRole = jobTitle || baseResumeRow?.target_role || "";
+
+  let verifiedJobPostingId: string | null = null;
+  let resolvedJobUrl: string | null = jobUrl;
+  if (jobPostingId) {
+    const { data: jobRow } = (await supabase
+      .from("job_postings")
+      .select("id, url")
+      .eq("id", jobPostingId)
+      .maybeSingle()) as {
+      data: { id: string; url?: string | null } | null;
+      error: { message: string } | null;
+    };
+    if (jobRow?.id) {
+      verifiedJobPostingId = jobRow.id;
+      if (!resolvedJobUrl && typeof jobRow.url === "string" && /^https?:\/\//i.test(jobRow.url)) {
+        resolvedJobUrl = jobRow.url;
+      }
+    }
+  }
+
+  // Only prompt for slot selection when all 5 Resume Profile slots are already full
+  if (
+    existingList.profiles.length >= MAX_RESUME_PROFILES &&
+    !explicitOverrideProfileId
+  ) {
+    const insertPayload: TableInsert<"pending_tailored_cvs"> = {
+      user_id: userId,
+      base_resume_profile_id: baseResumeRow?.id ?? null,
+      source_provider: sourceProvider,
+      job_posting_id: verifiedJobPostingId,
+      job_title: jobTitle,
+      job_company: jobCompany,
+      suggested_name: suggestedName,
+      target_role: targetRole,
+      tailored_resume_json: finalStructured as unknown as Json,
+      tailored_markdown: finalMarkdown,
+      new_career_memories_json: validated.newCareerMemories as unknown as Json,
+      assistant_reply: validated.assistantReply,
+      resume_changes_json: validated.resumeChanges as unknown as Json,
+      warnings_json: validated.warnings as unknown as Json,
+    };
+
+    const { data: savedRow, error: insertError } = (await supabase
+      .from("pending_tailored_cvs")
+      .insert(insertPayload)
+      .select("*")
+      .single()) as {
+      data: TableRow<"pending_tailored_cvs"> | null;
+      error: { message: string } | null;
+    };
+
+    if (insertError || !savedRow) {
+      throw new PendingTailoredCvPersistenceError(
+        `Failed to save slot-selection pending CV: ${insertError?.message ?? "Unknown error"}`
+      );
+    }
+
+    const pending = mapPendingTailoredCvRow(savedRow);
+    return {
+      status: "slot_selection_required",
+      pending,
+      profiles: existingList.profiles,
+      activeProfileId: existingList.activeProfileId,
+      maxProfiles: MAX_RESUME_PROFILES,
+      memoryCount: pending.newCareerMemories.length,
+      warnings: validated.warnings,
+      lockedFieldViolations: validated.lockedFieldViolations,
+      jobPostingId: verifiedJobPostingId,
+      jobTitle,
+      jobCompany,
+      jobUrl: resolvedJobUrl,
+    };
+  }
+
+  const baseStyleProfile =
+    (baseResumeRow?.style_profile as CloudResumeProfile["styleProfile"]) ?? null;
+
+  let savedProfile: CloudResumeProfile;
+  if (explicitOverrideProfileId) {
+    savedProfile = await overrideResumeProfileRecord(
+      explicitOverrideProfileId,
+      {
+        name: suggestedName,
+        targetRole,
+        content: finalMarkdown,
+        structuredContent: finalStructured,
+        parsedSkills: [...finalStructured.skills],
+        isActive: true,
+        hasUserEdits: true,
+        styleProfile: baseStyleProfile,
+      },
+      { supabase: resumeSupabase, user: userRef }
+    );
+  } else {
+    savedProfile = await createResumeProfileRecord(
+      {
+        name: suggestedName,
+        targetRole,
+        content: finalMarkdown,
+        structuredContent: finalStructured,
+        parsedSkills: [...finalStructured.skills],
+        isActive: true,
+        hasUserEdits: true,
+        styleProfile: baseStyleProfile,
+      },
+      { supabase: resumeSupabase, user: userRef }
+    );
+  }
+
+  const syncResult = await syncResumeProfileToCandidateProfile(savedProfile.id, {
+    supabase: resumeSupabase,
+    user: userRef,
+  });
+
+  const savedMemories: CareerMemoryRecord[] = [];
+  for (const memoryPayload of validated.newCareerMemories) {
+    const created = await createCareerMemory(
+      {
+        ...memoryPayload,
+        status: "verified",
+      },
+      { supabase: memorySupabase, user: userRef }
+    );
+    savedMemories.push(created);
+  }
+
+  const refreshedList = await listResumeProfiles({
+    supabase: resumeSupabase,
+    user: userRef,
+  });
+
+  return {
+    status: "saved",
+    savedProfile,
+    ...(explicitOverrideProfileId
+      ? { overriddenProfileId: explicitOverrideProfileId }
+      : {}),
+    profiles: refreshedList.profiles,
+    activeProfileId: refreshedList.activeProfileId,
+    maxProfiles: MAX_RESUME_PROFILES,
+    profileSynced: true,
+    syncedCareer: syncResult.syncedCareer,
+    savedMemories,
+    memoryCount: savedMemories.length,
+    resumeChanges: validated.resumeChanges,
+    assistantReply: validated.assistantReply,
+    warnings: validated.warnings,
+    lockedFieldViolations: validated.lockedFieldViolations,
+    jobPostingId: verifiedJobPostingId,
+    jobTitle,
+    jobCompany,
+    jobUrl: resolvedJobUrl,
+  };
+}
+
 export async function createPendingTailoredCvForUser(
   userId: string,
   input: CreatePendingTailoredCvInput,
@@ -612,9 +968,22 @@ export async function getLatestPendingTailoredCv(
   }
 
   const rows = data ?? [];
+  const latest = rows[0] ? mapPendingTailoredCvRow(rows[0]) : null;
+  if (!latest) {
+    return {
+      pending: null,
+      pendingCount: 0,
+    };
+  }
+
+  const resumeSupabase = supabase as unknown as ResumeProfilesSupabaseClient;
+  const listed = await listResumeProfiles({ supabase: resumeSupabase, user });
+
   return {
-    pending: rows[0] ? mapPendingTailoredCvRow(rows[0]) : null,
+    pending: latest,
     pendingCount: rows.length,
+    profiles: listed.profiles,
+    activeProfileId: listed.activeProfileId,
   };
 }
 
@@ -769,6 +1138,29 @@ export async function acceptPendingTailoredCv(
 
   const refreshedList = await listResumeProfiles({ supabase: resumeSupabase, user });
 
+  let resolvedJobUrl: string | null = null;
+  if (pending.jobPostingId) {
+    const { data: jobRow } = (await supabase
+      .from("job_postings")
+      .select("url")
+      .eq("id", pending.jobPostingId)
+      .maybeSingle()) as {
+      data: { url?: string | null } | null;
+      error: { message: string } | null;
+    };
+    if (jobRow?.url && /^https?:\/\//i.test(jobRow.url)) {
+      resolvedJobUrl = jobRow.url;
+    }
+  }
+
+  const reviewUrl = buildTailoredReviewUrl({
+    profileId: savedProfile.id,
+    jobPostingId: pending.jobPostingId,
+    jobTitle: pending.jobTitle,
+    jobCompany: pending.jobCompany,
+    jobUrl: resolvedJobUrl,
+  });
+
   return {
     accepted: true,
     pendingId: pending.id,
@@ -780,6 +1172,7 @@ export async function acceptPendingTailoredCv(
     profileSynced: true,
     syncedCareer: syncResult.syncedCareer,
     savedMemories,
+    reviewUrl,
   };
 }
 

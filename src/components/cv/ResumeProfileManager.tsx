@@ -8,7 +8,6 @@ import type {
   ResumeProfile,
   StructuredResumeContent,
 } from "@/lib/types";
-import type { LanguageProficiencyEntry } from "@/lib/structured-resume";
 import {
   mergeParsedLanguageProficiencies,
   TARGET_ROLE_OPTIONS,
@@ -42,9 +41,16 @@ import {
   reconcileServerProfilesPayload,
 } from "@/lib/cv-editor-state";
 import type { PdfStyleProfile } from "@/lib/pdf/style-dna";
+import {
+  resolveStructuredResumeContent,
+  type LanguageProficiencyEntry,
+} from "@/lib/structured-resume";
+import { syncStructuredToPaper } from "@/lib/cv-workspace";
+import { useByokStatus } from "@/lib/llm/byok-client";
 import { CvManagementTable } from "./CvManagementTable";
 import { CvSlotReplacementModal } from "./CvSlotReplacementModal";
 import { CvSplitEditor } from "./CvSplitEditor";
+import { PdfReviewAndApplyView } from "./PdfReviewAndApplyView";
 import { TailoringSessionWorkspace } from "./TailoringSessionWorkspace";
 
 export interface ResumeProfileManagerProps {
@@ -52,13 +58,14 @@ export interface ResumeProfileManagerProps {
   initialActiveProfileId?: string | null;
   initialSelectedProfileId?: string;
   initialJobId?: string;
+  initialReviewMode?: boolean;
   diffEntries?: CvDiffEntry[];
   jobTitle?: string;
   targetJob?: JobPosting;
   candidateLanguages?: readonly LanguageProficiencyEntry[];
 }
 
-type WorkspaceView = "table" | "editor" | "tailor";
+type WorkspaceView = "table" | "editor" | "tailor" | "review";
 
 interface PendingSavePayload {
   id: string;
@@ -76,11 +83,15 @@ export function ResumeProfileManager({
   initialActiveProfileId = null,
   initialSelectedProfileId,
   initialJobId,
+  initialReviewMode = false,
   diffEntries = [],
   jobTitle,
   targetJob,
   candidateLanguages,
 }: ResumeProfileManagerProps) {
+  const { isConfigured: isByokConfigured } = useByokStatus({
+    enabled: initialReviewMode,
+  });
   const [profiles, setProfiles] = useState<CloudResumeProfile[]>(initialProfiles ?? []);
   const [localCandidateLanguages, setLocalCandidateLanguages] = useState<
     LanguageProficiencyEntry[]
@@ -111,6 +122,14 @@ export function ResumeProfileManager({
   });
 
   const [viewMode, setViewMode] = useState<WorkspaceView>(() => {
+    if (
+      initialReviewMode &&
+      ((initialSelectedProfileId &&
+        (initialProfiles ?? []).some((p) => p.id === initialSelectedProfileId)) ||
+        (initialProfiles ?? []).length > 0)
+    ) {
+      return "review";
+    }
     if (initialJobId || targetJob) return "tailor";
     if (
       initialSelectedProfileId &&
@@ -851,6 +870,67 @@ export function ResumeProfileManager({
       {isLoading ? (
         <div className="rounded-3xl border border-line bg-white p-12 text-center text-sm text-slate shadow-md shadow-ink/5">
           Loading your cloud Resume Profiles…
+        </div>
+      ) : viewMode === "review" && selectedProfile ? (
+        <div className="overflow-hidden rounded-3xl border border-line bg-white shadow-sm">
+          <PdfReviewAndApplyView
+            profile={selectedProfile}
+            job={
+              targetJob ??
+              (jobTitle
+                ? { title: jobTitle }
+                : null)
+            }
+            tailoredStructured={resolveStructuredResumeContent(
+              {
+                content: selectedProfile.content,
+                structuredContent: selectedProfile.structuredContent,
+                parsedSkills: selectedProfile.parsedSkills,
+              },
+              { preserveDrafts: true }
+            )}
+            tailoredMarkdown={selectedProfile.content}
+            diffEntries={diffEntries}
+            styleProfile={selectedProfile.styleProfile ?? null}
+            candidateLanguages={localCandidateLanguages}
+            isPrimary={
+              activeProfileId !== null
+                ? selectedProfile.id === activeProfileId
+                : Boolean(selectedProfile.isActive)
+            }
+            isSaving={isSaving}
+            isMakingPrimary={isMutating}
+            isUpdatingProfile={syncingProfileId === selectedProfile.id}
+            isAiConnected={isByokConfigured}
+            showBackButton={true}
+            onBack={() => void handleBackToTable()}
+            onCvTitleChange={handleTitleChange}
+            onStructuredChange={(nextStructured) =>
+              handleDocumentChange({
+                structuredContent: nextStructured,
+                content: syncStructuredToPaper(nextStructured),
+              })
+            }
+            onMakePrimary={() => void handleUseAsPrimary(selectedProfile.id)}
+            onUpdateToProfile={() => void handleUpdateToProfile(selectedProfile.id)}
+            onDownloadPdf={(options) => {
+              const url = buildResumePdfDownloadUrl(selectedProfile.id, {
+                templateFormat: options.templateFormat,
+                candidateName: options.candidateName,
+                company: targetJob?.company,
+                jobTitle: targetJob?.title || selectedProfile.targetRole,
+                fileName: options.fileName,
+                headingStyle: selectedProfile.styleProfile?.headingStyle,
+                spacingDensity: selectedProfile.styleProfile?.spacingDensity,
+              });
+              const link = document.createElement("a");
+              link.href = url;
+              link.download = options.resolvedFileName;
+              document.body.appendChild(link);
+              link.click();
+              link.remove();
+            }}
+          />
         </div>
       ) : viewMode === "tailor" && selectedProfile ? (
         <div className="no-print space-y-4">

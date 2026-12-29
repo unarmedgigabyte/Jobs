@@ -371,23 +371,15 @@ test("Slice 4: CareerMemoryWorkspace renders Start Career Interview CTA and Resu
   assert.ok(html.includes("Paused"));
 });
 
-test("Slice 4: TailoringSessionDrawer exposes the Deepen with Career Interview entry point wired to CareerInterviewModal with live onMemoriesChanged refresh and no unused onLaunchCareerInterview prop", async () => {
+test("Slice 4: TailoringSessionDrawer removes Deepen with Career Interview clutter (#122) and no unused onLaunchCareerInterview prop while live Career Memory coverage updates immediately", async () => {
   const drawerSource = readFileSync(
     path.resolve("src/components/cv/TailoringSessionDrawer.tsx"),
     "utf8"
   );
-  assert.ok(
+  assert.equal(
     drawerSource.includes("Deepen with Career Interview"),
-    "TailoringSessionDrawer must expose Deepen with Career Interview button"
-  );
-  assert.ok(
-    drawerSource.includes("CareerInterviewModal"),
-    "TailoringSessionDrawer must mount CareerInterviewModal"
-  );
-  assert.match(
-    drawerSource,
-    /<CareerInterviewModal[\s\S]*?onMemoriesChanged=\{/,
-    "TailoringSessionDrawer must wire onMemoriesChanged on CareerInterviewModal for live Career Memory refresh"
+    false,
+    "TailoringSessionDrawer Step 1 must not render Deepen with Career Interview button (#122)"
   );
   assert.equal(
     drawerSource.includes("onLaunchCareerInterview"),

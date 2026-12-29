@@ -138,19 +138,22 @@ export async function handleImportWebAiOutput(
       throw new WebAiImportValidationError("Request body must be valid JSON.");
     }
 
-    // Resolve base structured resume for locked-field protection when provided or referenced
+    // Resolve base structured resume (and style profile) for locked-field protection when provided or referenced
     let baseStructured: StructuredResumeContent | null = null;
-    if (body.baseStructured && typeof body.baseStructured === "object") {
-      baseStructured = normalizeStructuredResume(body.baseStructured);
-    } else if (typeof body.baseProfileId === "string" && body.baseProfileId.trim()) {
+    let baseStyleProfile: CloudResumeProfile["styleProfile"] = null;
+    if (typeof body.baseProfileId === "string" && body.baseProfileId.trim()) {
       const baseProfile = await getResumeProfileRecord(body.baseProfileId.trim(), {
         supabase: resumeSupabase,
       });
+      baseStyleProfile = baseProfile.styleProfile ?? null;
       baseStructured = resolveStructuredResumeContent({
         content: baseProfile.content,
         structuredContent: baseProfile.structuredContent,
         parsedSkills: baseProfile.parsedSkills,
       });
+    }
+    if (body.baseStructured && typeof body.baseStructured === "object") {
+      baseStructured = normalizeStructuredResume(body.baseStructured);
     }
 
     // Load existing verified Career Memories for numeric grounding checks
@@ -253,6 +256,7 @@ export async function handleImportWebAiOutput(
             parsedSkills: [...validated.tailoredResume.skills],
             isActive: applyResume.setActive ?? true,
             hasUserEdits: true,
+            styleProfile: baseStyleProfile,
           },
           { supabase: resumeSupabase }
         );
@@ -266,6 +270,7 @@ export async function handleImportWebAiOutput(
             parsedSkills: [...validated.tailoredResume.skills],
             isActive: applyResume.setActive ?? true,
             hasUserEdits: true,
+            styleProfile: baseStyleProfile,
           },
           { supabase: resumeSupabase }
         );

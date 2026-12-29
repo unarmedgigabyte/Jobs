@@ -14,6 +14,8 @@ export const PENDING_TAILORED_CV_ACCEPTED_EVENT =
 export interface FetchLatestPendingTailoredCvResponse {
   pending: PendingTailoredCvRecord | null;
   pendingCount: number;
+  profiles?: CloudResumeProfile[];
+  activeProfileId?: string | null;
 }
 
 export interface AcceptPendingTailoredCvResponse {
@@ -27,6 +29,7 @@ export interface AcceptPendingTailoredCvResponse {
   profileSynced: true;
   syncedCareer: SyncedCareerSnapshot;
   savedMemories: CareerMemoryRecord[];
+  reviewUrl?: string;
 }
 
 export interface DismissPendingTailoredCvResponse {
@@ -174,7 +177,11 @@ export interface CreatePendingTailoredCvDetectorOptions {
   fetchLatest?: () => Promise<FetchLatestPendingTailoredCvResponse>;
   onPending: (
     pending: PendingTailoredCvRecord | null,
-    pendingCount: number
+    pendingCount: number,
+    meta?: {
+      profiles?: CloudResumeProfile[];
+      activeProfileId?: string | null;
+    }
   ) => void;
   onError?: (error: unknown) => void;
   targetWindow?: PendingDetectorWindowLike | null;
@@ -234,7 +241,10 @@ export function createPendingTailoredCvDetector(
     try {
       const result = await fetchLatest();
       if (!active) return;
-      options.onPending(result.pending ?? null, result.pendingCount ?? 0);
+      options.onPending(result.pending ?? null, result.pendingCount ?? 0, {
+        profiles: result.profiles,
+        activeProfileId: result.activeProfileId,
+      });
     } catch (err) {
       if (!active) return;
       options.onError?.(err);

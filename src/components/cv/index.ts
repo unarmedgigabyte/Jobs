@@ -19,3 +19,9 @@ export {
   PendingTailoredCvPrompt,
   type PendingTailoredCvPromptProps,
 } from "./PendingTailoredCvPrompt";
+export {
+  PdfReviewAndApplyView,
+  computeTailoredDiffEntries,
+  type PdfReviewAndApplyViewProps,
+  type PdfReviewScoreSummary,
+} from "./PdfReviewAndApplyView";

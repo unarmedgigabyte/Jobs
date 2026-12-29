@@ -770,25 +770,78 @@ export async function uploadPendingTailoredCv(deps, params = {}) {
     body,
   });
 
-  if (!res.ok) return res;
+  if (!res.ok) {
+    if (
+      res.status === 409 &&
+      res.data?.code === "RESUME_PROFILE_LIMIT_REACHED"
+    ) {
+      return {
+        ok: true,
+        saved: false,
+        needsSlotSelection: true,
+        code: "RESUME_PROFILE_LIMIT_REACHED",
+        message:
+          typeof res.data?.message === "string" && res.data.message.trim()
+            ? res.data.message.trim()
+            : "All 5 Resume Profile slots are full. Choose which CV slot to replace in FlowFRU.",
+        maxProfiles:
+          typeof res.data?.maxProfiles === "number" ? res.data.maxProfiles : 5,
+        profiles: Array.isArray(res.data?.profiles) ? res.data.profiles : [],
+        activeProfileId: res.data?.activeProfileId ?? null,
+        pending: res.data?.pending ?? null,
+        memoryCount:
+          typeof res.data?.memoryCount === "number"
+            ? res.data.memoryCount
+            : Array.isArray(res.data?.pending?.newCareerMemories)
+              ? res.data.pending.newCareerMemories.length
+              : 0,
+        warnings: Array.isArray(res.data?.warnings) ? res.data.warnings : [],
+        lockedFieldViolations: Array.isArray(res.data?.lockedFieldViolations)
+          ? res.data.lockedFieldViolations
+          : [],
+        reviewUrl:
+          typeof res.data?.reviewUrl === "string" && res.data.reviewUrl
+            ? res.data.reviewUrl
+            : `${conn.config.appBaseUrl}/dashboard`,
+        appBaseUrl: conn.config.appBaseUrl,
+      };
+    }
+    return res;
+  }
 
   return {
     ok: true,
+    saved: res.data?.saved !== false,
+    needsSlotSelection: Boolean(res.data?.needsSlotSelection),
     message:
       typeof res.data?.message === "string" && res.data.message.trim()
         ? res.data.message.trim()
-        : "CV info saved",
+        : "Tailored CV saved",
+    savedProfile: res.data?.savedProfile ?? null,
+    profiles: Array.isArray(res.data?.profiles) ? res.data.profiles : [],
+    activeProfileId: res.data?.activeProfileId ?? null,
+    profileSynced: Boolean(res.data?.profileSynced),
+    savedMemories: Array.isArray(res.data?.savedMemories)
+      ? res.data.savedMemories
+      : [],
     pending: res.data?.pending ?? null,
     memoryCount:
       typeof res.data?.memoryCount === "number"
         ? res.data.memoryCount
-        : Array.isArray(res.data?.pending?.newCareerMemories)
-          ? res.data.pending.newCareerMemories.length
+        : Array.isArray(res.data?.savedMemories)
+          ? res.data.savedMemories.length
           : 0,
+    resumeChanges: Array.isArray(res.data?.resumeChanges)
+      ? res.data.resumeChanges
+      : [],
     warnings: Array.isArray(res.data?.warnings) ? res.data.warnings : [],
     lockedFieldViolations: Array.isArray(res.data?.lockedFieldViolations)
       ? res.data.lockedFieldViolations
       : [],
+    reviewUrl:
+      typeof res.data?.reviewUrl === "string" && res.data.reviewUrl
+        ? res.data.reviewUrl
+        : `${conn.config.appBaseUrl}/cv-customizer?review=tailored`,
     appBaseUrl: conn.config.appBaseUrl,
   };
 }

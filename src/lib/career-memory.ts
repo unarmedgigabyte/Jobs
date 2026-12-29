@@ -94,6 +94,7 @@ export interface CareerMemorySupabaseClient {
 
 export interface CareerMemoryDeps {
   supabase?: CareerMemorySupabaseClient;
+  user?: { id: string; email?: string | null };
 }
 
 export async function resolveCareerMemorySupabase(
@@ -104,8 +105,12 @@ export async function resolveCareerMemorySupabase(
 }
 
 export async function requireCareerMemoryUser(
-  supabase: CareerMemorySupabaseClient
+  supabase: CareerMemorySupabaseClient,
+  preResolvedUser?: { id: string; email?: string | null }
 ): Promise<{ id: string; email: string | null }> {
+  if (preResolvedUser) {
+    return { id: preResolvedUser.id, email: preResolvedUser.email ?? null };
+  }
   const {
     data: { user },
     error,
@@ -186,7 +191,7 @@ export async function createCareerMemory(
   deps: CareerMemoryDeps = {}
 ): Promise<CareerMemoryRecord> {
   const supabase = await resolveCareerMemorySupabase(deps);
-  const user = await requireCareerMemoryUser(supabase);
+  const user = await requireCareerMemoryUser(supabase, deps.user);
   const validated = validateCareerMemoryPayload(input);
 
   const insertPayload: TableInsert<"career_memories"> = {
