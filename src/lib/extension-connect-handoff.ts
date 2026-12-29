@@ -107,6 +107,7 @@ export interface ExtensionWebAiLaunchPayload {
     id?: string;
     title?: string;
     company?: string;
+    url?: string;
   };
 }
 
@@ -258,6 +259,7 @@ export interface LaunchWebAiPromptOptions {
     id?: string;
     title?: string;
     company?: string;
+    url?: string;
   };
   ackTimeoutMs?: number;
   timeoutMs?: number;

@@ -979,18 +979,40 @@ if (btnCaptureWebAi) {
     const flowFruOrigin = normalizeAppBaseUrl(
       uploadRes.appBaseUrl || getResolvedBaseUrl()
     );
-    lastWebAiReviewUrl = `${flowFruOrigin}/dashboard`;
-
-    const savedMessage = uploadRes.message || "CV info saved";
     const memoryCount = Number(uploadRes.memoryCount || 0);
+
+    if (uploadRes.needsSlotSelection) {
+      lastWebAiReviewUrl =
+        (typeof uploadRes.reviewUrl === "string" && uploadRes.reviewUrl) ||
+        `${flowFruOrigin}/dashboard`;
+      webAiResultBadge.textContent = "All 5 CV slots full";
+      webAiResultText.textContent =
+        "Choose which existing Resume Profile slot to overwrite in FlowFRU.";
+      if (btnReviewWebAi) {
+        btnReviewWebAi.textContent = "Choose CV Slot in FlowFRU →";
+      }
+      show(webAiResult);
+      openTab(lastWebAiReviewUrl);
+      return;
+    }
+
+    lastWebAiReviewUrl =
+      (typeof uploadRes.reviewUrl === "string" && uploadRes.reviewUrl) ||
+      `${flowFruOrigin}/cv-customizer?review=tailored`;
+
+    const savedMessage = uploadRes.message || "Tailored CV saved";
     webAiResultBadge.textContent = savedMessage;
     webAiResultText.textContent =
       memoryCount > 0
-        ? `${savedMessage} (+${memoryCount} Career Memory ${
-            memoryCount === 1 ? "card" : "cards"
-          }). Return to FlowFRU to confirm.`
-        : `${savedMessage}. Return to FlowFRU to make it your Active Resume.`;
+        ? `${savedMessage} (+${memoryCount} Experience ${
+            memoryCount === 1 ? "Story" : "Stories"
+          }) and synced to your Candidate Profile.`
+        : `${savedMessage} and synced to your Candidate Profile.`;
+    if (btnReviewWebAi) {
+      btnReviewWebAi.textContent = "Open PDF Review & Apply →";
+    }
     show(webAiResult);
+    openTab(lastWebAiReviewUrl);
   });
 }
 

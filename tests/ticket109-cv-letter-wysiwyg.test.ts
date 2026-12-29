@@ -747,10 +747,19 @@ test("Slice 5 Regression (Spec a.1): Stage 2 TailoringSessionDrawer & TailoringS
     false,
     "TailoringSessionDrawer must remove dead onPaperEdit prop"
   );
+  const reviewViewSrc = readFileSync(
+    path.join(process.cwd(), "src", "components", "cv", "PdfReviewAndApplyView.tsx"),
+    "utf8"
+  );
   assert.match(
     drawerSrc,
-    /<PaperResumeCanvas[\s\S]*?structuredContent=\{tailoredStructured\}[\s\S]*?styleProfile=\{styleProfile\}/,
-    "Stage 2 PaperResumeCanvas must receive structuredContent and styleProfile"
+    /<PdfReviewAndApplyView[\s\S]*?tailoredStructured=\{tailoredStructured\}[\s\S]*?styleProfile=\{/,
+    "Stage 2 TailoringSessionDrawer must mount PdfReviewAndApplyView with tailoredStructured and styleProfile"
+  );
+  assert.match(
+    reviewViewSrc,
+    /<PaperResumeCanvas[\s\S]*?structuredContent=\{tailoredStructured\}[\s\S]*?styleProfile=\{effectiveStyle\}/,
+    "PdfReviewAndApplyView PaperResumeCanvas must receive structuredContent and styleProfile"
   );
 
   // TailoringSessionWorkspace removes stale inline-edit copy & no-op onChange
